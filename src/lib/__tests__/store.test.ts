@@ -115,6 +115,70 @@ describe("rows", () => {
     await setRow(db, { row: top, archived: false });
     expect(await ids()).toEqual(["top", "  child", "stays"]);
   });
+
+  test("placing rows after the same sibling, however many times, keeps the newest right after it", async () => {
+    await setRow(db, { title: "anchor" });
+    await setRow(db, { title: "last" });
+    const expected = ["anchor", "last"];
+    // Each placement halves the gap after the anchor. Past about fifty there is no number left between
+    // the two, and the siblings have to be spaced out again for the order to hold.
+    for (let n = 1; n <= 70; n += 1) {
+      await setRow(db, { id: `n${n}`, title: `Row ${n}`, after: "anchor" });
+      expected.splice(1, 0, `n${n}`);
+    }
+    expect(await ids()).toEqual(expected);
+    const positions = (await listRows(db)).map((row) => row.position);
+    expect(new Set(positions).size).toBe(positions.length);
+
+    // Moving an existing row to the same spot goes through the same path.
+    await setRow(db, { row: "last", after: "anchor" });
+    expect((await ids()).slice(0, 3)).toEqual(["anchor", "last", "n70"]);
+  });
+
+  test("two rows made at the same moment from one title each get their own id", async () => {
+    const made = await Promise.all([setRow(db, { title: "Same title" }), setRow(db, { title: "Same title" })]);
+    expect(made.map((result) => result.row.id).sort()).toEqual(["same-title", "same-title-2"]);
+  });
+
+  test("a change to the tree waits its turn before it looks at the tree", async () => {
+    // Two moves at once must not each check for a loop against the tree as it was. The proof that they
+    // cannot is that the tree lock is the first thing a change takes; on Postgres the second one waits there.
+    const seen: string[] = [];
+    const watched: Db = {
+      query: (text, params) => db.query(text, params),
+      tx: (fn) =>
+        db.tx((sql) =>
+          fn({
+            query: (text, params) => {
+              seen.push(text);
+              return sql.query(text, params);
+            },
+          }),
+        ),
+    };
+    await setRow(watched, { title: "A" });
+    expect(seen[0]).toContain("pg_advisory_xact_lock");
+    seen.length = 0;
+    await setRow(watched, { title: "B" });
+    await setRow(watched, { row: "a", parent: "b" });
+    expect(seen.filter((text) => text.includes("pg_advisory_xact_lock"))).toHaveLength(2);
+    expect(seen.findIndex((text) => text.includes("pg_advisory_xact_lock"))).toBe(0);
+  });
+
+  test("a loop in stored rows cannot hang a read or a move", async () => {
+    await setRow(db, { title: "x" });
+    await setRow(db, { title: "y", parent: "x" });
+    await setRow(db, { title: "z" });
+    // setRow refuses this, so damage the data directly, as a bug or a hand edit could.
+    await db.query(`update rows set parent_id = 'y' where id = 'x'`);
+    await expect(readRow(db, "x")).rejects.toThrow("form a loop");
+    await expect(readRow(db, "y")).rejects.toThrow("form a loop");
+    // A move near the loop still ends, and a row outside it still reads.
+    await setRow(db, { row: "z", parent: "x" });
+    expect((await readRow(db, "z").catch((error: Error) => error.message)) as unknown).toBe('The rows above "z" form a loop.');
+    await setRow(db, { row: "z", parent: null });
+    expect((await readRow(db, "z")).row.parentId).toBeNull();
+  });
 });
 
 describe("docs", () => {

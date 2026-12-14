@@ -57,6 +57,20 @@ export type RowRead = RowWithDoc & {
 export const MAX_DOC_BYTES = 400_000;
 const MAX_LINE = 2_000;
 const ID_SHAPE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// How far up a read walks. No real tree is this deep; it only stops a walk through damaged data.
+const MAX_DEPTH = 200;
+// Any constant works; it only has to differ from the migration lock in db.ts.
+const TREE_LOCK = 727274002;
+
+/**
+ * One writer at a time changes the shape of the tree: which row sits under
+ * which, in what order, and under what id. Without it, two moves made at the
+ * same moment can each look fine against the tree as it was and together tie
+ * rows into a loop. The lock lasts until the transaction ends.
+ */
+async function lockTree(sql: Sql): Promise<void> {
+  await sql.query("select pg_advisory_xact_lock($1)", [TREE_LOCK]);
+}
 
 type RowRecord = {
   id: string;
@@ -188,12 +202,16 @@ export async function readRow(db: Sql, id: string): Promise<RowRead> {
     `with recursive up as (
        select r.*, 0 as hops from rows r where r.id = $1
        union all
-       select p.*, up.hops + 1 from rows p join up on p.id = up.parent_id
+       select p.*, up.hops + 1 from rows p join up on p.id = up.parent_id where up.hops < $2
      )
      select * from up order by hops desc`,
-    [id],
+    [id, MAX_DEPTH],
   );
   if (chain.length === 0) throw new UserError(`There is no row "${id}". Call tree to see the rows.`);
+  // setRow never stores a loop. If the data holds one anyway, say so instead of reading it round and round.
+  if (new Set(chain.map((record) => record.id)).size !== chain.length) {
+    throw new Error(`The rows above "${id}" form a loop.`);
+  }
   const withDocs: RowWithDoc[] = [];
   for (const record of chain) {
     withDocs.push({ row: toRow(record), doc: await latestDoc(db, record.id) });
@@ -263,9 +281,10 @@ async function lockRow(sql: Sql, id: string): Promise<RowRecord> {
 
 async function isUnder(sql: Sql, id: string, ancestor: string): Promise<boolean> {
   const found = await sql.query(
+    // "union", not "union all": a row met twice is dropped, so the walk ends even through damaged data.
     `with recursive up as (
        select r.id, r.parent_id from rows r where r.id = $1
-       union all
+       union
        select p.id, p.parent_id from rows p join up on p.id = up.parent_id
      )
      select 1 from up where id = $2`,
@@ -274,7 +293,7 @@ async function isUnder(sql: Sql, id: string, ancestor: string): Promise<boolean>
   return found.length > 0;
 }
 
-/** Where a row lands among its siblings: after one of them, first, or last. */
+/** Where a row lands among its siblings: after one of them, first, or last. The caller holds the tree lock. */
 async function place(
   sql: Sql,
   parent: string | null,
@@ -294,7 +313,15 @@ async function place(
       throw new UserError(`"${where.after}" is not a row beside this one, so it cannot be placed after it.`);
     }
     const next = positions[index + 1];
-    return next === undefined ? positions[index] + 1 : (positions[index] + next) / 2;
+    if (next === undefined) return positions[index] + 1;
+    const middle = (positions[index] + next) / 2;
+    if (middle > positions[index] && middle < next) return middle;
+    // The gap between the two has been halved until no number fits in it (about fifty placements at
+    // one spot). Space the siblings out again, in the order they are in, and take the freed slot.
+    for (let i = 0; i < siblings.length; i += 1) {
+      await sql.query(`update rows set position = $2 where id = $1`, [siblings[i].id, i + 1]);
+    }
+    return index + 1.5;
   }
   if (where.first) return positions.length ? positions[0] - 1 : 1;
   return positions.length ? positions[positions.length - 1] + 1 : 1;
@@ -320,6 +347,7 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
   const by = emptyToNull(input.by) ?? null;
 
   return db.tx(async (sql) => {
+    await lockTree(sql);
     if (input.row === undefined) {
       if (title === undefined) throw new UserError("A new row needs a title.");
       const parent = input.parent ?? null;
