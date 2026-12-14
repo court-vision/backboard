@@ -1,0 +1,13 @@
+import { Board } from "@/components/board";
+import { requireUser } from "@/lib/auth";
+
+export const dynamic = "force-dynamic";
+
+type Query = Promise<Record<string, string | string[] | undefined>>;
+
+export default async function RowPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Query }) {
+  const user = await requireUser();
+  const [{ id }, query] = await Promise.all([params, searchParams]);
+  const version = typeof query.v === "string" && /^\d{1,9}$/.test(query.v) ? Number(query.v) : undefined;
+  return <Board user={user.login} selected={id} onlyMine={query.on === "you"} version={version} />;
+}

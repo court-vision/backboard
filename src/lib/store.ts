@@ -1,0 +1,491 @@
+import type { Db, Sql } from "./db";
+import { splitDoc } from "./doc";
+
+/**
+ * Reading and writing rows and docs. The connector's five calls and the screen
+ * both go through here, so there is one place that touches the tables.
+ */
+
+/** A mistake by the caller, worth telling them about in plain words. */
+export class UserError extends Error {}
+
+export type Row = {
+  id: string;
+  parentId: string | null;
+  title: string;
+  /** A word or two the thread sets. The tool never works it out. */
+  status: string;
+  /** While waiting: what for, and until when. */
+  waitingOn: string | null;
+  /** What the owner has to decide or do, one line each. */
+  onYou: string[];
+  threadUrl: string | null;
+  position: number;
+  archived: boolean;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string | null;
+};
+
+/** A row as the list shows it: where it sits, and its doc's plan counts. */
+export type TreeRow = Row & {
+  depth: number;
+  childCount: number;
+  docVersion: number | null;
+  planDone: number;
+  planTotal: number;
+};
+
+export type Doc = {
+  rowId: string;
+  version: number;
+  body: string;
+  planDone: number;
+  planTotal: number;
+  writtenAt: string;
+  writtenBy: string | null;
+};
+
+export type RowWithDoc = { row: Row; doc: Doc | null };
+
+export type RowRead = RowWithDoc & {
+  /** The rows above this one, top first, each with its doc. */
+  above: RowWithDoc[];
+  children: TreeRow[];
+};
+
+export const MAX_DOC_BYTES = 400_000;
+const MAX_LINE = 2_000;
+const ID_SHAPE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+type RowRecord = {
+  id: string;
+  parent_id: string | null;
+  title: string;
+  status: string;
+  waiting_on: string | null;
+  on_you: unknown;
+  thread_url: string | null;
+  position: number;
+  archived: boolean;
+  created_at: Date | string;
+  updated_at: Date | string;
+  updated_by: string | null;
+};
+
+type DocRecord = {
+  row_id: string;
+  version: number;
+  body: string;
+  plan_done: number;
+  plan_total: number;
+  written_at: Date | string;
+  written_by: string | null;
+};
+
+const iso = (value: Date | string) => new Date(value).toISOString();
+
+function toRow(r: RowRecord): Row {
+  const onYou = typeof r.on_you === "string" ? JSON.parse(r.on_you) : r.on_you;
+  return {
+    id: r.id,
+    parentId: r.parent_id,
+    title: r.title,
+    status: r.status,
+    waitingOn: r.waiting_on,
+    onYou: Array.isArray(onYou) ? onYou.map(String) : [],
+    threadUrl: r.thread_url,
+    position: Number(r.position),
+    archived: r.archived,
+    createdAt: iso(r.created_at),
+    updatedAt: iso(r.updated_at),
+    updatedBy: r.updated_by,
+  };
+}
+
+function toDoc(d: DocRecord): Doc {
+  return {
+    rowId: d.row_id,
+    version: d.version,
+    body: d.body,
+    planDone: d.plan_done,
+    planTotal: d.plan_total,
+    writtenAt: iso(d.written_at),
+    writtenBy: d.written_by,
+  };
+}
+
+const LATEST_DOCS = `select distinct on (row_id) * from docs order by row_id, version desc`;
+
+/**
+ * Every row in the order the list shows them: each parent followed by its
+ * children. An archived row is left out along with everything under it.
+ */
+export async function listRows(db: Sql, options: { includeArchived?: boolean } = {}): Promise<TreeRow[]> {
+  const records = await db.query<RowRecord & { doc_version: number | null; plan_done: number | null; plan_total: number | null }>(
+    `select r.*, d.version as doc_version, d.plan_done, d.plan_total
+       from rows r
+       left join (${LATEST_DOCS}) d on d.row_id = r.id
+      order by r.position, r.created_at, r.id`,
+  );
+  const byParent = new Map<string | null, typeof records>();
+  for (const record of records) {
+    if (record.archived && !options.includeArchived) continue;
+    const list = byParent.get(record.parent_id) ?? [];
+    list.push(record);
+    byParent.set(record.parent_id, list);
+  }
+  const out: TreeRow[] = [];
+  const walk = (parent: string | null, depth: number) => {
+    for (const record of byParent.get(parent) ?? []) {
+      out.push({
+        ...toRow(record),
+        depth,
+        childCount: (byParent.get(record.id) ?? []).length,
+        docVersion: record.doc_version,
+        planDone: record.plan_done ?? 0,
+        planTotal: record.plan_total ?? 0,
+      });
+      walk(record.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+  return out;
+}
+
+async function latestDoc(db: Sql, rowId: string): Promise<Doc | null> {
+  const [record] = await db.query<DocRecord>(
+    `select * from docs where row_id = $1 order by version desc limit 1`,
+    [rowId],
+  );
+  return record ? toDoc(record) : null;
+}
+
+/** One stored version of a row's doc, or null when there is no such version. */
+export async function docAt(db: Sql, rowId: string, version: number): Promise<Doc | null> {
+  const [record] = await db.query<DocRecord>(`select * from docs where row_id = $1 and version = $2`, [
+    rowId,
+    version,
+  ]);
+  return record ? toDoc(record) : null;
+}
+
+/** Every stored version of a row's doc, newest first, without the text. */
+export async function docVersions(
+  db: Sql,
+  rowId: string,
+): Promise<{ version: number; writtenAt: string; writtenBy: string | null }[]> {
+  const records = await db.query<Pick<DocRecord, "version" | "written_at" | "written_by">>(
+    `select version, written_at, written_by from docs where row_id = $1 order by version desc`,
+    [rowId],
+  );
+  return records.map((r) => ({ version: r.version, writtenAt: iso(r.written_at), writtenBy: r.written_by }));
+}
+
+/** One row with its doc, the docs of the rows above it, and the rows right under it. */
+export async function readRow(db: Sql, id: string): Promise<RowRead> {
+  const chain = await db.query<RowRecord & { hops: number }>(
+    `with recursive up as (
+       select r.*, 0 as hops from rows r where r.id = $1
+       union all
+       select p.*, up.hops + 1 from rows p join up on p.id = up.parent_id
+     )
+     select * from up order by hops desc`,
+    [id],
+  );
+  if (chain.length === 0) throw new UserError(`There is no row "${id}". Call tree to see the rows.`);
+  const withDocs: RowWithDoc[] = [];
+  for (const record of chain) {
+    withDocs.push({ row: toRow(record), doc: await latestDoc(db, record.id) });
+  }
+  const self = withDocs.pop()!;
+  const all = await listRows(db, { includeArchived: true });
+  const children = all.filter((r) => r.parentId === id && !r.archived);
+  return { ...self, above: withDocs, children };
+}
+
+export type SetRowInput = {
+  /** The row to change. Leave out to create a row. */
+  row?: string;
+  /** For a new row only: the id to give it. Left out, one is made from the title. */
+  id?: string;
+  title?: string;
+  /** The row this one sits under. null moves it to the top level. */
+  parent?: string | null;
+  status?: string;
+  waitingOn?: string | null;
+  onYou?: string[];
+  threadUrl?: string | null;
+  /** Put the row right after this sibling. */
+  after?: string;
+  /** Put the row first among its siblings. */
+  first?: boolean;
+  archived?: boolean;
+  by?: string | null;
+};
+
+function slug(title: string): string {
+  const base = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+  return base || "row";
+}
+
+function oneLine(name: string, value: string): string {
+  const text = value.replace(/\s+/g, " ").trim();
+  if (text.length > MAX_LINE) throw new UserError(`${name} is too long. Keep it to a line and put detail in the doc.`);
+  return text;
+}
+
+const emptyToNull = (value: string | null | undefined) => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const text = value.trim();
+  return text === "" ? null : text;
+};
+
+async function mustExist(sql: Sql, id: string, what: string): Promise<RowRecord> {
+  const [record] = await sql.query<RowRecord>(`select * from rows where id = $1`, [id]);
+  if (!record) throw new UserError(`${what} "${id}" does not exist. Call tree to see the rows.`);
+  return record;
+}
+
+/** Reads a row and holds it until the transaction ends, so two writers land one after the other. */
+async function lockRow(sql: Sql, id: string): Promise<RowRecord> {
+  const [record] = await sql.query<RowRecord>(`select * from rows where id = $1 for update`, [id]);
+  if (!record) throw new UserError(`The row "${id}" does not exist. Call tree to see the rows.`);
+  return record;
+}
+
+async function isUnder(sql: Sql, id: string, ancestor: string): Promise<boolean> {
+  const found = await sql.query(
+    `with recursive up as (
+       select r.id, r.parent_id from rows r where r.id = $1
+       union all
+       select p.id, p.parent_id from rows p join up on p.id = up.parent_id
+     )
+     select 1 from up where id = $2`,
+    [id, ancestor],
+  );
+  return found.length > 0;
+}
+
+/** Where a row lands among its siblings: after one of them, first, or last. */
+async function place(
+  sql: Sql,
+  parent: string | null,
+  self: string | null,
+  where: { after?: string; first?: boolean },
+): Promise<number> {
+  const siblings = await sql.query<{ id: string; position: number }>(
+    `select id, position from rows
+      where parent_id is not distinct from $1 and id is distinct from $2
+      order by position, created_at, id`,
+    [parent, self],
+  );
+  const positions = siblings.map((s) => Number(s.position));
+  if (where.after !== undefined) {
+    const index = siblings.findIndex((s) => s.id === where.after);
+    if (index === -1) {
+      throw new UserError(`"${where.after}" is not a row beside this one, so it cannot be placed after it.`);
+    }
+    const next = positions[index + 1];
+    return next === undefined ? positions[index] + 1 : (positions[index] + next) / 2;
+  }
+  if (where.first) return positions.length ? positions[0] - 1 : 1;
+  return positions.length ? positions[positions.length - 1] + 1 : 1;
+}
+
+/** Creates a row, or changes the fields given on an existing one. */
+export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; created: boolean }> {
+  if (input.after !== undefined && input.first) {
+    throw new UserError("Give after or first, not both.");
+  }
+  const title = input.title === undefined ? undefined : oneLine("The title", input.title);
+  if (title === "") throw new UserError("A row needs a title.");
+  const status = input.status === undefined ? undefined : oneLine("The status", input.status);
+  if (status === "") throw new UserError("A row needs a status. Use Not started when nothing has begun.");
+  const waitingOn = emptyToNull(
+    typeof input.waitingOn === "string" ? oneLine("waiting_on", input.waitingOn) : input.waitingOn,
+  );
+  const threadUrl = emptyToNull(input.threadUrl);
+  if (threadUrl && !/^https?:\/\//i.test(threadUrl)) {
+    throw new UserError("The thread link has to be an http or https URL.");
+  }
+  const onYou = input.onYou?.map((line) => oneLine("An on_you line", line)).filter((line) => line !== "");
+  const by = emptyToNull(input.by) ?? null;
+
+  return db.tx(async (sql) => {
+    if (input.row === undefined) {
+      if (title === undefined) throw new UserError("A new row needs a title.");
+      const parent = input.parent ?? null;
+      if (parent !== null) await mustExist(sql, parent, "The parent row");
+      let id = input.id?.trim();
+      if (id !== undefined) {
+        if (!ID_SHAPE.test(id)) {
+          throw new UserError("A row id is lowercase letters, digits and hyphens, at most 63 characters.");
+        }
+        const taken = await sql.query(`select 1 from rows where id = $1`, [id]);
+        if (taken.length) throw new UserError(`A row "${id}" already exists.`);
+      } else {
+        const base = slug(title);
+        id = base;
+        for (let n = 2; (await sql.query(`select 1 from rows where id = $1`, [id])).length; n += 1) {
+          id = `${base}-${n}`;
+        }
+      }
+      const position = await place(sql, parent, null, { after: input.after, first: input.first });
+      const [record] = await sql.query<RowRecord>(
+        `insert into rows (id, parent_id, title, status, waiting_on, on_you, thread_url, position, archived, updated_by)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10)
+         returning *`,
+        [
+          id,
+          parent,
+          title,
+          status ?? "Not started",
+          waitingOn ?? null,
+          JSON.stringify(onYou ?? []),
+          threadUrl ?? null,
+          position,
+          input.archived ?? false,
+          by,
+        ],
+      );
+      return { row: toRow(record), created: true };
+    }
+
+    if (input.id !== undefined) throw new UserError("A row's id cannot be changed once it exists.");
+    const current = await lockRow(sql, input.row);
+
+    let parent = current.parent_id;
+    if (input.parent !== undefined && input.parent !== current.parent_id) {
+      if (input.parent !== null) {
+        await mustExist(sql, input.parent, "The parent row");
+        if (await isUnder(sql, input.parent, input.row)) {
+          throw new UserError("A row cannot be moved under itself or under a row beneath it.");
+        }
+      }
+      parent = input.parent;
+    }
+    const moved = parent !== current.parent_id;
+    const position =
+      moved || input.after !== undefined || input.first
+        ? await place(sql, parent, input.row, { after: input.after, first: input.first })
+        : Number(current.position);
+
+    const [record] = await sql.query<RowRecord>(
+      `update rows set
+         parent_id  = $2,
+         title      = $3,
+         status     = $4,
+         waiting_on = $5,
+         on_you     = $6::jsonb,
+         thread_url = $7,
+         position   = $8,
+         archived   = $9,
+         updated_at = now(),
+         updated_by = $10
+       where id = $1
+       returning *`,
+      [
+        input.row,
+        parent,
+        title ?? current.title,
+        status ?? current.status,
+        waitingOn === undefined ? current.waiting_on : waitingOn,
+        JSON.stringify(onYou ?? toRow(current).onYou),
+        threadUrl === undefined ? current.thread_url : threadUrl,
+        position,
+        input.archived ?? current.archived,
+        by ?? current.updated_by,
+      ],
+    );
+    return { row: toRow(record), created: false };
+  });
+}
+
+async function saveDoc(sql: Sql, rowId: string, version: number, body: string, by: string | null): Promise<Doc> {
+  if (Buffer.byteLength(body, "utf8") > MAX_DOC_BYTES) {
+    throw new UserError(
+      `The doc would be over ${MAX_DOC_BYTES / 1000} KB. Move detail into the doc of a row under this one.`,
+    );
+  }
+  const parts = splitDoc(body);
+  const [record] = await sql.query<DocRecord>(
+    `insert into docs (row_id, version, body, plan_done, plan_total, written_by)
+     values ($1, $2, $3, $4, $5, $6)
+     returning *`,
+    [rowId, version, body, parts.planDone, parts.planTotal, by],
+  );
+  await sql.query(`update rows set updated_at = now(), updated_by = coalesce($2, updated_by) where id = $1`, [rowId, by]);
+  return toDoc(record);
+}
+
+/** Lock the row, then read its newest doc, so two writers cannot both build on the same version. */
+async function lockedDoc(sql: Sql, rowId: string): Promise<Doc | null> {
+  await lockRow(sql, rowId);
+  return latestDoc(sql, rowId);
+}
+
+/** Replaces a row's doc. The old text stays as an earlier version. */
+export async function writeDoc(
+  db: Db,
+  input: { row: string; body: string; ifVersion?: number; by?: string | null },
+): Promise<Doc> {
+  return db.tx(async (sql) => {
+    const current = await lockedDoc(sql, input.row);
+    const version = current?.version ?? 0;
+    if (input.ifVersion !== undefined && input.ifVersion !== version) {
+      throw new UserError(
+        `The doc of "${input.row}" is at version ${version}, not ${input.ifVersion}. Someone wrote it since you read it: read the row again and redo your change on what is there now.`,
+      );
+    }
+    return saveDoc(sql, input.row, version + 1, input.body, emptyToNull(input.by) ?? null);
+  });
+}
+
+function countOf(haystack: string, needle: string): number {
+  let count = 0;
+  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) count += 1;
+  return count;
+}
+
+/**
+ * Changes one exact piece of a row's doc, or adds text at its end when `old`
+ * is left out. This is how a thread ticks a plan line or adds one to its
+ * parent's plan without rewriting the doc.
+ */
+export async function editDoc(
+  db: Db,
+  input: { row: string; old?: string; new: string; by?: string | null },
+): Promise<Doc> {
+  return db.tx(async (sql) => {
+    const current = await lockedDoc(sql, input.row);
+    const body = current?.body ?? "";
+    let next: string;
+    if (input.old === undefined || input.old === "") {
+      if (input.new.trim() === "") throw new UserError("There is nothing to add: new is empty.");
+      next = body.trim() === "" ? input.new : `${body.replace(/\s+$/, "")}\n\n${input.new}`;
+    } else {
+      const found = countOf(body, input.old);
+      if (found === 0) {
+        throw new UserError(
+          `The text in old was not found in the doc of "${input.row}". It has to match exactly, spaces and line breaks included. Read the row again and copy the text from there.`,
+        );
+      }
+      if (found > 1) {
+        throw new UserError(
+          `The text in old is in the doc of "${input.row}" ${found} times. Include more of the text around it so it matches one place only.`,
+        );
+      }
+      next = body.replace(input.old, () => input.new);
+      if (next === body) throw new UserError("old and new are the same, so nothing would change.");
+    }
+    return saveDoc(sql, input.row, (current?.version ?? 0) + 1, next, emptyToNull(input.by) ?? null);
+  });
+}

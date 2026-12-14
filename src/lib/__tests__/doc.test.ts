@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+
+import { splitDoc } from "../doc";
+
+describe("splitDoc", () => {
+  test("a doc with no fixed parts is all free text", () => {
+    const parts = splitDoc("# Notes\n\nJust words.\n\n- [ ] not a plan line");
+    expect(parts.plan).toBeNull();
+    expect(parts.chain).toBeNull();
+    expect(parts.planTotal).toBe(0);
+    expect(parts.rest).toBe("# Notes\n\nJust words.\n\n- [ ] not a plan line");
+  });
+
+  test("the plan is the checklist under a Plan heading, and the bar counts its lines", () => {
+    const parts = splitDoc(
+      [
+        "Lead paragraph.",
+        "",
+        "## Plan",
+        "",
+        "- [x] The event bus",
+        "- [X] Chains become events",
+        "- [ ] Pre-game per team",
+        "  - [ ] a nested line counts too",
+        "* [ ] star bullets work",
+        "1. [x] and numbered ones",
+        "- not a checkbox",
+        "",
+        "## Rules",
+        "",
+        "- [ ] a checkbox outside the plan is not counted",
+      ].join("\n"),
+    );
+    expect(parts.planTotal).toBe(6);
+    expect(parts.planDone).toBe(3);
+    expect(parts.plan).toContain("- [x] The event bus");
+    expect(parts.plan).not.toContain("Rules");
+    expect(parts.rest).toBe("Lead paragraph.\n\n## Rules\n\n- [ ] a checkbox outside the plan is not counted");
+  });
+
+  test("a deeper heading stays inside the plan, the same level or above ends it", () => {
+    const parts = splitDoc("## Plan\n- [ ] one\n### Later\n- [ ] two\n# Top\n- [ ] three");
+    expect(parts.planTotal).toBe(2);
+    expect(parts.plan).toContain("### Later");
+    expect(parts.rest).toBe("# Top\n- [ ] three");
+  });
+
+  test("the heading is matched whatever its level, case or trailing colon", () => {
+    expect(splitDoc("# PLAN:\n- [x] a").planDone).toBe(1);
+    expect(splitDoc("#### plan ##\n- [ ] a").planTotal).toBe(1);
+    expect(splitDoc("## Planning\n- [ ] a").plan).toBeNull();
+  });
+
+  test("the PR chain is taken out the same way", () => {
+    const parts = splitDoc(
+      "## PR chain\n\n1. https://github.com/acme/api/pull/226\n2. https://github.com/acme/web/pull/19\n\n## Plan\n- [x] a\n\nTail.",
+    );
+    expect(parts.chain).toBe("1. https://github.com/acme/api/pull/226\n2. https://github.com/acme/web/pull/19");
+    expect(parts.planDone).toBe(1);
+    expect(parts.plan).toBe("- [x] a\n\nTail.");
+    expect(parts.rest).toBe("");
+  });
+
+  test("only the first Plan counts", () => {
+    const parts = splitDoc("## Plan\n- [x] a\n## Plan\n- [ ] b");
+    expect(parts.planTotal).toBe(1);
+    expect(parts.rest).toBe("## Plan\n- [ ] b");
+  });
+
+  test("a heading or checkbox inside a code block is left alone", () => {
+    const parts = splitDoc(
+      ["Intro", "```md", "## Plan", "- [ ] sample", "```", "## Plan", "- [x] real", "~~~", "- [ ] in code", "## Not a heading", "~~~", "- [ ] after"].join("\n"),
+    );
+    expect(parts.planTotal).toBe(2);
+    expect(parts.planDone).toBe(1);
+    expect(parts.rest).toBe("Intro\n```md\n## Plan\n- [ ] sample\n```");
+  });
+
+  test("Windows line endings are handled", () => {
+    const parts = splitDoc("## Plan\r\n- [x] a\r\n- [ ] b\r\n");
+    expect(parts.planTotal).toBe(2);
+    expect(parts.planDone).toBe(1);
+  });
+});
