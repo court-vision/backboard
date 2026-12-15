@@ -426,6 +426,113 @@ describe("running a chain", () => {
     expect(await states()).toEqual({ api: "done", cron: "ready", dp: "ready" });
   });
 
+  test("a read that began before the chain was declared again cannot write the step that took its place", async () => {
+    // backend#226 was merged by hand and has deployed. Nothing has looked at the chain yet.
+    const pull = gh.get("court-vision/backend", 226)!;
+    Object.assign(pull, { state: "closed", merged: true, mergeSha: "merged-by-hand" });
+    deploy("court-vision/backend#226", "success");
+    gh.add("court-vision/features#30");
+
+    // A report reads all of that and is held up before it writes. Meanwhile a thread declares the
+    // chain again, with another pull request under the same key.
+    const read = gh.deployments.bind(gh);
+    let held = true;
+    gh.deployments = async (repo, sha) => {
+      const facts = await read(repo, sha);
+      if (held) {
+        held = false;
+        await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/features#30" }] });
+      }
+      return facts;
+    };
+    await advance(db, gh, "work", new Set(["api"]));
+
+    // What was read for backend#226 is not written to features#30, which is read for itself instead.
+    const api = await step("api");
+    expect([api.repo, api.pr]).toEqual(["court-vision/features", 30]);
+    expect(api.state).toBe("ready");
+    expect(api.mergeSha).toBeNull();
+    expect(api.headSha).toBe("head-court-vision/features#30");
+    expect(gh.merges).toEqual([]);
+  });
+
+  test("a step never gets a counter value another step had, so an old read can never pass for a new one", async () => {
+    const seqs = async () => ((await readChain(db, "work"))?.steps ?? []).map((s) => s.seq);
+    const seen = new Set(await seqs());
+    expect(seen.size).toBe(4);
+    for (let round = 0; round < 3; round += 1) {
+      await advance(db, gh, "work");
+      await declareChain(db, { row: "work", steps: DEC_14 });
+      const now = await seqs();
+      for (const seq of now) expect(seen.has(seq)).toBe(false);
+      for (const seq of now) seen.add(seq);
+    }
+  });
+
+  test("a read that began before the chain was declared again goes by what the step waits for now", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "success");
+    gh.add("court-vision/features#30", { openThreads: 1 });
+
+    // A report finds cron-runner#19 ready. Before it takes the merge, a thread puts a new step in
+    // front of it and the owner starts the chain again.
+    const read = gh.pull.bind(gh);
+    let held = true;
+    gh.pull = async (repo, pr) => {
+      const pull = await read(repo, pr);
+      if (held && repo === "court-vision/cron-runner") {
+        held = false;
+        await declareChain(db, {
+          row: "work",
+          steps: [DEC_14[0], { key: "engine", pr: "court-vision/features#30", after: ["api"] }, { ...DEC_14[1], after: ["engine"] }],
+        });
+        await startChain(db, "work", "jlkendrick");
+      }
+      return pull;
+    };
+    await advance(db, gh, "work");
+
+    expect(gh.merges).toEqual(["court-vision/backend#226"]); // cron-runner#19 waits for the new step
+    const cron = await step("cron");
+    expect(cron.state).toBe("pending");
+    expect(cron.note).toContain("waits for engine");
+  });
+
+  test("a done step is read again when its done checks are declared anew", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work", new Set(["api"]));
+    expect((await step("api")).state).toBe("done");
+    expect(gh.merges).toHaveLength(4); // the three that waited for it merged in the same call
+
+    // The same checks, declared again: done stays done.
+    await declareChain(db, { row: "work", steps: [{ ...DEC_14[0], done: ["deployed"] }, ...DEC_14.slice(1)] });
+    expect((await step("api")).state).toBe("done");
+
+    // Other done checks: what "done" was said about is no longer what the step asks for.
+    await declareChain(db, { row: "work", steps: [{ ...DEC_14[0], done: ["deployed:staging"] }, ...DEC_14.slice(1)] });
+    let api = await step("api");
+    expect(api.state).toBe("merged");
+    expect(api.mergeSha).toBe("merge-court-vision/backend#226");
+    expect(api.note).toContain("done checks changed");
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 4 });
+
+    // The next look reads the new check: nothing has deployed to staging.
+    await advance(db, gh, "work");
+    api = await step("api");
+    expect(api.state).toBe("merged");
+    expect(api.note).toContain("staging");
+
+    gh.pulls.get("court-vision/backend#226")!.deployments = [
+      { environment: PROD, state: "success" },
+      { environment: "staging", state: "success" },
+    ];
+    await advance(db, gh, "work");
+    expect((await step("api")).state).toBe("done");
+  });
+
   test("a thread can neither drop nor write the chain's own on_you lines", async () => {
     gh.get("court-vision/backend", 226)!.openThreads = 1;
     await startChain(db, "work", "jlkendrick");

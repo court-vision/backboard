@@ -64,18 +64,30 @@ type CheckSuite = {
 };
 type Status = { context: string; state: string };
 
+/**
+ * Where GraphQL is, given where REST is. On github.com and GHE.com it is
+ * under the same address. GitHub Enterprise Server serves REST at
+ * /api/v3 and GraphQL beside it, at /api/graphql.
+ */
+export function graphqlUrl(api: string): string {
+  const base = api.replace(/\/+$/, "");
+  return /\/api\/v3$/i.test(base) ? base.replace(/\/v3$/i, "/graphql") : `${base}/graphql`;
+}
+
 /** The GitHub REST and GraphQL client the running app uses. */
 export function githubClient(
   token: string,
   options: { api?: string; fetchImpl?: typeof fetch; baseMovedWaitMs?: number } = {},
 ): GitHub {
   const api = (options.api ?? "https://api.github.com").replace(/\/+$/, "");
+  const graphql = graphqlUrl(api);
   const fetchImpl = options.fetchImpl ?? fetch;
   const baseMovedWaitMs = options.baseMovedWaitMs ?? BASE_MOVED_WAIT_MS;
 
+  /** `path` is a REST path under `api`, or a whole address. */
   async function send(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
     try {
-      return await fetchImpl(`${api}${path}`, {
+      return await fetchImpl(path.startsWith("/") ? `${api}${path}` : path, {
         method: init.method ?? "GET",
         headers: {
           accept: "application/vnd.github+json",
@@ -111,9 +123,10 @@ export function githubClient(
     for (let page = 1; page <= MAX_PAGES; page += 1) {
       const items = pick(await get<unknown>(`${path}${joiner}per_page=${PAGE}&page=${page}`));
       out.push(...items);
-      if (items.length < PAGE) break;
+      if (items.length < PAGE) return out;
     }
-    return out;
+    // A list cut short could hide a failed check or a missing review, so it is not an answer.
+    throw new GitHubError(`GitHub has more than ${MAX_PAGES * PAGE} entries for ${path}, more than Backboard reads`);
   }
 
   const repoPath = (repo: string) => `/repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
@@ -203,7 +216,7 @@ export function githubClient(
       let open = 0;
       let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page += 1) {
-        const response = await send("/graphql", {
+        const response = await send(graphql, {
           method: "POST",
           body: {
             query: `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -235,10 +248,11 @@ export function githubClient(
           throw new GitHubError(`GitHub could not list the review threads of ${repo}#${pr}: ${body.errors?.[0]?.message ?? "no data"}`);
         }
         open += threads.nodes.filter((thread) => !thread.isResolved).length;
-        if (!threads.pageInfo.hasNextPage) break;
+        if (!threads.pageInfo.hasNextPage) return open;
         cursor = threads.pageInfo.endCursor;
       }
-      return open;
+      // The threads not read could be open ones, so a count cut short is not an answer.
+      throw new GitHubError(`${repo}#${pr} has more than ${MAX_PAGES * PAGE} review threads, more than Backboard reads`);
     },
 
     async deployments(repo, sha) {

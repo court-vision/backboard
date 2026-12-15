@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { githubClient, githubFromEnv, GitHubError, githubToken } from "../github";
+import { githubClient, githubFromEnv, GitHubError, githubToken, graphqlUrl } from "../github";
 
 type Call = { method: string; path: string; body: unknown; auth: string | null };
 
 /** A GitHub API made of canned answers, keyed by "METHOD path". */
-function stub(answers: Record<string, { status?: number; body: unknown } | ((call: Call) => { status?: number; body: unknown })>) {
+function stub(
+  answers: Record<string, { status?: number; body: unknown } | ((call: Call) => { status?: number; body: unknown })>,
+  api = "https://api.github.test/",
+) {
   const calls: Call[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -21,7 +24,7 @@ function stub(answers: Record<string, { status?: number; body: unknown } | ((cal
     const answer = typeof found === "function" ? found(call) : found;
     return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
   }) as typeof fetch;
-  return { calls, github: githubClient("a-token", { api: "https://api.github.test/", fetchImpl, baseMovedWaitMs: 0 }) };
+  return { calls, github: githubClient("a-token", { api, fetchImpl, baseMovedWaitMs: 0 }) };
 }
 
 const R = "/repos/court-vision/backend";
@@ -167,6 +170,49 @@ describe("the GitHub client", () => {
     expect(await github.openThreads("court-vision/backend", 226)).toBe(2);
     expect(calls).toHaveLength(2);
     expect((calls[0].body as { variables: unknown }).variables).toEqual({ owner: "court-vision", name: "backend", number: 226, cursor: null });
+  });
+
+  test("a list longer than it reads is an error, never a shorter list", async () => {
+    // Ten full pages, and the tenth says nothing about an eleventh.
+    const full = { body: Array.from({ length: 100 }, () => ({ user: { login: "someone" }, state: "COMMENTED" })) };
+    const { github, calls } = stub(Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`GET ${R}/pulls/226/reviews?per_page=100&page=${i + 1}`, full])));
+    await expect(github.reviews("court-vision/backend", 226)).rejects.toThrow(GitHubError);
+    await expect(github.reviews("court-vision/backend", 226)).rejects.toThrow(/more than 1000 entries/);
+    expect(calls).toHaveLength(20); // ten pages each time, and no eleventh
+  });
+
+  test("review threads beyond what it reads are an error, never a smaller count", async () => {
+    // Every page read is resolved, and GitHub says there are more: the open ones could be there.
+    const { github, calls } = stub({
+      "POST /graphql": () => ({
+        body: { data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: true, endCursor: "next" } } } } } },
+      }),
+    });
+    await expect(github.openThreads("court-vision/backend", 226)).rejects.toThrow(/more than 1000 review threads/);
+    expect(calls).toHaveLength(10);
+  });
+
+  test("GraphQL is asked where it lives: beside REST on GitHub Enterprise Server", async () => {
+    expect(graphqlUrl("https://api.github.com")).toBe("https://api.github.com/graphql");
+    expect(graphqlUrl("https://api.court.ghe.com/")).toBe("https://api.court.ghe.com/graphql");
+    expect(graphqlUrl("https://github.example.com/api/v3")).toBe("https://github.example.com/api/graphql");
+    expect(graphqlUrl("https://github.example.com/api/v3/")).toBe("https://github.example.com/api/graphql");
+
+    const none = { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false, endCursor: null } };
+    const { github, calls } = stub(
+      {
+        "POST /api/graphql": { body: { data: { repository: { pullRequest: { reviewThreads: none } } } } },
+        "GET /api/v3/repos/court-vision/backend/pulls/226/reviews?per_page=100&page=1": { body: [] },
+      },
+      "https://github.example.com/api/v3",
+    );
+    expect(await github.openThreads("court-vision/backend", 226)).toBe(1);
+    expect(await github.reviews("court-vision/backend", 226)).toEqual([]);
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "POST /api/graphql",
+      "GET /api/v3/repos/court-vision/backend/pulls/226/reviews?per_page=100&page=1",
+    ]);
+    expect(calls[0].auth).toBe("Bearer a-token");
   });
 
   test("merges with the head commit it read, and reports a refusal as GitHub's own words", async () => {

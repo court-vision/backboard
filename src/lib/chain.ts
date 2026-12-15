@@ -250,10 +250,15 @@ async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you:
   return row;
 }
 
+const REOPENED_NOTE = "its done checks changed: press Check again to read them";
+
+const sameChecks = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n");
+
 /**
  * Declares a row's chain, replacing the one it had. An empty list removes it.
  * A step that names the same pull request under the same key keeps where it
- * stood. A chain the owner had started is stopped: the owner's press covered
+ * stood, except that a done step whose done checks changed is only merged
+ * again. A chain the owner had started is stopped: the owner's press covered
  * the chain as it was, so a changed chain waits for a new one.
  */
 export async function declareChain(
@@ -272,8 +277,11 @@ export async function declareChain(
       position += 1;
       const old = before.get(step.key);
       const same = old !== undefined && old.repo.toLowerCase() === step.repo.toLowerCase() && old.pr === step.pr;
+      // "done" was said by the done checks the step had. If they are not the ones it has now, the
+      // step is merged and no more than that, until the new ones are read.
+      const reopened = same && old.state === "done" && !sameChecks(old.done, step.done);
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
-      const state: StepState = same ? (old.state === "merging" ? "pending" : old.state) : "pending";
+      const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
         `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at)
          values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15)`,
@@ -288,7 +296,7 @@ export async function declareChain(
           JSON.stringify(step.done),
           step.method,
           state,
-          same ? old.note : null,
+          reopened ? REOPENED_NOTE : same ? old.note : null,
           JSON.stringify(same ? old.checks : []),
           same ? old.headSha : null,
           same ? old.mergeSha : null,
@@ -397,14 +405,18 @@ async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, merge
 
 /**
  * Writes where a step stands, unless someone else wrote it since `seq` was
- * read. A step that is being merged is left to the caller that is merging
- * it, except when the pull request is already merged (`settled`): then there
- * is nothing left to protect.
+ * read. A `seq` is never used twice, so this also holds when the chain was
+ * declared again in between: the step that took this one's place has a `seq`
+ * of its own, and what was read for the old step is not written to it. A step
+ * that is being merged is left to the caller that is merging it, except when
+ * the pull request is already merged (`settled`): then there is nothing left
+ * to protect.
  */
 async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean): Promise<boolean> {
   const written = await sql.query(
     `update chain_steps
-        set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(), seq = seq + 1
+        set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(),
+            seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $8
         and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
       returning key`,
@@ -422,7 +434,7 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
 async function claim(sql: Sql, step: Step): Promise<number | null> {
   const taken = await sql.query<{ seq: number }>(
     `update chain_steps
-        set state = 'merging', checked_at = now(), seq = seq + 1
+        set state = 'merging', checked_at = now(), seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $3
         and state not in ('merged', 'done')
         and (state <> 'merging' or checked_at < now() - make_interval(secs => $4))
@@ -518,7 +530,7 @@ export async function advance(db: Db, gh: GitHub, rowId: string, refresh: "all" 
   for (const first of inOrder(chain.steps)) {
     const wanted = refresh === "all" || refresh.has(first.key) || first.after.some((key) => turned.has(key));
     if (!wanted || first.state === "done") continue;
-    const waitsFor = first.after.filter((key) => state.get(key) !== "done");
+    let waitsFor = first.after.filter((key) => state.get(key) !== "done");
 
     // If another report wrote the step while GitHub was being read, read it again: its facts are newer.
     let step = first;
@@ -531,13 +543,18 @@ export async function advance(db: Db, gh: GitHub, rowId: string, refresh: "all" 
         if (looked.outcome.state === "done") turned.add(first.key);
         break;
       }
-      const [fresh] = (await stepsOf(db, rowId)).filter((other) => other.key === step.key);
+      const now = await stepsOf(db, rowId);
+      const fresh = now.find((other) => other.key === step.key);
       if (!fresh || fresh.seq === step.seq || fresh.state === "merging") break; // gone, or being merged by another report
       state.set(fresh.key, fresh.state);
       if (fresh.state === "done") {
         turned.add(fresh.key);
         break;
       }
+      // The chain may have been declared again, so the step can name another pull request or wait
+      // for other steps. Go by what is declared now, not by what this call read when it began.
+      const standing = new Map(now.map((other) => [other.key, other.state]));
+      waitsFor = fresh.after.filter((key) => standing.get(key) !== "done");
       step = fresh;
     }
   }

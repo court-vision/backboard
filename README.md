@@ -54,7 +54,9 @@ on Backboard merges a step when the steps before it are done and its ready check
 counts the step as done when its done checks pass. A step whose check says no stops there, and with
 it every step after it, and a line starting `Merge chain:` appears in what is on the owner. A pull
 request merged by hand is taken as merged. Declaring the chain again stops it until the owner
-starts it again, because the owner's press covered the chain as it was.
+starts it again, because the owner's press covered the chain as it was. A step declared again with
+the same pull request keeps where it stood, except that a done step whose done checks changed
+counts only as merged until the new checks are read.
 
 There is no workflow engine and no timer behind this. GitHub tells Backboard when something
 happened (a webhook), Backboard reads the facts for the steps that report is about, merges what
@@ -69,6 +71,9 @@ What it cannot see:
   second has recorded its deployment. Name the environment to be exact.
 - Nothing notices silence. If a deploy never reports, the step stays at "Merged, not done yet" on
   the screen and nothing is put on the owner.
+- It reads at most 1,000 entries of any one list (the checks of a commit, the reviews, comments or
+  review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
+  unread and leaves the step where it stood, rather than judge it on part of the list.
 
 ## What Claude gets
 

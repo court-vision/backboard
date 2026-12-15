@@ -53,8 +53,12 @@ export const MIGRATIONS: Migration[] = [
       // One step merges one pull request. `after` names the steps it waits
       // for, `ready` the checks that must pass before the merge, and `done`
       // the checks that must pass after it. The rest is what Backboard last
-      // read from GitHub and where the step stands. `seq` goes up on every
+      // read from GitHub and where the step stands. `seq` changes on every
       // write, so a writer that read an older state can tell and read again.
+      // Its values come from one sequence and are never used twice, not even
+      // by the step that replaces a step when the chain is declared again:
+      // a writer that read the old step can never write the new one.
+      `create sequence chain_step_seq`,
       `create table chain_steps (
          row_id      text not null references rows (id) on delete cascade,
          key         text not null,
@@ -71,7 +75,7 @@ export const MIGRATIONS: Migration[] = [
          head_sha    text,
          merge_sha   text,
          checked_at  timestamptz,
-         seq         integer not null default 0,
+         seq         bigint not null default nextval('chain_step_seq'),
          primary key (row_id, key)
        )`,
       `create index chain_steps_repo_pr on chain_steps (lower(repo), pr)`,
