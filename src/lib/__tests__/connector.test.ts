@@ -1,0 +1,234 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
+import { createConnector, INSTRUCTIONS } from "../connector";
+import { connectorTokens, refuse } from "../connector-auth";
+import type { Db } from "../db";
+import { testDb } from "./pglite";
+
+const TOKEN = "test-token-that-is-long-enough-0001";
+const URL_ = "http://backboard.test/api/mcp";
+
+let db: Db;
+let connector: (request: Request) => Promise<Response>;
+let client: Client;
+
+/** Drives the connector in this process, the way Claude would over the network. */
+async function connect(token: string | null): Promise<Client> {
+  const c = new Client({ name: "test", version: "0.0.0" });
+  const transport = new StreamableHTTPClientTransport(new URL(URL_), {
+    authProvider: token === null ? undefined : { token: async () => token },
+    fetch: async (input, init) => connector(new Request(input as string | URL, init)),
+  });
+  await c.connect(transport);
+  return c;
+}
+
+async function call(name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
+  const result = await client.callTool({ name, arguments: args });
+  const content = result.content as { type: string; text?: string }[];
+  return { text: content.map((part) => part.text ?? "").join("\n"), isError: result.isError === true };
+}
+
+beforeAll(async () => {
+  db = await testDb();
+  connector = createConnector(async () => db, { BACKBOARD_CONNECTOR_TOKEN: TOKEN });
+  client = await connect(TOKEN);
+});
+
+describe("the token check", () => {
+  const request = (headers: Record<string, string> = {}, url = URL_) => new Request(url, { method: "POST", headers });
+
+  test("is off when no token is set, or the token is too short", () => {
+    expect(refuse(request({ authorization: `Bearer ${TOKEN}` }), {})?.status).toBe(503);
+    expect(refuse(request({ authorization: "Bearer short" }), { BACKBOARD_CONNECTOR_TOKEN: "short" })?.status).toBe(503);
+    expect(connectorTokens({ BACKBOARD_CONNECTOR_TOKEN: "short" })).toEqual([]);
+  });
+
+  test("turns away a missing or wrong token", () => {
+    const env = { BACKBOARD_CONNECTOR_TOKEN: TOKEN };
+    const none = refuse(request(), env);
+    expect(none?.status).toBe(401);
+    expect(none?.headers.get("www-authenticate")).toContain("Bearer");
+    expect(refuse(request({ authorization: "Bearer wrong-token-wrong-token-wrong" }), env)?.status).toBe(401);
+    expect(refuse(request({ authorization: `Basic ${TOKEN}` }), env)?.status).toBe(401);
+  });
+
+  test("never reads the token from the URL", () => {
+    const env = { BACKBOARD_CONNECTOR_TOKEN: TOKEN };
+    expect(refuse(request({}, `${URL_}?token=${TOKEN}&access_token=${TOKEN}&api_key=${TOKEN}`), env)?.status).toBe(401);
+  });
+
+  test("lets the right token through, as a bearer token or an x-api-key header", () => {
+    const env = { BACKBOARD_CONNECTOR_TOKEN: `${TOKEN}, second-token-that-is-long-enough-02` };
+    expect(refuse(request({ authorization: `Bearer ${TOKEN}` }), env)).toBeNull();
+    expect(refuse(request({ authorization: `bearer   ${TOKEN}` }), env)).toBeNull();
+    expect(refuse(request({ "x-api-key": TOKEN }), env)).toBeNull();
+    expect(refuse(request({ authorization: "Bearer second-token-that-is-long-enough-02" }), env)).toBeNull();
+  });
+
+  test("an MCP client without the token cannot connect", async () => {
+    await expect(connect(null)).rejects.toThrow();
+    await expect(connect("wrong-token-wrong-token-wrong")).rejects.toThrow();
+  });
+});
+
+describe("the connector", () => {
+  test("hands Claude the instructions and exactly five calls", async () => {
+    expect(client.getServerVersion()?.name).toBe("backboard");
+    expect(client.getInstructions()).toBe(INSTRUCTIONS);
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["edit", "read", "set", "tree", "write"]);
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
+    expect(byName.tree.annotations?.readOnlyHint).toBe(true);
+    expect(byName.read.annotations?.readOnlyHint).toBe(true);
+    expect(byName.set.annotations?.readOnlyHint).toBe(false);
+    expect((byName.set.inputSchema.properties as Record<string, unknown>).on_you).toBeDefined();
+    expect(byName.read.inputSchema.required).toEqual(["row"]);
+  });
+
+  test("tree on an empty board says how to start", async () => {
+    const out = await call("tree");
+    expect(out.isError).toBe(false);
+    expect(out.text).toContain("no rows yet");
+  });
+
+  test("a thread makes its rows, writes docs, and a child reads the docs above it", async () => {
+    const top = await call("set", { title: "One trigger runner", status: "In progress", by: "Coordinator" });
+    expect(top.isError).toBe(false);
+    expect(top.text).toContain('Created the row "one-trigger-runner"');
+
+    const child = await call("set", {
+      title: "Find and fix loops elsewhere",
+      parent: "one-trigger-runner",
+      status: "Waiting",
+      waiting_on: "the first night after the merge, until 9 AM",
+      on_you: ["Rule on the two flush loops in the backend: keep or move"],
+      thread_url: "https://claude.ai/thread/abc",
+    });
+    expect(child.text).toContain("status: Waiting");
+    expect(child.text).toContain("  - Rule on the two flush loops in the backend: keep or move");
+    expect(child.text).toContain("parent: one-trigger-runner");
+
+    const wrote = await call("write", {
+      row: "one-trigger-runner",
+      if_version: 0,
+      body: "Rules the owner set go here.\n\n## Plan\n\n- [x] The bus\n- [ ] Timed events\n- [ ] Loops elsewhere\n\n## Rules\n\nNo no-op calls.",
+    });
+    expect(wrote.text).toBe('The doc of "one-trigger-runner" is now version 1 (plan 1 of 3).');
+
+    await call("write", { row: "find-and-fix-loops-elsewhere", body: "## PR chain\n\n1. court-vision/backend#1 the thing (draft)" });
+
+    const read = await call("read", { row: "find-and-fix-loops-elsewhere" });
+    expect(read.isError).toBe(false);
+    // The parent's doc comes first, then the row's own.
+    const parentAt = read.text.indexOf('<doc row="one-trigger-runner" version="1"');
+    const ownAt = read.text.indexOf('<doc row="find-and-fix-loops-elsewhere" version="1"');
+    expect(parentAt).toBeGreaterThan(-1);
+    expect(ownAt).toBeGreaterThan(parentAt);
+    expect(read.text).toContain("No no-op calls.");
+    expect(read.text).toContain("waiting_on: the first night after the merge, until 9 AM");
+    expect(read.text).toContain("No rows under this one.");
+
+    const own = await call("read", { row: "find-and-fix-loops-elsewhere", above: false });
+    expect(own.text).not.toContain('<doc row="one-trigger-runner"');
+
+    const tree = await call("tree");
+    expect(tree.text.split("\n")).toEqual([
+      "- one-trigger-runner: One trigger runner [In progress; plan 1 of 3; doc v1]",
+      "  - find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting (the first night after the merge, until 9 AM); 1 on the owner; doc v1]",
+    ]);
+    const under = await call("tree", { under: "find-and-fix-loops-elsewhere" });
+    expect(under.text).toStartWith("- find-and-fix-loops-elsewhere:");
+  });
+
+  test("a child ticks a step in its parent's plan and adds one", async () => {
+    const ticked = await call("edit", { row: "one-trigger-runner", old: "- [ ] Timed events", new: "- [x] Timed events" });
+    expect(ticked.text).toBe('The doc of "one-trigger-runner" is now version 2 (plan 2 of 3).');
+    const added = await call("edit", {
+      row: "one-trigger-runner",
+      old: "- [ ] Loops elsewhere",
+      new: "- [ ] Loops elsewhere\n- [ ] Pre-game per team",
+    });
+    expect(added.text).toContain("version 3 (plan 2 of 4)");
+    const appended = await call("edit", { row: "one-trigger-runner", new: "## Lessons\n\nRead the column type." });
+    expect(appended.text).toContain("version 4");
+
+    const old = await call("read", { row: "one-trigger-runner", version: 1 });
+    expect(old.text).toContain("as it was at version 1 (the newest is 4)");
+    expect(old.text).toContain("- [ ] Timed events");
+    const missing = await call("read", { row: "one-trigger-runner", version: 9 });
+    expect(missing.isError).toBe(true);
+  });
+
+  test("setting fields changes only what was passed, and empty values clear", async () => {
+    const out = await call("set", { row: "find-and-fix-loops-elsewhere", status: "Done", waiting_on: "", on_you: [] });
+    expect(out.text).toContain("status: Done");
+    expect(out.text).not.toContain("waiting_on:");
+    expect(out.text).toContain("on_you: nothing");
+    expect(out.text).toContain("thread_url: https://claude.ai/thread/abc");
+    expect(out.text).toContain("title: Find and fix loops elsewhere");
+
+    const moved = await call("set", { row: "find-and-fix-loops-elsewhere", parent: "" });
+    expect(moved.text).toContain("parent: none (top level)");
+    await call("set", { row: "find-and-fix-loops-elsewhere", parent: "one-trigger-runner" });
+  });
+
+  test("mistakes come back as errors the caller can act on, and change nothing", async () => {
+    const noRow = await call("read", { row: "nope" });
+    expect(noRow.isError).toBe(true);
+    expect(noRow.text).toContain('There is no row "nope"');
+
+    const stale = await call("write", { row: "one-trigger-runner", body: "x", if_version: 1 });
+    expect(stale.isError).toBe(true);
+    expect(stale.text).toContain("is at version 4, not 1");
+
+    const notFound = await call("edit", { row: "one-trigger-runner", old: "not in the doc", new: "y" });
+    expect(notFound.isError).toBe(true);
+
+    const cycle = await call("set", { row: "one-trigger-runner", parent: "find-and-fix-loops-elsewhere" });
+    expect(cycle.isError).toBe(true);
+
+    const untitled = await call("set", { status: "Done" });
+    expect(untitled.isError).toBe(true);
+
+    const still = await call("read", { row: "one-trigger-runner", above: false });
+    expect(still.text).toContain('version="4"');
+    expect(still.text).toContain("parent: none (top level)");
+  });
+
+  test("an archived row leaves the tree with the rows under it", async () => {
+    await call("set", { row: "one-trigger-runner", archived: true });
+    expect((await call("tree")).text).toContain("no rows yet");
+    expect((await call("tree", { include_archived: true })).text).toContain("archived");
+    await call("set", { row: "one-trigger-runner", archived: false });
+    expect((await call("tree")).text).toContain("find-and-fix-loops-elsewhere");
+  });
+
+  test("a failure on Backboard's side does not leak its details", async () => {
+    const broken = createConnector(
+      async () => {
+        throw new Error("password=hunter2 connection refused");
+      },
+      { BACKBOARD_CONNECTOR_TOKEN: TOKEN },
+    );
+    const c = new Client({ name: "test", version: "0.0.0" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(URL_), {
+        authProvider: { token: async () => TOKEN },
+        fetch: async (input, init) => broken(new Request(input as string | URL, init)),
+      }),
+    );
+    const original = console.error;
+    console.error = () => undefined;
+    try {
+      const result = await c.callTool({ name: "tree", arguments: {} });
+      const body = JSON.stringify(result.content);
+      expect(result.isError).toBe(true);
+      expect(body).not.toContain("hunter2");
+      expect(body).toContain("failed on its own side");
+    } finally {
+      console.error = original;
+    }
+  });
+});

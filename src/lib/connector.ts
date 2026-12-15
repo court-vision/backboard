@@ -1,0 +1,326 @@
+import type { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "mcp-handler";
+import { z } from "zod";
+
+import { refuse } from "./connector-auth";
+import { ConfigError, type Db } from "./db";
+import {
+  docAt,
+  editDoc,
+  listRows,
+  readRow,
+  setRow,
+  UserError,
+  writeDoc,
+  type Doc,
+  type Row,
+  type RowWithDoc,
+  type TreeRow,
+} from "./store";
+
+/**
+ * What Claude gets: five calls and the text below. Backboard checks nothing a
+ * thread writes, so this text is the only thing that keeps the rows and the
+ * two fixed parts of a doc in shape. Change it with care: every thread that
+ * has the connector reads it when its session starts.
+ */
+export const INSTRUCTIONS = `Backboard is where this project's work is organized. It stores rows and their docs and shows them to the owner on one screen. It checks nothing and works nothing out: a row says what a thread wrote there, so keep what you write true.
+
+A row is one piece of work: a title, a status, what is on the owner, and optionally a link to its thread, a doc, and rows under it. Rows nest to any depth.
+
+Before you work
+- Call tree and find your row. If there is none, create it with set, under the row the work belongs to.
+- Call read on your row. It returns your row's doc and the doc of every row above it. Those docs hold the plan and the rules you work under. Follow them. If your work has to depart from one, tell the owner and write down what they decide; never depart quietly.
+
+While you work, keep your row true
+- status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
+- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it.
+- thread_url: the link to your thread.
+
+The doc
+A doc is markdown and yours to shape. Two sections have a fixed form, because the screen draws them:
+- "## Plan" is a checklist, one step per line: "- [ ] step", and "- [x] step" once it is done. The screen shows done of total as a bar. Tick a step with edit when it is done. Add a step with edit when the work grows.
+- "## PR chain" is a numbered list in merge order, one pull request per line, written as a link: "1. [owner/repo#123](https://github.com/owner/repo/pull/123) what it does (state)". Keep the state current: draft, in review, ready or merged.
+Everything else is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
+
+Where to write
+- Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent's doc.
+- A rule or decision from the owner that reaches beyond your row goes in the doc of the highest row it applies to, so that every thread under that row reads it.
+- Use edit for a small change: it replaces one exact piece of text, or adds text at the end. Use write to replace a whole doc, and pass if_version so you never overwrite a change you have not read. Earlier versions are kept.
+- Nothing is deleted. Set archived to true on a row that should leave the list.`;
+
+type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+
+const text = (value: string): ToolResult => ({ content: [{ type: "text", text: value }] });
+const failed = (value: string): ToolResult => ({ content: [{ type: "text", text: value }], isError: true });
+
+/** Runs a call and turns the caller's mistakes into an answer they can read and act on. */
+async function answer(name: string, run: () => Promise<string>): Promise<ToolResult> {
+  try {
+    return text(await run());
+  } catch (error) {
+    if (error instanceof UserError) return failed(error.message);
+    if (error instanceof ConfigError) return failed(`Backboard is not set up: ${error.message}`);
+    console.error(`backboard connector: ${name} failed`, error);
+    return failed(`Backboard failed on its own side during ${name}, and nothing was changed. Try again; if it keeps failing, tell the owner.`);
+  }
+}
+
+function plan(row: { planDone: number; planTotal: number }): string | null {
+  return row.planTotal > 0 ? `plan ${row.planDone} of ${row.planTotal}` : null;
+}
+
+function treeLine(row: TreeRow, baseDepth: number): string {
+  const facts = [
+    row.status + (row.waitingOn ? ` (${row.waitingOn})` : ""),
+    plan(row),
+    row.onYou.length ? `${row.onYou.length} on the owner` : null,
+    row.docVersion ? `doc v${row.docVersion}` : "no doc",
+    row.archived ? "archived" : null,
+  ].filter(Boolean);
+  return `${"  ".repeat(row.depth - baseDepth)}- ${row.id}: ${row.title} [${facts.join("; ")}]`;
+}
+
+function rowFacts(row: Row): string {
+  const lines = [`row: ${row.id}`, `title: ${row.title}`, `status: ${row.status}`];
+  if (row.waitingOn) lines.push(`waiting_on: ${row.waitingOn}`);
+  if (row.onYou.length) {
+    lines.push("on_you:");
+    for (const line of row.onYou) lines.push(`  - ${line}`);
+  } else {
+    lines.push("on_you: nothing");
+  }
+  lines.push(`thread_url: ${row.threadUrl ?? "none"}`);
+  lines.push(`parent: ${row.parentId ?? "none (top level)"}`);
+  if (row.archived) lines.push("archived: true");
+  lines.push(`updated: ${row.updatedAt}${row.updatedBy ? ` by ${row.updatedBy}` : ""}`);
+  return lines.join("\n");
+}
+
+function docBlock(row: Row, doc: Doc | null): string {
+  if (!doc) return `<doc row="${row.id}" version="0">\n(no doc yet)\n</doc>`;
+  return `<doc row="${row.id}" version="${doc.version}" written="${doc.writtenAt}">\n${doc.body.replace(/\s+$/, "")}\n</doc>`;
+}
+
+function saved(doc: Doc): string {
+  const bar = plan(doc);
+  return `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
+}
+
+const BY = z
+  .string()
+  .max(200)
+  .optional()
+  .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
+
+/** Registers the five calls on an MCP server. */
+export function registerTools(server: McpServer, getDb: () => Promise<Db>): void {
+  server.registerTool(
+    "tree",
+    {
+      title: "List rows",
+      description:
+        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, how many things are on the owner, and whether it has a doc. Start here to find your row.",
+      inputSchema: z.object({
+        under: z.string().optional().describe("List only this row and the rows under it."),
+        include_archived: z.boolean().optional().describe("Also list archived rows. Default false."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ under, include_archived }) =>
+      answer("tree", async () => {
+        const db = await getDb();
+        let rows = await listRows(db, { includeArchived: include_archived });
+        let baseDepth = 0;
+        if (under !== undefined) {
+          const start = rows.findIndex((row) => row.id === under);
+          if (start === -1) throw new UserError(`There is no row "${under}". Call tree with no arguments to see the rows.`);
+          baseDepth = rows[start].depth;
+          let end = start + 1;
+          while (end < rows.length && rows[end].depth > baseDepth) end += 1;
+          rows = rows.slice(start, end);
+        }
+        if (rows.length === 0) return "There are no rows yet. Create the first one with set.";
+        return rows.map((row) => treeLine(row, baseDepth)).join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "read",
+    {
+      title: "Read a row",
+      description:
+        "Read one row: its fields, its doc, the doc of every row above it (top first), and the rows right under it. Read your row before you work: the docs above it hold the plan and the rules you work under.",
+      inputSchema: z.object({
+        row: z.string().describe("The row's id, as tree lists it."),
+        above: z
+          .boolean()
+          .optional()
+          .describe("Include the docs of the rows above. Default true. Pass false when you have already read them in this session."),
+        version: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("Read this earlier version of the row's own doc instead of the newest."),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ row, above, version }) =>
+      answer("read", async () => {
+        const db = await getDb();
+        const found = await readRow(db, row);
+        const parts: string[] = [rowFacts(found.row)];
+        if (above !== false && found.above.length) {
+          parts.push(
+            "The docs of the rows above this one, top first:",
+            ...found.above.map((entry: RowWithDoc) => `${entry.row.title}\n${docBlock(entry.row, entry.doc)}`),
+          );
+        }
+        let doc = found.doc;
+        if (version !== undefined) {
+          doc = await docAt(db, row, version);
+          if (!doc) {
+            throw new UserError(
+              `The doc of "${row}" has no version ${version}. Its newest version is ${found.doc?.version ?? 0}.`,
+            );
+          }
+        }
+        parts.push(
+          version !== undefined && doc && found.doc && doc.version !== found.doc.version
+            ? `This row's doc as it was at version ${doc.version} (the newest is ${found.doc.version}):`
+            : "This row's doc:",
+          docBlock(found.row, doc),
+        );
+        parts.push(
+          found.children.length
+            ? `The rows right under this one:\n${found.children.map((child) => treeLine(child, child.depth)).join("\n")}`
+            : "No rows under this one.",
+        );
+        return parts.join("\n\n");
+      }),
+  );
+
+  server.registerTool(
+    "set",
+    {
+      title: "Create or change a row",
+      description:
+        "Create a row (leave row out and give a title), or change fields of an existing row (give row). Only the fields you pass change. Use it to set your status, what you are waiting on, and what is on the owner.",
+      inputSchema: z.object({
+        row: z.string().optional().describe("The id of the row to change. Leave out to create a row."),
+        id: z
+          .string()
+          .optional()
+          .describe("Only when creating: the id to give the row (lowercase letters, digits, hyphens). Left out, one is made from the title."),
+        title: z.string().optional().describe("The row's name, a few words. Required when creating."),
+        parent: z
+          .string()
+          .optional()
+          .describe('The id of the row this one sits under. An empty string puts it at the top level.'),
+        status: z
+          .string()
+          .optional()
+          .describe("A word or two: Not started, In progress, Waiting, In review, On you, Done, or another that fits."),
+        waiting_on: z
+          .string()
+          .optional()
+          .describe("While waiting: what for and until when, in one line. An empty string clears it."),
+        on_you: z
+          .array(z.string())
+          .optional()
+          .describe("Everything the owner owes on this row, one line each. The whole list is replaced; an empty list clears it."),
+        thread_url: z.string().optional().describe("The link to the row's thread. An empty string clears it."),
+        after: z.string().optional().describe("Place the row right after this sibling row."),
+        first: z.boolean().optional().describe("Place the row first among its siblings."),
+        archived: z.boolean().optional().describe("true takes the row, and every row under it, out of the list. false brings it back."),
+        by: BY,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async (input) =>
+      answer("set", async () => {
+        const db = await getDb();
+        const { row, created } = await setRow(db, {
+          row: input.row,
+          id: input.id,
+          title: input.title,
+          parent: input.parent === undefined ? undefined : input.parent.trim() === "" ? null : input.parent,
+          status: input.status,
+          waitingOn: input.waiting_on,
+          onYou: input.on_you,
+          threadUrl: input.thread_url,
+          after: input.after,
+          first: input.first,
+          archived: input.archived,
+          by: input.by,
+        });
+        return `${created ? "Created" : "Changed"} the row "${row.id}".\n\n${rowFacts(row)}`;
+      }),
+  );
+
+  server.registerTool(
+    "write",
+    {
+      title: "Write a row's doc",
+      description:
+        "Replace a row's whole doc with new markdown, or give it its first doc. The old text is kept as an earlier version. For a small change, such as ticking a plan step, use edit instead.",
+      inputSchema: z.object({
+        row: z.string().describe("The row's id."),
+        body: z.string().describe('The whole doc, in markdown. Keep "## Plan" and "## PR chain" in their fixed form.'),
+        if_version: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe("The doc version you read (0 when the row had no doc). The write is refused if the doc has changed since, so you never overwrite a change you have not seen."),
+        by: BY,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ row, body, if_version, by }) =>
+      answer("write", async () => {
+        const db = await getDb();
+        return saved(await writeDoc(db, { row, body, ifVersion: if_version, by }));
+      }),
+  );
+
+  server.registerTool(
+    "edit",
+    {
+      title: "Edit a row's doc",
+      description:
+        'Change one exact piece of a row\'s doc, or add text at its end. Use it to tick a plan step ("- [ ] step" to "- [x] step"), add a step, update a PR\'s state, or add a note, on your own row or its parent.',
+      inputSchema: z.object({
+        row: z.string().describe("The row's id."),
+        old: z
+          .string()
+          .optional()
+          .describe("The exact text to replace. It has to be in the doc exactly once. Leave out to add new at the end of the doc."),
+        new: z.string().describe("The text to put in its place, or to add at the end. An empty string removes old."),
+        by: BY,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ row, old, new: replacement, by }) =>
+      answer("edit", async () => {
+        const db = await getDb();
+        return saved(await editDoc(db, { row, old, new: replacement, by }));
+      }),
+  );
+}
+
+/**
+ * The connector as one web handler: the token check first, then MCP. The
+ * route file mounts it; tests call it directly.
+ */
+export function createConnector(
+  getDb: () => Promise<Db>,
+  env: Record<string, string | undefined> = process.env,
+): (request: Request) => Promise<Response> {
+  const handler = createMcpHandler((server) => registerTools(server, getDb), {
+    serverInfo: { name: "backboard", version: "0.1.0" },
+    instructions: INSTRUCTIONS,
+  });
+  return async (request) => refuse(request, env) ?? handler(request);
+}
