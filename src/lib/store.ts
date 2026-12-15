@@ -2,7 +2,7 @@ import type { Db, Sql } from "./db";
 import { splitDoc } from "./doc";
 
 /**
- * Reading and writing rows and docs. The connector's five calls and the screen
+ * Reading and writing rows and docs. The connector's row and doc calls and the screen
  * both go through here, so there is one place that touches the tables.
  */
 
@@ -55,6 +55,11 @@ export type RowRead = RowWithDoc & {
 };
 
 export const MAX_DOC_BYTES = 400_000;
+/**
+ * A started merge chain puts its own lines in a row's on_you (see chain.ts). They start with this,
+ * so that a thread sending the whole list can neither drop them nor write one itself.
+ */
+export const CHAIN_ON_YOU_PREFIX = "Merge chain: ";
 const MAX_LINE = 2_000;
 const ID_SHAPE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // How far up a read walks. No real tree is this deep; it only stops a walk through damaged data.
@@ -343,7 +348,9 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
   if (threadUrl && !/^https?:\/\//i.test(threadUrl)) {
     throw new UserError("The thread link has to be an http or https URL.");
   }
-  const onYou = input.onYou?.map((line) => oneLine("An on_you line", line)).filter((line) => line !== "");
+  const onYou = input.onYou
+    ?.map((line) => oneLine("An on_you line", line))
+    .filter((line) => line !== "" && !line.startsWith(CHAIN_ON_YOU_PREFIX));
   const by = emptyToNull(input.by) ?? null;
 
   return db.tx(async (sql) => {
@@ -426,7 +433,11 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
         title ?? current.title,
         status ?? current.status,
         waitingOn === undefined ? current.waiting_on : waitingOn,
-        JSON.stringify(onYou ?? toRow(current).onYou),
+        JSON.stringify(
+          onYou === undefined
+            ? toRow(current).onYou
+            : [...onYou, ...toRow(current).onYou.filter((line) => line.startsWith(CHAIN_ON_YOU_PREFIX))],
+        ),
         threadUrl === undefined ? current.thread_url : threadUrl,
         position,
         input.archived ?? current.archived,

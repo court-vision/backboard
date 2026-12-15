@@ -1,9 +1,13 @@
 import Link from "next/link";
 
+import { readChain, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { splitDoc } from "@/lib/doc";
+import { githubToken } from "@/lib/github";
 import { docAt, docVersions, listRows, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
+import { webhookSecret } from "@/lib/webhook";
 
+import { ChainSection } from "./chain";
 import { LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
 
@@ -15,14 +19,20 @@ type Props = {
   onlyMine: boolean;
   /** An earlier version of the open row's doc to show instead of the newest. */
   version?: number;
+  /** What went wrong with the last press of a merge chain button, if anything. */
+  chainProblem?: string;
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
 
-/** The one screen: every row on the left, the open row on the right. It only shows what is stored. */
-export async function Board({ user, selected, onlyMine, version }: Props) {
+/**
+ * The one screen: every row on the left, the open row on the right. It shows what is stored. The
+ * only thing it can change is a row's merge chain: start it, stop it, or read GitHub again.
+ */
+export async function Board({ user, selected, onlyMine, version, chainProblem }: Props) {
   let rows: TreeRow[];
   let open: RowRead | null = null;
+  let chain: Chain | null = null;
   let shown: Doc | null = null;
   let versions: Versions = [];
   let missing = false;
@@ -39,6 +49,7 @@ export async function Board({ user, selected, onlyMine, version }: Props) {
       }
     }
     if (open) {
+      chain = await readChain(db, open.row.id);
       versions = await docVersions(db, open.row.id);
       shown = open.doc;
       if (version !== undefined && open.doc && version !== open.doc.version) {
@@ -116,7 +127,9 @@ export async function Board({ user, selected, onlyMine, version }: Props) {
             <p role="alert">There is no row with the id “{selected}”.</p>
           </div>
         )}
-        {open && <Detail open={open} shown={shown} versions={versions} href={href} backHref={`/${query}`} />}
+        {open && (
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} />
+        )}
       </div>
     </Shell>
   );
@@ -169,12 +182,16 @@ function Shell({
 
 function Detail({
   open,
+  chain,
+  chainProblem,
   shown,
   versions,
   href,
   backHref,
 }: {
   open: RowRead;
+  chain: Chain | null;
+  chainProblem?: string;
   shown: Doc | null;
   versions: Versions;
   href: (id: string) => string;
@@ -238,6 +255,10 @@ function Detail({
           <p className="mu">Nothing.</p>
         )}
       </section>
+
+      {chain && (
+        <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} problem={chainProblem} />
+      )}
 
       {old && shown && doc && (
         <p className="note" role="status">

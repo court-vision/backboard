@@ -1,0 +1,612 @@
+import {
+  CheckError,
+  ciVerdict,
+  DEFAULT_DONE,
+  DEFAULT_READY,
+  deployedVerdict,
+  normalizeChecks,
+  parseCheck,
+  reviewedVerdict,
+  threadsVerdict,
+  type Verdict,
+} from "./checks";
+import type { Db, Sql } from "./db";
+import { GitHubError, type GitHub, type Pull } from "./github";
+import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
+
+/**
+ * A row's merge chain: a small graph of steps. Each step merges one pull
+ * request. It waits for the steps named in `after`, merges once its ready
+ * checks pass, and counts as done once its done checks pass.
+ *
+ * A thread declares the chain. The owner starts it from the screen. After
+ * that nothing here runs on a timer: `advance` is called when GitHub reports
+ * something (a webhook) or when the owner presses a button, reads the facts
+ * again, and merges whatever became ready. Where the chain stands is kept in
+ * the table, so a restart loses nothing.
+ */
+
+export type StepState =
+  | "pending" // waits for the steps before it
+  | "waiting" // a ready check has not passed yet and will by itself
+  | "blocked" // a ready check says no; someone has to act
+  | "ready" // every ready check passed; merges once the chain is started
+  | "merging"
+  | "merged" // merged; a done check has not passed yet
+  | "done"
+  | "failed"; // the merge was refused, a done check failed, or the pull request is gone
+
+export type MergeMethod = "merge" | "squash" | "rebase";
+
+export type Step = {
+  rowId: string;
+  key: string;
+  position: number;
+  repo: string;
+  pr: number;
+  after: string[];
+  ready: string[];
+  done: string[];
+  method: MergeMethod;
+  state: StepState;
+  /** Why the step stands where it does, in a line. */
+  note: string | null;
+  /** What each check said the last time GitHub was read. */
+  checks: Verdict[];
+  headSha: string | null;
+  mergeSha: string | null;
+  checkedAt: string | null;
+  /** Goes up on every write of the step. */
+  seq: number;
+};
+
+export type Chain = {
+  rowId: string;
+  startedAt: string | null;
+  startedBy: string | null;
+  steps: Step[];
+};
+
+export type StepInput = {
+  key?: string;
+  /** "owner/repo#123", or the pull request's URL. */
+  pr: string;
+  after?: string[];
+  ready?: string[];
+  done?: string[];
+  method?: string;
+};
+
+export const MAX_STEPS = 30;
+const KEY_SHAPE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+const METHODS: MergeMethod[] = ["merge", "squash", "rebase"];
+const ON_YOU_PREFIX = CHAIN_ON_YOU_PREFIX;
+// A step stays "merging" only for the length of one call to GitHub. If the process died in between,
+// the claim is given up after this long so the step can be looked at again.
+const MERGE_CLAIM_SECONDS = 120;
+
+type StepRecord = {
+  row_id: string;
+  key: string;
+  position: number;
+  repo: string;
+  pr: number;
+  after: unknown;
+  ready: unknown;
+  done: unknown;
+  method: string;
+  state: string;
+  note: string | null;
+  checks: unknown;
+  head_sha: string | null;
+  merge_sha: string | null;
+  checked_at: Date | string | null;
+  seq: number;
+};
+
+const list = <T>(value: unknown): T[] => {
+  const parsed = typeof value === "string" ? JSON.parse(value) : value;
+  return Array.isArray(parsed) ? (parsed as T[]) : [];
+};
+
+function toStep(r: StepRecord): Step {
+  return {
+    rowId: r.row_id,
+    key: r.key,
+    position: Number(r.position),
+    repo: r.repo,
+    pr: Number(r.pr),
+    after: list<string>(r.after),
+    ready: list<string>(r.ready),
+    done: list<string>(r.done),
+    method: (METHODS as string[]).includes(r.method) ? (r.method as MergeMethod) : "merge",
+    state: r.state as StepState,
+    note: r.note,
+    checks: list<Verdict>(r.checks),
+    headSha: r.head_sha,
+    mergeSha: r.merge_sha,
+    checkedAt: r.checked_at === null ? null : new Date(r.checked_at).toISOString(),
+    seq: Number(r.seq),
+  };
+}
+
+export const prName = (step: { repo: string; pr: number }) => `${step.repo}#${step.pr}`;
+export const prUrl = (step: { repo: string; pr: number }) => `https://github.com/${step.repo}/pull/${step.pr}`;
+
+/** "owner/repo#123" or a pull request URL, to its parts. */
+export function parsePr(text: string): { repo: string; pr: number } {
+  const trimmed = text.trim();
+  const match =
+    /^([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)#(\d{1,9})$/.exec(trimmed) ??
+    /^https?:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/i.exec(trimmed);
+  if (!match || Number(match[2]) < 1) {
+    throw new UserError(`"${text}" is not a pull request. Write it as owner/repo#123, or give its GitHub URL.`);
+  }
+  return { repo: match[1], pr: Number(match[2]) };
+}
+
+/**
+ * The steps so that every step comes after the steps it waits for. Declaring
+ * a loop, or waiting for a step that is not there, is the caller's mistake.
+ */
+export function inOrder<T extends { key: string; after: string[] }>(steps: T[]): T[] {
+  const out: T[] = [];
+  const placed = new Set<string>();
+  let left = steps;
+  while (left.length) {
+    const next = left.filter((step) => step.after.every((key) => placed.has(key)));
+    if (next.length === 0) {
+      throw new UserError(
+        `The steps ${left.map((step) => `"${step.key}"`).join(", ")} wait for each other in a loop, so none of them could ever start.`,
+      );
+    }
+    for (const step of next) {
+      out.push(step);
+      placed.add(step.key);
+    }
+    left = left.filter((step) => !placed.has(step.key));
+  }
+  return out;
+}
+
+type Declared = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method">;
+
+/** Checks a declared chain and settles its spelling. Throws UserError with what to fix. */
+export function checkSteps(inputs: StepInput[]): Declared[] {
+  if (inputs.length > MAX_STEPS) throw new UserError(`A chain holds at most ${MAX_STEPS} steps.`);
+  const steps: Declared[] = [];
+  for (const input of inputs) {
+    const { repo, pr } = parsePr(input.pr);
+    const key = (input.key?.trim() || `${repo.split("/")[1]}-${pr}`).toLowerCase();
+    if (!KEY_SHAPE.test(key)) {
+      throw new UserError(`"${key}" cannot be a step's key. Use lowercase letters, digits, dots, hyphens and underscores.`);
+    }
+    if (steps.some((step) => step.key === key)) throw new UserError(`Two steps have the key "${key}". Give each step its own.`);
+    if (steps.some((step) => step.repo.toLowerCase() === repo.toLowerCase() && step.pr === pr)) {
+      throw new UserError(`${repo}#${pr} is in the chain twice.`);
+    }
+    const method = (input.method ?? "merge").trim().toLowerCase();
+    if (!(METHODS as string[]).includes(method)) {
+      throw new UserError(`"${input.method}" is not a way to merge. Use merge, squash or rebase.`);
+    }
+    let ready: string[];
+    let done: string[];
+    try {
+      ready = normalizeChecks("ready", input.ready ?? DEFAULT_READY);
+      done = normalizeChecks("done", input.done ?? DEFAULT_DONE);
+    } catch (error) {
+      if (error instanceof CheckError) throw new UserError(`Step "${key}": ${error.message}`);
+      throw error;
+    }
+    const after = [...new Set((input.after ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean))];
+    steps.push({ key, repo, pr, after, ready, done, method: method as MergeMethod });
+  }
+  for (const step of steps) {
+    for (const name of step.after) {
+      if (name === step.key) throw new UserError(`Step "${step.key}" waits for itself.`);
+      if (!steps.some((other) => other.key === name)) {
+        throw new UserError(`Step "${step.key}" waits for "${name}", and there is no step with that key. The keys are: ${steps.map((s) => s.key).join(", ")}.`);
+      }
+    }
+  }
+  inOrder(steps);
+  return steps;
+}
+
+async function stepsOf(sql: Sql, rowId: string): Promise<Step[]> {
+  const records = await sql.query<StepRecord>(`select * from chain_steps where row_id = $1 order by position, key`, [rowId]);
+  return records.map(toStep);
+}
+
+type StartRecord = { chain_started_at: Date | string | null; chain_started_by: string | null };
+
+/** A row's chain, or null when the row has none. */
+export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
+  const steps = await stepsOf(db, rowId);
+  if (steps.length === 0) return null;
+  const [row] = await db.query<StartRecord>(`select chain_started_at, chain_started_by from rows where id = $1`, [rowId]);
+  return {
+    rowId,
+    startedAt: row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null,
+    startedBy: row?.chain_started_by ?? null,
+    steps,
+  };
+}
+
+/** For the list of rows: how far each chain is. */
+export async function chainCounts(db: Sql): Promise<Map<string, { done: number; total: number }>> {
+  const records = await db.query<{ row_id: string; done: number | string; total: number | string }>(
+    `select row_id, count(*) filter (where state = 'done') as done, count(*) as total from chain_steps group by row_id`,
+  );
+  return new Map(records.map((r) => [r.row_id, { done: Number(r.done), total: Number(r.total) }]));
+}
+
+async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {
+  const [row] = await sql.query<StartRecord & { on_you: unknown }>(
+    `select chain_started_at, chain_started_by, on_you from rows where id = $1 for update`,
+    [rowId],
+  );
+  if (!row) throw new UserError(`The row "${rowId}" does not exist. Call tree to see the rows.`);
+  return row;
+}
+
+/**
+ * Declares a row's chain, replacing the one it had. An empty list removes it.
+ * A step that names the same pull request under the same key keeps where it
+ * stood. A chain the owner had started is stopped: the owner's press covered
+ * the chain as it was, so a changed chain waits for a new one.
+ */
+export async function declareChain(
+  db: Db,
+  input: { row: string; steps: StepInput[]; by?: string | null },
+): Promise<{ chain: Chain | null; stopped: boolean }> {
+  const declared = checkSteps(input.steps);
+  const by = input.by?.trim() || null;
+  return db.tx(async (sql) => {
+    const row = await lockRow(sql, input.row);
+    const before = new Map((await stepsOf(sql, input.row)).map((step) => [step.key, step]));
+    const running = row.chain_started_at !== null && [...before.values()].some((step) => step.state !== "done");
+    await sql.query(`delete from chain_steps where row_id = $1`, [input.row]);
+    let position = 0;
+    for (const step of declared) {
+      position += 1;
+      const old = before.get(step.key);
+      const same = old !== undefined && old.repo.toLowerCase() === step.repo.toLowerCase() && old.pr === step.pr;
+      // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
+      const state: StepState = same ? (old.state === "merging" ? "pending" : old.state) : "pending";
+      await sql.query(
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15)`,
+        [
+          input.row,
+          step.key,
+          position,
+          step.repo,
+          step.pr,
+          JSON.stringify(step.after),
+          JSON.stringify(step.ready),
+          JSON.stringify(step.done),
+          step.method,
+          state,
+          same ? old.note : null,
+          JSON.stringify(same ? old.checks : []),
+          same ? old.headSha : null,
+          same ? old.mergeSha : null,
+          same ? old.checkedAt : null,
+        ],
+      );
+    }
+    const kept = list<string>(row.on_you).filter((line) => !String(line).startsWith(ON_YOU_PREFIX));
+    await sql.query(
+      `update rows set chain_started_at = null, chain_started_by = null, on_you = $2::jsonb,
+              updated_at = now(), updated_by = coalesce($3, updated_by)
+        where id = $1`,
+      [input.row, JSON.stringify(kept), by],
+    );
+    return { chain: await readChain(sql, input.row), stopped: running };
+  });
+}
+
+/** The owner's press: from now on the chain merges each step as it becomes ready. */
+export async function startChain(db: Db, rowId: string, by: string): Promise<void> {
+  await db.tx(async (sql) => {
+    await lockRow(sql, rowId);
+    if ((await stepsOf(sql, rowId)).length === 0) throw new UserError(`The row "${rowId}" has no chain to start.`);
+    await sql.query(`update rows set chain_started_at = now(), chain_started_by = $2 where id = $1`, [rowId, by]);
+  });
+}
+
+/** Stops a started chain. Nothing more is merged until it is started again. What is merged stays merged. */
+export async function stopChain(db: Db, rowId: string): Promise<void> {
+  await db.tx(async (sql) => {
+    const row = await lockRow(sql, rowId);
+    const kept = list<string>(row.on_you).filter((line) => !String(line).startsWith(ON_YOU_PREFIX));
+    await sql.query(`update rows set chain_started_at = null, chain_started_by = null, on_you = $2::jsonb where id = $1`, [
+      rowId,
+      JSON.stringify(kept),
+    ]);
+  });
+}
+
+/* ---- reading GitHub and moving the chain ------------------------------- */
+
+type Outcome = Pick<Step, "state" | "note" | "checks" | "headSha" | "mergeSha">;
+
+const notes = (verdicts: Verdict[], state: Verdict["state"]) =>
+  verdicts
+    .filter((verdict) => verdict.state === state)
+    .map((verdict) => `${verdict.label}: ${verdict.note}`)
+    .join("; ");
+
+async function readyVerdicts(gh: GitHub, step: Step, pull: Pull, waitsFor: string[]): Promise<Verdict[]> {
+  const verdicts: Verdict[] = [];
+  if (waitsFor.length) {
+    verdicts.push({ check: "after", label: "After", state: "waiting", note: `waits for ${waitsFor.join(", ")}` });
+  }
+  if (pull.draft) {
+    verdicts.push({ check: "open", label: "Pull request", state: "failed", note: "still a draft" });
+  } else if (pull.mergeable === false) {
+    verdicts.push({ check: "open", label: "Pull request", state: "failed", note: "conflicts with its base branch" });
+  }
+  // One read of the reviews answers every reviewed check on the step.
+  let reviews: Awaited<ReturnType<GitHub["reviews"]>> | null = null;
+  let commenters: string[] | null = null;
+  for (const text of step.ready) {
+    const check = parseCheck(text);
+    if (check.name === "ci") {
+      verdicts.push(ciVerdict(await gh.ci(step.repo, pull.headSha)));
+    } else if (check.name === "threads") {
+      verdicts.push(threadsVerdict(await gh.openThreads(step.repo, step.pr)));
+    } else if (check.name === "reviewed" && check.arg) {
+      reviews ??= await gh.reviews(step.repo, step.pr);
+      commenters ??= await gh.commenters(step.repo, step.pr);
+      verdicts.push(reviewedVerdict(text, check.arg, reviews, commenters));
+    }
+  }
+  return verdicts;
+}
+
+/** True for what a ready check said: it is kept past the merge, so the screen still shows why the step merged. */
+const saidBeforeMerge = (verdict: Verdict) =>
+  verdict.check !== "merged" && verdict.check !== "after" && parseCheck(verdict.check).name !== "deployed";
+
+async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, mergeSha: string | null, ready: Verdict[]): Promise<Outcome> {
+  const verdicts: Verdict[] = [
+    ...ready.filter(saidBeforeMerge),
+    { check: "merged", label: "Merged", state: "met", note: mergeSha ? mergeSha.slice(0, 7) : "yes" },
+  ];
+  for (const text of step.done) {
+    const check = parseCheck(text);
+    if (check.name === "deployed") {
+      verdicts.push(
+        mergeSha
+          ? deployedVerdict(text, check.arg, await gh.deployments(step.repo, mergeSha))
+          : { check: text, label: "Deploy", state: "waiting", note: "GitHub has not named the merge commit yet" },
+      );
+    }
+  }
+  const base = { checks: verdicts, headSha, mergeSha };
+  // Only what the done checks say moves the step now; what was said before the merge is history.
+  const after = verdicts.filter((verdict) => !saidBeforeMerge(verdict));
+  const failed = notes(after, "failed");
+  if (failed) return { ...base, state: "failed", note: failed };
+  const waiting = notes(after, "waiting");
+  if (waiting) return { ...base, state: "merged", note: waiting };
+  return { ...base, state: "done", note: null };
+}
+
+/**
+ * Writes where a step stands, unless someone else wrote it since `seq` was
+ * read. A step that is being merged is left to the caller that is merging
+ * it, except when the pull request is already merged (`settled`): then there
+ * is nothing left to protect.
+ */
+async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean): Promise<boolean> {
+  const written = await sql.query(
+    `update chain_steps
+        set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(), seq = seq + 1
+      where row_id = $1 and key = $2 and seq = $8
+        and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
+      returning key`,
+    [step.rowId, step.key, outcome.state, outcome.note, JSON.stringify(outcome.checks), outcome.headSha, outcome.mergeSha, seq, settled, MERGE_CLAIM_SECONDS],
+  );
+  return written.length > 0;
+}
+
+/**
+ * Takes the step for merging and returns its new `seq`, or null. Only one
+ * caller gets it, only if nobody wrote the step since it was read, and only
+ * while the owner's start still stands. So two reports arriving together
+ * merge once, and a stop pressed a moment ago holds.
+ */
+async function claim(sql: Sql, step: Step): Promise<number | null> {
+  const taken = await sql.query<{ seq: number }>(
+    `update chain_steps
+        set state = 'merging', checked_at = now(), seq = seq + 1
+      where row_id = $1 and key = $2 and seq = $3
+        and state not in ('merged', 'done')
+        and (state <> 'merging' or checked_at < now() - make_interval(secs => $4))
+        and exists (select 1 from rows where id = $1 and chain_started_at is not null)
+      returning seq`,
+    [step.rowId, step.key, step.seq, MERGE_CLAIM_SECONDS],
+  );
+  return taken.length ? Number(taken[0].seq) : null;
+}
+
+export type Advance = {
+  /** The pull requests merged by this call. */
+  merged: string[];
+  /** Steps whose state changed, as "key: before to after". */
+  changed: string[];
+  /** Steps GitHub could not be read for. */
+  errors: string[];
+};
+
+/** Reads GitHub for one step, merges it if its turn has come, and writes where it stands. */
+async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: Advance): Promise<{ outcome: Outcome; saved: boolean } | null> {
+  let outcome: Outcome;
+  let seq = step.seq;
+  let settled = false;
+  let held = false; // this call took the step for merging
+  try {
+    const pull = await gh.pull(step.repo, step.pr);
+    if (!pull) {
+      outcome = { state: "failed", note: "GitHub has no such pull request, or the token cannot see it", checks: [], headSha: step.headSha, mergeSha: step.mergeSha };
+    } else if (pull.merged) {
+      settled = true;
+      outcome = await doneOutcome(gh, step, pull.headSha, pull.mergeSha, step.checks);
+    } else if (pull.state === "closed") {
+      outcome = { state: "failed", note: "closed without being merged", checks: [], headSha: pull.headSha, mergeSha: null };
+    } else {
+      const verdicts = await readyVerdicts(gh, step, pull, waitsFor);
+      const base = { checks: verdicts, headSha: pull.headSha, mergeSha: null };
+      const failed = notes(verdicts, "failed");
+      const waiting = notes(verdicts, "waiting");
+      if (waitsFor.length) {
+        outcome = { ...base, state: "pending", note: [waiting, failed].filter(Boolean).join("; ") };
+      } else if (failed) {
+        outcome = { ...base, state: "blocked", note: failed };
+      } else if (waiting) {
+        outcome = { ...base, state: "waiting", note: waiting };
+      } else {
+        const claimed = await claim(db, step);
+        if (claimed === null) {
+          // Not started, stopped a moment ago, or another report is merging it right now.
+          outcome = { ...base, state: "ready", note: "every check passed" };
+        } else {
+          seq = claimed;
+          held = true;
+          settled = true;
+          const merge = await gh.merge(step.repo, step.pr, { sha: pull.headSha, method: step.method });
+          if (merge.ok) {
+            result.merged.push(prName(step));
+            outcome = await doneOutcome(gh, step, pull.headSha, merge.sha, verdicts).catch((error) => {
+              // The merge landed. If the deploy cannot be read just now, say so and let the next report finish it.
+              if (!(error instanceof GitHubError)) throw error;
+              const merged: Verdict = { check: "merged", label: "Merged", state: "met", note: merge.sha.slice(0, 7) };
+              return { state: "merged", note: error.message, checks: [...verdicts, merged], headSha: pull.headSha, mergeSha: merge.sha } satisfies Outcome;
+            });
+          } else {
+            outcome = { ...base, state: "failed", note: `GitHub refused the merge: ${merge.message}` };
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+    result.errors.push(`${prName(step)}: ${error.message}`);
+    // Leave the step where it stood, unless this call holds the merge: then say what happened, so the
+    // step is not left looking as if it were still being merged.
+    if (!held) return null;
+    outcome = { state: "failed", note: error.message, checks: step.checks, headSha: step.headSha, mergeSha: step.mergeSha };
+  }
+  return { outcome, saved: await save(db, step, seq, outcome, settled) };
+}
+
+/**
+ * Reads GitHub again for the steps named in `refresh` (or all of them), and
+ * for any step whose turn comes because a step before it finished in this
+ * call. Merges a step when the chain is started and its ready checks pass.
+ */
+export async function advance(db: Db, gh: GitHub, rowId: string, refresh: "all" | Set<string> = "all"): Promise<Advance> {
+  const result: Advance = { merged: [], changed: [], errors: [] };
+  const chain = await readChain(db, rowId);
+  if (!chain) return result;
+  const state = new Map(chain.steps.map((step) => [step.key, step.state]));
+  const turned = new Set<string>(); // steps that became done in this call
+
+  for (const first of inOrder(chain.steps)) {
+    const wanted = refresh === "all" || refresh.has(first.key) || first.after.some((key) => turned.has(key));
+    if (!wanted || first.state === "done") continue;
+    const waitsFor = first.after.filter((key) => state.get(key) !== "done");
+
+    // If another report wrote the step while GitHub was being read, read it again: its facts are newer.
+    let step = first;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const looked = await look(db, gh, step, waitsFor, result);
+      if (!looked) break;
+      if (looked.saved) {
+        if (looked.outcome.state !== first.state) result.changed.push(`${first.key}: ${first.state} to ${looked.outcome.state}`);
+        state.set(first.key, looked.outcome.state);
+        if (looked.outcome.state === "done") turned.add(first.key);
+        break;
+      }
+      const [fresh] = (await stepsOf(db, rowId)).filter((other) => other.key === step.key);
+      if (!fresh || fresh.seq === step.seq || fresh.state === "merging") break; // gone, or being merged by another report
+      state.set(fresh.key, fresh.state);
+      if (fresh.state === "done") {
+        turned.add(fresh.key);
+        break;
+      }
+      step = fresh;
+    }
+  }
+
+  await syncOnYou(db, rowId);
+  return result;
+}
+
+/**
+ * Keeps the row's on_you in step with a started chain: one line for each
+ * step that someone has to act on. Only lines that start with ON_YOU_PREFIX
+ * are touched, so what a thread wrote stays.
+ */
+async function syncOnYou(db: Db, rowId: string): Promise<void> {
+  await db.tx(async (sql) => {
+    const row = await sql.query<StartRecord & { on_you: unknown }>(
+      `select chain_started_at, chain_started_by, on_you from rows where id = $1 for update`,
+      [rowId],
+    );
+    if (row.length === 0) return;
+    const current = list<string>(row[0].on_you).map(String);
+    const mine: string[] = [];
+    if (row[0].chain_started_at !== null) {
+      for (const step of await stepsOf(sql, rowId)) {
+        if (step.state === "blocked") mine.push(`${ON_YOU_PREFIX}${prName(step)} is blocked. ${step.note ?? ""}`.trim());
+        if (step.state === "failed") mine.push(`${ON_YOU_PREFIX}${prName(step)} failed. ${step.note ?? ""}`.trim());
+      }
+    }
+    const next = [...current.filter((line) => !line.startsWith(ON_YOU_PREFIX)), ...mine];
+    if (next.length === current.length && next.every((line, index) => line === current[index])) return;
+    await sql.query(`update rows set on_you = $2::jsonb, updated_at = now(), updated_by = 'Backboard' where id = $1`, [
+      rowId,
+      JSON.stringify(next),
+    ]);
+  });
+}
+
+/* ---- finding the steps a report from GitHub is about ------------------- */
+
+export type Report =
+  | { kind: "pr"; repo: string; pr: number }
+  | { kind: "head"; repo: string; sha: string }
+  | { kind: "deploy"; repo: string; sha: string };
+
+/** The unfinished steps a report touches, grouped by row. */
+export async function stepsFor(db: Sql, report: Report): Promise<Map<string, Set<string>>> {
+  const records =
+    report.kind === "pr"
+      ? await db.query<{ row_id: string; key: string }>(
+          `select row_id, key from chain_steps where lower(repo) = lower($1) and pr = $2 and state <> 'done'`,
+          [report.repo, report.pr],
+        )
+      : report.kind === "head"
+        ? await db.query<{ row_id: string; key: string }>(
+            // A step never read has no head commit on file, so any report from its repo may be about it.
+            `select row_id, key from chain_steps
+              where lower(repo) = lower($1) and state not in ('done', 'merged') and (head_sha = $2 or head_sha is null)`,
+            [report.repo, report.sha],
+          )
+        : await db.query<{ row_id: string; key: string }>(
+            `select row_id, key from chain_steps
+              where lower(repo) = lower($1) and state <> 'done' and (merge_sha = $2 or state = 'merging')`,
+            [report.repo, report.sha],
+          );
+  const out = new Map<string, Set<string>>();
+  for (const record of records) {
+    const keys = out.get(record.row_id) ?? new Set<string>();
+    keys.add(record.key);
+    out.set(record.row_id, keys);
+  }
+  return out;
+}

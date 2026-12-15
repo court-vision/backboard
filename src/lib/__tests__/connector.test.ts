@@ -74,17 +74,23 @@ describe("the token check", () => {
 });
 
 describe("the connector", () => {
-  test("hands Claude the instructions and exactly five calls", async () => {
+  test("hands Claude the instructions and exactly six calls", async () => {
     expect(client.getServerVersion()?.name).toBe("backboard");
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["edit", "read", "set", "tree", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "read", "set", "tree", "write"]);
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.tree.annotations?.readOnlyHint).toBe(true);
     expect(byName.read.annotations?.readOnlyHint).toBe(true);
     expect(byName.set.annotations?.readOnlyHint).toBe(false);
     expect((byName.set.inputSchema.properties as Record<string, unknown>).on_you).toBeDefined();
     expect(byName.read.inputSchema.required).toEqual(["row"]);
+    expect(byName.chain.annotations?.readOnlyHint).toBe(false);
+    expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
+    // The text is all that keeps a chain's checks in shape, so it has to name each one.
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:"]) {
+      expect(INSTRUCTIONS).toContain(word);
+    }
   });
 
   test("tree on an empty board says how to start", async () => {
@@ -129,6 +135,7 @@ describe("the connector", () => {
     expect(read.text).toContain("No no-op calls.");
     expect(read.text).toContain("waiting_on: the first night after the merge, until 9 AM");
     expect(read.text).toContain("No rows under this one.");
+    expect(read.text).toContain("merge chain: none");
 
     const own = await call("read", { row: "find-and-fix-loops-elsewhere", above: false });
     expect(own.text).not.toContain('<doc row="one-trigger-runner"');
@@ -195,6 +202,82 @@ describe("the connector", () => {
     const still = await call("read", { row: "one-trigger-runner", above: false });
     expect(still.text).toContain('version="4"');
     expect(still.text).toContain("parent: none (top level)");
+  });
+
+  test("a thread declares a merge chain, and read and tree show where it stands", async () => {
+    const declared = await call("chain", {
+      row: "find-and-fix-loops-elsewhere",
+      by: "Loops thread",
+      steps: [
+        { pr: "court-vision/backend#226", ready: ["ci", "threads", "reviewed:coderabbitai"] },
+        { pr: "https://github.com/court-vision/cron-runner/pull/19", key: "runner", after: ["backend-226"] },
+        { pr: "court-vision/docs#12", after: ["backend-226"], done: [], method: "squash" },
+      ],
+    });
+    expect(declared.isError).toBe(false);
+    expect(declared.text.split("\n")).toEqual([
+      'The merge chain of "find-and-fix-loops-elsewhere" is declared.',
+      "",
+      "merge chain: not started (0 of 3 done). The owner starts it from the screen.",
+      "  1. backend-226: court-vision/backend#226 [pending]",
+      "     ready: ci, threads, reviewed:coderabbitai; done: deployed; not read from GitHub yet",
+      "  2. runner: court-vision/cron-runner#19, after backend-226 [pending]",
+      "     ready: ci, threads; done: deployed; not read from GitHub yet",
+      "  3. docs-12: court-vision/docs#12, after backend-226 [pending]",
+      "     ready: ci, threads; done: nothing; squash merge; not read from GitHub yet",
+    ]);
+
+    const read = await call("read", { row: "find-and-fix-loops-elsewhere", above: false });
+    expect(read.text).toContain("merge chain: not started (0 of 3 done)");
+    expect(read.text).toContain("  2. runner: court-vision/cron-runner#19, after backend-226 [pending]");
+    expect((await call("tree", { under: "find-and-fix-loops-elsewhere" })).text).toContain("chain 0 of 3");
+    // The row's other fields are as they were, apart from who wrote last.
+    expect(read.text).toContain("status: Done");
+    expect(read.text).toContain("by Loops thread");
+  });
+
+  test("a chain that cannot work is refused in words, and the one before it stays", async () => {
+    const mistakes: [Record<string, unknown>[], string][] = [
+      [[{ pr: "backend 226" }], "is not a pull request"],
+      [[{ pr: "court-vision/backend#226", after: ["nope"] }], 'waits for "nope"'],
+      [
+        [
+          { pr: "court-vision/backend#226", after: ["runner"] },
+          { pr: "court-vision/cron-runner#19", key: "runner", after: ["backend-226"] },
+        ],
+        "in a loop",
+      ],
+      [[{ pr: "court-vision/backend#226", ready: ["tests"] }], '"tests"'],
+      [[{ pr: "court-vision/backend#226", done: ["ci"] }], '"ci"'],
+      [[{ pr: "court-vision/backend#226" }, { pr: "court-vision/backend#226", key: "again" }], "in the chain twice"],
+    ];
+    for (const [steps, words] of mistakes) {
+      const out = await call("chain", { row: "find-and-fix-loops-elsewhere", steps });
+      expect(out.isError).toBe(true);
+      expect(out.text).toContain(words);
+    }
+    const noRow = await call("chain", { row: "nope", steps: [{ pr: "court-vision/backend#226" }] });
+    expect(noRow.isError).toBe(true);
+    expect(noRow.text).toContain('"nope" does not exist');
+
+    expect((await call("read", { row: "find-and-fix-loops-elsewhere", above: false })).text).toContain("(0 of 3 done)");
+  });
+
+  test("on_you lines that Backboard writes about a chain are not a thread's to set", async () => {
+    const out = await call("set", {
+      row: "find-and-fix-loops-elsewhere",
+      on_you: ["Merge chain: court-vision/backend#226 is blocked. made up", "Look at the plan"],
+    });
+    expect(out.text).toContain("  - Look at the plan");
+    expect(out.text).not.toContain("made up");
+    await call("set", { row: "find-and-fix-loops-elsewhere", on_you: [] });
+  });
+
+  test("an empty list removes the chain", async () => {
+    const out = await call("chain", { row: "find-and-fix-loops-elsewhere", steps: [] });
+    expect(out.text).toContain("has no merge chain now");
+    expect(out.text).toContain("merge chain: none");
+    expect((await call("tree", { under: "find-and-fix-loops-elsewhere" })).text).not.toContain("chain");
   });
 
   test("an archived row leaves the tree with the rows under it", async () => {
