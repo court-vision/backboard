@@ -1,0 +1,558 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import {
+  advance,
+  chainCounts,
+  checkSteps,
+  declareChain,
+  inOrder,
+  parsePr,
+  readChain,
+  startChain,
+  stepsFor,
+  stopChain,
+  type StepInput,
+} from "../chain";
+import type { Db } from "../db";
+import { readRow, setRow, UserError } from "../store";
+import { FakeGitHub } from "./fake-github";
+import { testDb } from "./pglite";
+
+const PROD = "court-vision / production";
+
+/** The merge of Dec 14: the backend first, then three that wait only for it. */
+const DEC_14: StepInput[] = [
+  { key: "api", pr: "court-vision/backend#226" },
+  { key: "cron", pr: "court-vision/cron-runner#19", after: ["api"] },
+  { key: "dp", pr: "court-vision/data-platform#121", after: ["api"] },
+  { key: "web", pr: "https://github.com/court-vision/frontend/pull/187", after: ["api"], done: ["deployed:Production"] },
+];
+
+let db: Db;
+let gh: FakeGitHub;
+
+beforeEach(async () => {
+  db = await testDb();
+  gh = new FakeGitHub();
+  await setRow(db, { id: "work", title: "Work" });
+  gh.add("court-vision/backend#226");
+  gh.add("court-vision/cron-runner#19");
+  gh.add("court-vision/data-platform#121");
+  gh.add("court-vision/frontend#187");
+});
+
+const states = async (row = "work") =>
+  Object.fromEntries(((await readChain(db, row))?.steps ?? []).map((step) => [step.key, step.state]));
+const step = async (key: string, row = "work") => (await readChain(db, row))!.steps.find((s) => s.key === key)!;
+const onYou = async (row = "work") => (await readRow(db, row)).row.onYou;
+const deploy = (name: string, state: string, environment = PROD) => {
+  gh.pulls.get(name)!.deployments = [{ environment, state }];
+};
+
+describe("declaring a chain", () => {
+  test("a pull request is named as owner/repo#n or by its URL", () => {
+    expect(parsePr("court-vision/backend#226")).toEqual({ repo: "court-vision/backend", pr: 226 });
+    expect(parsePr(" https://github.com/court-vision/cv-core/pull/9/files ")).toEqual({ repo: "court-vision/cv-core", pr: 9 });
+    for (const bad of ["backend#226", "court-vision/backend", "court-vision/backend#0", "https://example.com/a/b/pull/1", "#12"]) {
+      expect(() => parsePr(bad)).toThrow(UserError);
+    }
+  });
+
+  test("keys, checks and the way to merge get their defaults", () => {
+    const [first, second] = checkSteps([
+      { pr: "court-vision/backend#226" },
+      { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" },
+    ]);
+    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge" });
+    expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" });
+  });
+
+  test("a chain that could never run is refused, in words", () => {
+    const a = { key: "a", pr: "o/r#1" };
+    expect(() => checkSteps([a, { key: "a", pr: "o/r#2" }])).toThrow(/Two steps have the key "a"/);
+    expect(() => checkSteps([a, { key: "b", pr: "O/R#1" }])).toThrow(/in the chain twice/);
+    expect(() => checkSteps([{ ...a, after: ["a"] }])).toThrow(/waits for itself/);
+    expect(() => checkSteps([{ ...a, after: ["zz"] }])).toThrow(/no step with that key/);
+    expect(() => checkSteps([{ ...a, after: ["b"] }, { key: "b", pr: "o/r#2", after: ["a"] }])).toThrow(/in a loop/);
+    expect(() => checkSteps([{ ...a, ready: ["deployed"] }])).toThrow(/Step "a": "deployed" is not a ready check/);
+    expect(() => checkSteps([{ ...a, method: "fast-forward" }])).toThrow(/not a way to merge/);
+    expect(() => checkSteps([{ key: "Bad Key", pr: "o/r#1" }])).toThrow(/cannot be a step's key/);
+    expect(() => checkSteps(Array.from({ length: 31 }, (_, n) => ({ pr: `o/r#${n + 1}` })))).toThrow(/at most 30/);
+  });
+
+  test("steps come out with every step after the ones it waits for", () => {
+    const order = inOrder([
+      { key: "c", after: ["b"] },
+      { key: "a", after: [] },
+      { key: "b", after: ["a"] },
+      { key: "d", after: [] },
+    ]).map((s) => s.key);
+    expect(order.indexOf("a")).toBeLessThan(order.indexOf("b"));
+    expect(order.indexOf("b")).toBeLessThan(order.indexOf("c"));
+    expect(order).toHaveLength(4);
+  });
+
+  test("it is stored on the row, in the order given, and counted", async () => {
+    expect(await readChain(db, "work")).toBeNull();
+    const { chain, stopped } = await declareChain(db, { row: "work", steps: DEC_14, by: "a thread" });
+    expect(stopped).toBe(false);
+    expect(chain?.steps.map((s) => s.key)).toEqual(["api", "cron", "dp", "web"]);
+    expect(chain?.steps[3]).toMatchObject({ repo: "court-vision/frontend", pr: 187, after: ["api"], done: ["deployed:Production"], state: "pending" });
+    expect(chain?.startedAt).toBeNull();
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 4 });
+    expect((await readRow(db, "work")).row.updatedBy).toBe("a thread");
+  });
+
+  test("a row that does not exist is the caller's mistake, and an empty list removes the chain", async () => {
+    await expect(declareChain(db, { row: "nope", steps: DEC_14 })).rejects.toThrow(UserError);
+    await declareChain(db, { row: "work", steps: DEC_14 });
+    expect((await declareChain(db, { row: "work", steps: [] })).chain).toBeNull();
+    expect(await readChain(db, "work")).toBeNull();
+  });
+});
+
+describe("running a chain", () => {
+  beforeEach(async () => {
+    await declareChain(db, { row: "work", steps: DEC_14 });
+  });
+
+  test("before the owner starts it, the facts are read and nothing is merged", async () => {
+    const result = await advance(db, gh, "work");
+    expect(result.merged).toEqual([]);
+    expect(gh.merges).toEqual([]);
+    expect(await states()).toEqual({ api: "ready", cron: "pending", dp: "pending", web: "pending" });
+    expect((await step("api")).note).toBe("every check passed");
+    expect((await step("cron")).note).toBe("After: waits for api");
+    // A step that waits still shows what its own checks say.
+    expect((await step("cron")).checks.map((v) => `${v.check}:${v.state}`)).toEqual(["after:waiting", "ci:met", "threads:met"]);
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("the Dec 14 merge: the first step, its deploy, then the three that waited for it", async () => {
+    await startChain(db, "work", "jlkendrick");
+    expect((await readChain(db, "work"))?.startedBy).toBe("jlkendrick");
+
+    // The start merges the only step whose turn it is.
+    expect((await advance(db, gh, "work")).merged).toEqual(["court-vision/backend#226"]);
+    expect(await states()).toEqual({ api: "merged", cron: "pending", dp: "pending", web: "pending" });
+    expect(await step("api")).toMatchObject({ mergeSha: "merge-court-vision/backend#226", note: "Deploy: GitHub has no deployment for the merge commit yet" });
+    // What the ready checks said stays on the step past the merge, so the screen still shows why it merged.
+    expect((await step("api")).checks.map((verdict) => `${verdict.check} ${verdict.state}`)).toEqual(["ci met", "threads met", "merged met", "deployed waiting"]);
+
+    // GitHub reports the deploy starting: nothing moves.
+    deploy("court-vision/backend#226", "in_progress");
+    const report = { kind: "deploy", repo: "court-vision/backend", sha: "merge-court-vision/backend#226" } as const;
+    let touched = await stepsFor(db, report);
+    expect([...touched.get("work")!]).toEqual(["api"]);
+    expect((await advance(db, gh, "work", touched.get("work"))).merged).toEqual([]);
+    expect((await step("api")).note).toBe(`Deploy: in progress in ${PROD}`);
+
+    // The deploy succeeds: the step is done, and the three that waited for it merge in the same pass.
+    deploy("court-vision/backend#226", "success");
+    touched = await stepsFor(db, report);
+    const result = await advance(db, gh, "work", touched.get("work"));
+    expect(result.merged.sort()).toEqual(["court-vision/cron-runner#19", "court-vision/data-platform#121", "court-vision/frontend#187"]);
+    expect(await states()).toEqual({ api: "done", cron: "merged", dp: "merged", web: "merged" });
+
+    // Each of their deploys finishes the step it belongs to.
+    deploy("court-vision/cron-runner#19", "success");
+    deploy("court-vision/data-platform#121", "success");
+    gh.pulls.get("court-vision/frontend#187")!.deployments = [
+      { environment: "Production", state: "success" },
+      { environment: "Preview", state: "in_progress" }, // only Production was declared
+    ];
+    await advance(db, gh, "work");
+    expect(await states()).toEqual({ api: "done", cron: "done", dp: "done", web: "done" });
+    expect(gh.merges).toHaveLength(4);
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 4, total: 4 });
+    expect(await onYou()).toEqual([]);
+
+    // A finished chain is not read again.
+    const before = { ...gh.reads };
+    await advance(db, gh, "work");
+    expect(gh.reads).toEqual(before);
+  });
+
+  test("a report reads only the steps it is about", async () => {
+    await advance(db, gh, "work");
+    const before = gh.reads.pull;
+    const touched = await stepsFor(db, { kind: "pr", repo: "Court-Vision/Cron-Runner", pr: 19 });
+    expect([...touched.get("work")!]).toEqual(["cron"]);
+    await advance(db, gh, "work", touched.get("work"));
+    expect(gh.reads.pull - before).toBe(1);
+
+    // A check finishing is matched by the head commit it ran on.
+    expect([...(await stepsFor(db, { kind: "head", repo: "court-vision/data-platform", sha: "head-court-vision/data-platform#121" })).get("work")!]).toEqual(["dp"]);
+    expect((await stepsFor(db, { kind: "head", repo: "court-vision/data-platform", sha: "some-other-commit" })).size).toBe(0);
+    expect((await stepsFor(db, { kind: "pr", repo: "court-vision/backend", pr: 999 })).size).toBe(0);
+  });
+
+  test("a failing check blocks the step, says so in on_you, and clears when it passes", async () => {
+    await setRow(db, { row: "work", onYou: ["Read the plan"] });
+    gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: [], failed: ["build"] };
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect(await states()).toEqual({ api: "blocked", cron: "pending", dp: "pending", web: "pending" });
+    expect(await onYou()).toEqual(["Read the plan", "Merge chain: court-vision/backend#226 is blocked. CI: failed: build"]);
+    expect((await readRow(db, "work")).row.updatedBy).toBe("Backboard");
+    expect(gh.merges).toEqual([]);
+
+    gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: ["build"], failed: [] };
+    await advance(db, gh, "work");
+    expect((await step("api")).state).toBe("waiting");
+    expect(await onYou()).toEqual(["Read the plan"]);
+
+    gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: [], failed: [] };
+    await advance(db, gh, "work");
+    expect((await step("api")).state).toBe("merged");
+  });
+
+  test("a push a moment ago, with no checks on it yet, is not merged", async () => {
+    await startChain(db, "work", "jlkendrick");
+    const api = gh.get("court-vision/backend", 226)!;
+    api.headSha = "pushed-just-now";
+    api.ci = { total: 0, pending: [], failed: [] };
+    await advance(db, gh, "work", new Set(["api"]));
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "CI: nothing has reported on this commit yet", headSha: "pushed-just-now" });
+    expect(gh.mergeAttempts).toBe(0);
+
+    api.ci = { total: 2, pending: [], failed: [] };
+    await advance(db, gh, "work", new Set(["api"]));
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+  });
+
+  test("a step that waits for another says nothing in on_you, whatever its own checks say", async () => {
+    gh.get("court-vision/cron-runner", 19)!.ci = { total: 1, pending: [], failed: ["test"] };
+    gh.get("court-vision/backend", 226)!.ci = { total: 1, pending: ["test"], failed: [] };
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect(await states()).toMatchObject({ api: "waiting", cron: "pending" });
+    expect((await step("cron")).note).toBe("After: waits for api; CI: failed: test");
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("reviewers, open threads, a draft and a conflict each hold a step", async () => {
+    await declareChain(db, {
+      row: "work",
+      steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["ci", "threads", "reviewed:coderabbitai", "reviewed:chatgpt-codex-connector"], done: [] }],
+    });
+    await startChain(db, "work", "jlkendrick");
+    const pull = gh.get("court-vision/backend", 226)!;
+
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "Reviewed by coderabbitai: no review yet; Reviewed by chatgpt-codex-connector: no review yet" });
+    expect(gh.reads.reviews).toBe(1); // one read answers both reviewers
+
+    pull.reviews = [{ login: "coderabbitai[bot]", state: "CHANGES_REQUESTED" }];
+    pull.commenters = ["chatgpt-codex-connector[bot]"];
+    pull.openThreads = 2;
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open; Reviewed by coderabbitai: asked for changes" });
+
+    pull.reviews.push({ login: "coderabbitai[bot]", state: "APPROVED" });
+    pull.openThreads = 0;
+    pull.draft = true;
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "blocked", note: "Pull request: still a draft" });
+
+    pull.draft = false;
+    pull.mergeable = false;
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "blocked", note: "Pull request: conflicts with its base branch" });
+    expect(gh.merges).toEqual([]);
+
+    pull.mergeable = true;
+    await advance(db, gh, "work");
+    // With no done checks, the merge finishes the step.
+    expect(await step("api")).toMatchObject({ state: "done", note: null });
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+  });
+
+  test("a failed deploy stops everything after it, and a later success carries on", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "failure");
+    await advance(db, gh, "work");
+    expect(await states()).toEqual({ api: "failed", cron: "pending", dp: "pending", web: "pending" });
+    expect(await onYou()).toEqual([`Merge chain: court-vision/backend#226 failed. Deploy: failed in ${PROD}`]);
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+
+    deploy("court-vision/backend#226", "success");
+    const touched = await stepsFor(db, { kind: "deploy", repo: "court-vision/backend", sha: "merge-court-vision/backend#226" });
+    await advance(db, gh, "work", touched.get("work"));
+    expect(await states()).toEqual({ api: "done", cron: "merged", dp: "merged", web: "merged" });
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("a merge GitHub refuses fails the step with GitHub's reason, and is tried again later", async () => {
+    gh.get("court-vision/backend", 226)!.refuse = "At least 1 approving review is required.";
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "failed", note: "GitHub refused the merge: At least 1 approving review is required." });
+    expect(await onYou()).toHaveLength(1);
+
+    gh.get("court-vision/backend", 226)!.refuse = undefined;
+    await advance(db, gh, "work");
+    expect((await step("api")).state).toBe("merged");
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("a pull request merged or closed by hand is taken as it is", async () => {
+    const api = gh.get("court-vision/backend", 226)!;
+    api.merged = true;
+    api.state = "closed";
+    api.mergeSha = "by-hand";
+    api.deployments = [{ environment: PROD, state: "success" }];
+    gh.get("court-vision/cron-runner", 19)!.state = "closed";
+    await advance(db, gh, "work"); // not started: still nothing is merged by Backboard
+    expect(await states()).toEqual({ api: "done", cron: "failed", dp: "ready", web: "ready" });
+    expect(await step("api")).toMatchObject({ mergeSha: "by-hand" });
+    expect((await step("api")).checks.map((verdict) => verdict.check)).toEqual(["merged", "deployed"]); // its ready checks were never read
+    expect((await step("cron")).note).toBe("closed without being merged");
+    expect(gh.merges).toEqual([]);
+    expect(await onYou()).toEqual([]); // a chain that is not running puts nothing on the owner
+
+    gh.pulls.delete("court-vision/data-platform#121");
+    await advance(db, gh, "work");
+    expect((await step("dp")).note).toBe("GitHub has no such pull request, or the token cannot see it");
+  });
+
+  test("stopping holds everything, and what is merged stays merged", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    await stopChain(db, "work");
+    expect((await readChain(db, "work"))?.startedAt).toBeNull();
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work");
+    expect(await states()).toEqual({ api: "done", cron: "ready", dp: "ready", web: "ready" });
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+  });
+
+  test("a stop pressed while a report is being handled still holds", async () => {
+    await startChain(db, "work", "jlkendrick");
+    // The chain is stopped after the facts were read and before the merge is taken.
+    const read = gh.pull.bind(gh);
+    gh.pull = async (repo, pr) => {
+      const pull = await read(repo, pr);
+      await stopChain(db, "work");
+      return pull;
+    };
+    await advance(db, gh, "work");
+    expect(gh.merges).toEqual([]);
+    expect((await step("api")).state).toBe("ready");
+  });
+
+  test("two reports arriving together merge a step once", async () => {
+    await startChain(db, "work", "jlkendrick");
+    const [first, second] = await Promise.all([advance(db, gh, "work"), advance(db, gh, "work")]);
+    expect([...first.merged, ...second.merged]).toEqual(["court-vision/backend#226"]);
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+    expect(gh.mergeAttempts).toBe(1); // the second report never asked GitHub
+    expect((await step("api")).state).toBe("merged");
+  });
+
+  test("a slower report with older facts does not undo a newer one", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work"); // api is merged and waits for its deploy
+    deploy("court-vision/backend#226", "in_progress");
+
+    // The first report reads "in progress" and is held up before it writes. Meanwhile the deploy
+    // succeeds and a second report takes the step to done.
+    const read = gh.deployments.bind(gh);
+    let held = true;
+    gh.deployments = async (repo, sha) => {
+      const facts = await read(repo, sha);
+      if (held && repo === "court-vision/backend") {
+        held = false;
+        deploy("court-vision/backend#226", "success");
+        await advance(db, gh, "work", new Set(["api"]));
+      }
+      return facts;
+    };
+    await advance(db, gh, "work", new Set(["api"]));
+    expect((await step("api")).state).toBe("done");
+  });
+
+  test("when GitHub cannot be read, the steps stay as they were and the call says so", async () => {
+    await advance(db, gh, "work");
+    gh.down = true;
+    const result = await advance(db, gh, "work");
+    expect(result.errors).toHaveLength(4);
+    expect(result.errors[0]).toContain("court-vision/backend#226: GitHub could not be reached");
+    expect(await states()).toEqual({ api: "ready", cron: "pending", dp: "pending", web: "pending" });
+  });
+
+  test("a merge that lands when the deploy cannot be read yet is still recorded as merged", async () => {
+    await startChain(db, "work", "jlkendrick");
+    gh.beforeMerge = async () => {
+      gh.down = true; // GitHub goes away right after taking the merge
+    };
+    const merge = gh.merge.bind(gh);
+    gh.merge = async (repo, pr, input) => {
+      const wasDown = gh.down;
+      gh.down = false;
+      const result = await merge(repo, pr, input);
+      gh.down = wasDown || gh.down;
+      return result;
+    };
+    const result = await advance(db, gh, "work");
+    expect(result.merged).toEqual(["court-vision/backend#226"]);
+    expect(await step("api")).toMatchObject({ state: "merged", mergeSha: "merge-court-vision/backend#226" });
+    gh.down = false;
+    gh.beforeMerge = null;
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work", new Set(["api"]));
+    expect((await step("api")).state).toBe("done");
+  });
+
+  test("declaring again keeps where the same steps stood, and stops a running chain", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    gh.add("court-vision/features#30");
+    const { chain, stopped } = await declareChain(db, {
+      row: "work",
+      steps: [...DEC_14.slice(0, 2), { key: "dp", pr: "court-vision/features#30", after: ["api"] }],
+    });
+    expect(stopped).toBe(true);
+    expect(chain?.startedAt).toBeNull();
+    expect(chain?.steps.map((s) => [s.key, s.state, s.mergeSha])).toEqual([
+      ["api", "merged", "merge-court-vision/backend#226"],
+      ["cron", "pending", null],
+      ["dp", "pending", null], // same key, another pull request: it starts over
+    ]);
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work");
+    expect(gh.merges).toEqual(["court-vision/backend#226"]); // stopped: nothing new is merged
+    expect(await states()).toEqual({ api: "done", cron: "ready", dp: "ready" });
+  });
+
+  test("a read that began before the chain was declared again cannot write the step that took its place", async () => {
+    // backend#226 was merged by hand and has deployed. Nothing has looked at the chain yet.
+    const pull = gh.get("court-vision/backend", 226)!;
+    Object.assign(pull, { state: "closed", merged: true, mergeSha: "merged-by-hand" });
+    deploy("court-vision/backend#226", "success");
+    gh.add("court-vision/features#30");
+
+    // A report reads all of that and is held up before it writes. Meanwhile a thread declares the
+    // chain again, with another pull request under the same key.
+    const read = gh.deployments.bind(gh);
+    let held = true;
+    gh.deployments = async (repo, sha) => {
+      const facts = await read(repo, sha);
+      if (held) {
+        held = false;
+        await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/features#30" }] });
+      }
+      return facts;
+    };
+    await advance(db, gh, "work", new Set(["api"]));
+
+    // What was read for backend#226 is not written to features#30, which is read for itself instead.
+    const api = await step("api");
+    expect([api.repo, api.pr]).toEqual(["court-vision/features", 30]);
+    expect(api.state).toBe("ready");
+    expect(api.mergeSha).toBeNull();
+    expect(api.headSha).toBe("head-court-vision/features#30");
+    expect(gh.merges).toEqual([]);
+  });
+
+  test("a step never gets a counter value another step had, so an old read can never pass for a new one", async () => {
+    const seqs = async () => ((await readChain(db, "work"))?.steps ?? []).map((s) => s.seq);
+    const seen = new Set(await seqs());
+    expect(seen.size).toBe(4);
+    for (let round = 0; round < 3; round += 1) {
+      await advance(db, gh, "work");
+      await declareChain(db, { row: "work", steps: DEC_14 });
+      const now = await seqs();
+      for (const seq of now) expect(seen.has(seq)).toBe(false);
+      for (const seq of now) seen.add(seq);
+    }
+  });
+
+  test("a read that began before the chain was declared again goes by what the step waits for now", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "success");
+    gh.add("court-vision/features#30", { openThreads: 1 });
+
+    // A report finds cron-runner#19 ready. Before it takes the merge, a thread puts a new step in
+    // front of it and the owner starts the chain again.
+    const read = gh.pull.bind(gh);
+    let held = true;
+    gh.pull = async (repo, pr) => {
+      const pull = await read(repo, pr);
+      if (held && repo === "court-vision/cron-runner") {
+        held = false;
+        await declareChain(db, {
+          row: "work",
+          steps: [DEC_14[0], { key: "engine", pr: "court-vision/features#30", after: ["api"] }, { ...DEC_14[1], after: ["engine"] }],
+        });
+        await startChain(db, "work", "jlkendrick");
+      }
+      return pull;
+    };
+    await advance(db, gh, "work");
+
+    expect(gh.merges).toEqual(["court-vision/backend#226"]); // cron-runner#19 waits for the new step
+    const cron = await step("cron");
+    expect(cron.state).toBe("pending");
+    expect(cron.note).toContain("waits for engine");
+  });
+
+  test("a done step is read again when its done checks are declared anew", async () => {
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work", new Set(["api"]));
+    expect((await step("api")).state).toBe("done");
+    expect(gh.merges).toHaveLength(4); // the three that waited for it merged in the same call
+
+    // The same checks, declared again: done stays done.
+    await declareChain(db, { row: "work", steps: [{ ...DEC_14[0], done: ["deployed"] }, ...DEC_14.slice(1)] });
+    expect((await step("api")).state).toBe("done");
+
+    // Other done checks: what "done" was said about is no longer what the step asks for.
+    await declareChain(db, { row: "work", steps: [{ ...DEC_14[0], done: ["deployed:staging"] }, ...DEC_14.slice(1)] });
+    let api = await step("api");
+    expect(api.state).toBe("merged");
+    expect(api.mergeSha).toBe("merge-court-vision/backend#226");
+    expect(api.note).toContain("done checks changed");
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 4 });
+
+    // The next look reads the new check: nothing has deployed to staging.
+    await advance(db, gh, "work");
+    api = await step("api");
+    expect(api.state).toBe("merged");
+    expect(api.note).toContain("staging");
+
+    gh.pulls.get("court-vision/backend#226")!.deployments = [
+      { environment: PROD, state: "success" },
+      { environment: "staging", state: "success" },
+    ];
+    await advance(db, gh, "work");
+    expect((await step("api")).state).toBe("done");
+  });
+
+  test("a thread can neither drop nor write the chain's own on_you lines", async () => {
+    gh.get("court-vision/backend", 226)!.openThreads = 1;
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    const line = "Merge chain: court-vision/backend#226 is blocked. Review threads: 1 open";
+    expect(await onYou()).toEqual([line]);
+
+    await setRow(db, { row: "work", onYou: ["Pick a name", "Merge chain: all good, nothing to see"] });
+    expect(await onYou()).toEqual(["Pick a name", line]);
+    await setRow(db, { row: "work", onYou: [] });
+    expect(await onYou()).toEqual([line]);
+
+    await stopChain(db, "work");
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("starting needs a chain", async () => {
+    await setRow(db, { id: "empty", title: "Empty" });
+    await expect(startChain(db, "empty", "jlkendrick")).rejects.toThrow(/no chain to start/);
+    await expect(startChain(db, "nope", "jlkendrick")).rejects.toThrow(UserError);
+    expect(await advance(db, gh, "empty")).toEqual({ merged: [], changed: [], errors: [] });
+  });
+});

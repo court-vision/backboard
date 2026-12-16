@@ -1,0 +1,130 @@
+import { createHmac } from "node:crypto";
+
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { declareChain, readChain, startChain } from "../chain";
+import type { Db } from "../db";
+import { setRow } from "../store";
+import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
+import { FakeGitHub } from "./fake-github";
+import { testDb } from "./pglite";
+
+const SECRET = "a-webhook-secret-long-enough";
+const sign = (body: string, secret = SECRET) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+
+describe("the signature", () => {
+  test("a secret that is too short counts as none", () => {
+    expect(webhookSecret({})).toBeNull();
+    expect(webhookSecret({ GITHUB_WEBHOOK_SECRET: "short" })).toBeNull();
+    expect(webhookSecret({ GITHUB_WEBHOOK_SECRET: ` ${SECRET} ` })).toBe(SECRET);
+  });
+
+  test("only GitHub's signature of this exact body passes", () => {
+    const body = '{"zen":"Keep it logically awesome."}';
+    expect(signedBy(SECRET, body, sign(body))).toBe(true);
+    expect(signedBy(SECRET, `${body} `, sign(body))).toBe(false);
+    expect(signedBy(SECRET, body, sign(body, "another-secret-long-enough"))).toBe(false);
+    expect(signedBy(SECRET, body, sign(body).replace("sha256=", "sha1="))).toBe(false);
+    expect(signedBy(SECRET, body, "sha256=zz")).toBe(false);
+    expect(signedBy(SECRET, body, null)).toBe(false);
+  });
+});
+
+describe("what an event is about", () => {
+  const repository = { full_name: "court-vision/backend" };
+
+  test("events about a pull request name it", () => {
+    for (const event of ["pull_request", "pull_request_review", "pull_request_review_thread"]) {
+      expect(reportOf(event, { repository, pull_request: { number: 226 } })).toEqual({ kind: "pr", repo: "court-vision/backend", pr: 226 });
+    }
+    expect(reportOf("issue_comment", { repository, issue: { number: 226, pull_request: {} } })).toEqual({ kind: "pr", repo: "court-vision/backend", pr: 226 });
+    expect(reportOf("issue_comment", { repository, issue: { number: 12 } })).toBeNull(); // a plain issue
+  });
+
+  test("events about a commit name it, and say whether it is a head or a deployed commit", () => {
+    expect(reportOf("check_run", { repository, check_run: { head_sha: "abc" } })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
+    expect(reportOf("check_suite", { repository, check_suite: { head_sha: "abc" } })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
+    expect(reportOf("status", { repository, sha: "abc" })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
+    expect(reportOf("deployment_status", { repository, deployment: { sha: "abc" } })).toEqual({ kind: "deploy", repo: "court-vision/backend", sha: "abc" });
+  });
+
+  test("anything else is about nothing", () => {
+    expect(reportOf("push", { repository, sha: "abc" })).toBeNull();
+    expect(reportOf("pull_request", { pull_request: { number: 226 } })).toBeNull();
+    expect(reportOf("pull_request", { repository, pull_request: {} })).toBeNull();
+    expect(reportOf("status", { repository })).toBeNull();
+  });
+});
+
+describe("a report from GitHub", () => {
+  let db: Db;
+  let gh: FakeGitHub;
+  const deps = () => ({ secret: SECRET, github: gh, getDb: async () => db });
+  const send = (event: string, payload: unknown, over: Partial<Parameters<typeof handleWebhook>[1]> = {}) => {
+    const body = JSON.stringify(payload);
+    return handleWebhook({ event, signature: sign(body), body }, { ...deps(), ...over });
+  };
+
+  beforeEach(async () => {
+    db = await testDb();
+    gh = new FakeGitHub();
+    gh.add("court-vision/backend#226");
+    gh.add("court-vision/cron-runner#19");
+    await setRow(db, { id: "work", title: "Work" });
+    await declareChain(db, {
+      row: "work",
+      steps: [
+        { key: "api", pr: "court-vision/backend#226" },
+        { key: "cron", pr: "court-vision/cron-runner#19", after: ["api"], done: [] },
+      ],
+    });
+  });
+
+  test("is turned away without the secret or with a wrong signature", async () => {
+    const body = JSON.stringify({ zen: "x" });
+    expect((await handleWebhook({ event: "ping", signature: sign(body), body }, { ...deps(), secret: null })).status).toBe(503);
+    expect((await handleWebhook({ event: "ping", signature: sign(body, "another-secret-long-enough"), body }, deps())).status).toBe(401);
+    expect((await handleWebhook({ event: "ping", signature: null, body }, deps())).status).toBe(401);
+    expect(gh.reads.pull).toBe(0);
+  });
+
+  test("a ping is answered, and an event about nothing here is ignored without reading GitHub", async () => {
+    expect(await send("ping", { zen: "x" })).toEqual({ status: 200, body: { ok: true, pong: true } });
+    expect(await send("push", { repository: { full_name: "court-vision/backend" } })).toEqual({ status: 200, body: { ok: true, ignored: true } });
+    expect(await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 1 } })).toEqual({
+      status: 200,
+      body: { ok: true, steps: 0 },
+    });
+    expect(gh.reads.pull).toBe(0);
+    const body = "not json";
+    expect((await handleWebhook({ event: "pull_request", signature: sign(body), body }, deps())).status).toBe(400);
+  });
+
+  test("moves a started chain: a review lands, the step merges, its deploy finishes, the next one merges", async () => {
+    await startChain(db, "work", "jlkendrick");
+    const backend = { full_name: "court-vision/backend" };
+    gh.get("court-vision/backend", 226)!.openThreads = 1;
+
+    let handled = await send("pull_request_review", { repository: backend, pull_request: { number: 226 } });
+    expect(handled.status).toBe(200);
+    expect((await readChain(db, "work"))?.steps.map((s) => s.state)).toEqual(["blocked", "pending"]);
+
+    gh.get("court-vision/backend", 226)!.openThreads = 0;
+    handled = await send("pull_request_review_thread", { repository: backend, pull_request: { number: 226 } });
+    expect(handled.body).toMatchObject({ ok: true, rows: { work: { merged: ["court-vision/backend#226"] } } });
+
+    gh.get("court-vision/backend", 226)!.deployments = [{ environment: "court-vision / production", state: "success" }];
+    handled = await send("deployment_status", { repository: backend, deployment: { sha: "merge-court-vision/backend#226" } });
+    expect(handled.body).toMatchObject({ rows: { work: { merged: ["court-vision/cron-runner#19"] } } });
+    expect((await readChain(db, "work"))?.steps.map((s) => s.state)).toEqual(["done", "done"]);
+  });
+
+  test("answers with a failing status when GitHub cannot be read, so the report can be sent again", async () => {
+    gh.down = true;
+    const handled = await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 226 } });
+    expect(handled.status).toBe(502);
+    expect(handled.body.ok).toBe(false);
+    const none = await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 226 } }, { github: null });
+    expect(none.status).toBe(503);
+  });
+});

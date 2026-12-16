@@ -1,8 +1,9 @@
 # Backboard
 
 Where a project's work is organized. Backboard stores nested **rows**, each with an optional **doc**,
-shows them on one screen, and gives Claude a connector to read and write them. It checks nothing and
-works nothing out: a row says what a thread wrote there.
+shows them on one screen, and gives Claude a connector to read and write them. It checks nothing a
+thread writes and works nothing out from it: a row says what a thread wrote there. The one thing it
+does is merge a row's pull requests in order, when its owner says so.
 
 It was built for Court Vision's way of working (many Claude threads, one person steering) but knows
 nothing about Court Vision.
@@ -10,39 +11,100 @@ nothing about Court Vision.
 ## The model
 
 - A **row** is one piece of work: a title, a status (a word the thread sets), and what is on the
-  owner. It may also have a link to its thread, a doc, and rows under it. Rows nest to any depth.
-- A **doc** is markdown a thread writes however the work needs. Two sections have a fixed form,
-  because the screen draws them:
-  - `## Plan` is a checklist (`- [ ]` and `- [x]`). The screen shows done of total as a bar.
-  - `## PR chain` is a numbered list of pull requests in merge order.
-
-  Everything else in a doc is free text: rules, lessons, design notes.
+  owner. It may also have a link to its thread, a doc, a merge chain, and rows under it. Rows nest
+  to any depth.
+- A **doc** is markdown a thread writes however the work needs. One section has a fixed form,
+  because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
+  total. Everything else in a doc is free text: rules, lessons, design notes. (A `## PR chain`
+  list in a doc written before the merge chain existed is still shown as written.)
 - A thread **reads** its row's doc and the doc of every row above it, so a rule written once on a
   top row reaches every thread under it.
 - A thread **writes** to its own row and to its parent.
-- The fixed sections are kept in shape by the instructions the connector hands Claude
-  (`INSTRUCTIONS` in `src/lib/connector.ts`), not by code. Nothing is validated.
+- The plan's form is kept by the instructions the connector hands Claude (`INSTRUCTIONS` in
+  `src/lib/connector.ts`), not by code. Nothing a thread writes is validated, except a merge chain,
+  which has to be one that can run.
+
+## The merge chain
+
+A row's work often ends in several pull requests that have to merge in an order, each one waiting
+for the one before it to be deployed. A **chain** is that order, written down as a small graph of
+steps. Each step is one pull request, with:
+
+- `after`: the steps that must be done before this one is merged. Steps that do not wait for each
+  other merge in any order.
+- `ready`: the checks that must pass before the merge.
+- `done`: the checks that must pass after the merge for the step to count as done.
+
+| Check | On | Passes when |
+| --- | --- | --- |
+| `ci` | ready | Every check run and commit status on the head commit passed, and no workflow has jobs still to come. A commit nothing has reported on keeps waiting, so leave `ci` out for a repository that runs no checks. |
+| `threads` | ready | No review thread is left open. |
+| `reviewed:<login>` | ready | That login has left a review or a comment, and its last review that took a side does not ask for changes. |
+| `deployed` | done | For the merge commit, the newest deployment GitHub records in every environment succeeded. |
+| `deployed:<environment>` | done | The same, counting only that environment. |
+
+Left out, `ready` is `ci` and `threads`, and `done` is `deployed`. An empty list means no checks: use
+an empty `done` where a merge deploys nothing. Two things always hold and are never declared: a
+pull request that is a draft or conflicts with its base is not ready, and a step is not done before
+its pull request is merged. A new kind of check is one entry in `KINDS` and one verdict function in
+`src/lib/checks.ts`.
+
+A thread declares the chain through the connector. The owner starts it from the screen. From then
+on Backboard merges a step when the steps before it are done and its ready checks pass, and it
+counts the step as done when its done checks pass. A step whose check says no stops there, and with
+it every step after it, and a line starting `Merge chain:` appears in what is on the owner. A pull
+request merged by hand is taken as merged. Declaring the chain again stops it until the owner
+starts it again, because the owner's press covered the chain as it was. A step declared again with
+the same pull request keeps where it stood, except that a done step whose done checks changed
+counts only as merged until the new checks are read.
+
+There is no workflow engine and no timer behind this. GitHub tells Backboard when something
+happened (a webhook), Backboard reads the facts for the steps that report is about, merges what
+became ready, and writes where each step stands in Postgres. A restart loses nothing. The
+**Check again** button does the same read by hand, for a report that never arrived.
+
+What it cannot see:
+
+- A merge that deploys nothing reports nothing, so a step with `deployed` waits until someone looks.
+  Declare `done: []` for such a repository.
+- With `deployed` and two deployers, the step counts as done if the first has succeeded before the
+  second has recorded its deployment. Name the environment to be exact.
+- Nothing notices silence. If a deploy never reports, the step stays at "Merged, not done yet" on
+  the screen and nothing is put on the owner.
+- It reads at most 1,000 entries of any one list (the checks of a commit, the reviews, comments or
+  review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
+  unread and leaves the step where it stood, rather than judge it on part of the list.
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with five calls:
+The connector is an MCP server at `/api/mcp` with six calls:
 
 | Call | What it does |
 | --- | --- |
 | `tree` | Lists the rows, each parent followed by the rows under it. |
-| `read` | One row: its fields, its doc, and the doc of every row above it. |
+| `read` | One row: its fields, its merge chain, its doc, and the doc of every row above it. |
 | `set` | Creates a row, or changes the fields passed: status, what it waits on, what is on the owner, its place. |
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
 | `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
+| `chain` | Declares a row's merge chain, replacing the one it had. An empty list removes it. |
 
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
+Claude cannot start a chain or merge anything: only the owner can, from the screen.
 
 ## The screen
 
 One page. The rows are on the left, nested, with status, plan progress and how many things are on
-you. The open row is on the right: its fields, what is on you, its PR chain, its plan, and the rest
-of its doc. A link at the top narrows the list to rows with something on you. The screen is
-read-only: threads write through the connector.
+you. The open row is on the right: its fields, what is on you, its merge chain, its plan, and the
+rest of its doc. A link at the top narrows the list to rows with something on you.
+
+The merge chain shows each step with its pull request, where it stands, and what each of its checks
+said the last time GitHub was read. Its three buttons are the only things the screen can change:
+
+- **Merge chain** starts it.
+- **Stop** holds it. What is merged stays merged.
+- **Check again** reads GitHub again for every step.
+
+Everything else is read-only: threads write through the connector.
 
 ## Setting it up
 
@@ -51,13 +113,33 @@ read-only: threads write through the connector.
 2. **The connector token.** Set `BACKBOARD_CONNECTOR_TOKEN` to a long random string
    (`openssl rand -base64 32`). With no token set, the connector answers 503 and lets nobody in.
 3. **Sign-in.** Create a GitHub OAuth app whose callback URL is
-   `https://<your host>/api/auth/github/callback`. Set `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
-   `SESSION_SECRET` (`openssl rand -base64 48`) and `ALLOWED_GITHUB_LOGINS` (comma separated). Only
-   those logins see the screen. Backboard asks GitHub for no permissions and keeps no GitHub token.
-4. **Deploy** the app. It is a plain Next.js app; Vercel needs no extra settings.
+   `https://<your host>/api/auth/github/callback`. Set `GITHUB_CLIENT_ID` and
+   `GITHUB_CLIENT_SECRET` to the two values on that app's page, `SESSION_SECRET` to a random string
+   (`openssl rand -base64 48`), and `ALLOWED_GITHUB_LOGINS` to the logins that may see the screen
+   (comma separated). Sign-in asks GitHub for no permissions and keeps no token from it.
+4. **Deploy** the app. It is a plain Next.js app (`bun run build`, `bun run start`).
 5. **Add the connector in Claude** as a custom connector with the URL `https://<your host>/api/mcp`
    and the request header `Authorization: Bearer <your token>`. The token is only ever read from a
    header, never from the URL.
+
+The merge chain needs two more things. Without them a chain is stored and shown, and cannot run.
+
+6. **A GitHub token**, in `BACKBOARD_GITHUB_TOKEN`. Backboard reads pull requests, checks, reviews
+   and deployments with it, and merges with it, so a merge is made as the token's owner, under the
+   same branch rules. Use a personal access token (classic) with the `repo` scope, and the
+   `workflow` scope if a pull request may change a workflow file. A fine-grained token does not
+   work: GitHub does not let one read check runs.
+7. **A webhook**, so GitHub reports to Backboard. On the organization (or on each repository), add a
+   webhook with:
+   - Payload URL `https://<your host>/api/github/webhook`
+   - Content type `application/json`
+   - Secret: a random string of 16 characters or more (`openssl rand -hex 32`), and the same string
+     in `GITHUB_WEBHOOK_SECRET`
+   - These events: Check runs, Check suites, Deployment statuses, Issue comments, Pull requests,
+     Pull request reviews, Pull request review threads, Statuses
+
+   A report whose signature does not match the secret is turned away. Without a webhook the chain
+   still works, and moves only when someone presses **Check again**.
 
 `.env.example` lists every variable.
 
@@ -76,14 +158,20 @@ bun run build
 
 | Path | What is there |
 | --- | --- |
-| `src/lib/migrations.ts`, `db.ts` | The two tables and the database connection. |
+| `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
-| `src/lib/doc.ts` | Finds the Plan and PR chain sections in a doc. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The five calls, the instructions Claude gets, and the token check. |
+| `src/lib/doc.ts` | Finds the Plan section in a doc. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The six calls, the instructions Claude gets, and the token check. |
+| `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
+| `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
+| `src/lib/github.ts` | The GitHub API calls the chain makes. |
+| `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
+| `src/app/api/chain` | The screen's three buttons. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
-| `src/components/board.tsx` | The screen. |
+| `src/components/board.tsx`, `chain.tsx` | The screen. |
 
 ## Not built yet
 
-- The merge button: merge a row's PR chain in order, waiting for each deploy.
-- Changing anything from the screen.
+- Steps that do something other than merge a pull request.
+- A GitHub App in place of a personal token, so that Backboard holds a narrower key.
+- Changing a row or a doc from the screen.

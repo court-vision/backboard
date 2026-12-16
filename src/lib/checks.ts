@@ -1,0 +1,168 @@
+/**
+ * The checks a chain step can declare. A step has two lists:
+ *
+ *   ready   what must be true before its pull request is merged
+ *   done    what must be true after the merge for the step to count as done
+ *
+ * A check is a word, sometimes with an argument after a colon. Every check is
+ * answered from facts GitHub holds; Backboard runs nothing of its own. To add
+ * a kind of check, add it to KINDS and give it a verdict function below.
+ *
+ *   ci                  every check run and commit status on the head commit passed, and there is at least one
+ *   reviewed:<login>    that login reviewed or commented, and does not ask for changes
+ *   threads             no review thread is left open
+ *   deployed            every deployment GitHub records for the merge commit succeeded
+ *   deployed:<env>      the same, counting only that environment
+ *
+ * Two things are never declared because they always hold: a step waits for
+ * the steps named in `after`, and a step is not done before its pull request
+ * is merged.
+ */
+
+export type CheckState = "met" | "waiting" | "failed";
+
+/** What one check says right now. `note` is a few plain words the screen shows. */
+export type Verdict = { check: string; label: string; state: CheckState; note: string };
+
+export type CheckKind = "ready" | "done";
+
+type Kind = { on: CheckKind; arg: "none" | "optional" | "required"; argName?: string };
+
+const KINDS: Record<string, Kind> = {
+  ci: { on: "ready", arg: "none" },
+  reviewed: { on: "ready", arg: "required", argName: "a GitHub login" },
+  threads: { on: "ready", arg: "none" },
+  deployed: { on: "done", arg: "optional", argName: "an environment" },
+};
+
+export const DEFAULT_READY = ["ci", "threads"];
+export const DEFAULT_DONE = ["deployed"];
+
+export class CheckError extends Error {}
+
+export type Check = { name: string; arg: string | null };
+
+/** "reviewed:Some-Login" to its parts. The name is lowercased; the argument is kept as written. */
+export function parseCheck(text: string): Check {
+  const trimmed = text.trim();
+  const colon = trimmed.indexOf(":");
+  const name = (colon === -1 ? trimmed : trimmed.slice(0, colon)).trim().toLowerCase();
+  const arg = colon === -1 ? null : trimmed.slice(colon + 1).trim();
+  return { name, arg: arg === "" ? null : arg };
+}
+
+const spell = (check: Check) => (check.arg === null ? check.name : `${check.name}:${check.arg}`);
+
+function known(kind: CheckKind): string {
+  return Object.entries(KINDS)
+    .filter(([, value]) => value.on === kind)
+    .map(([name, value]) => (value.arg === "none" ? name : value.arg === "required" ? `${name}:<${value.argName}>` : `${name} or ${name}:<${value.argName}>`))
+    .join(", ");
+}
+
+/** Checks one declared list and returns it in a settled spelling, without repeats. */
+export function normalizeChecks(kind: CheckKind, list: string[]): string[] {
+  const out: string[] = [];
+  for (const text of list) {
+    const check = parseCheck(text);
+    const found = KINDS[check.name];
+    if (!found || found.on !== kind) {
+      const other = found ? ` "${check.name}" is a ${found.on} check.` : "";
+      throw new CheckError(`"${text}" is not a ${kind} check.${other} The ${kind} checks are: ${known(kind)}.`);
+    }
+    if (found.arg === "none" && check.arg !== null) {
+      throw new CheckError(`The check "${check.name}" takes nothing after it.`);
+    }
+    if (found.arg === "required" && check.arg === null) {
+      throw new CheckError(`The check "${check.name}" needs ${found.argName} after a colon, as in "${check.name}:<${found.argName}>".`);
+    }
+    if (check.arg !== null && check.arg.length > 100) throw new CheckError(`"${text}" is too long.`);
+    const spelled = spell(check);
+    if (!out.some((existing) => existing.toLowerCase() === spelled.toLowerCase())) out.push(spelled);
+  }
+  return out;
+}
+
+/* ---- the facts a verdict is made from --------------------------------- */
+
+export type CiFacts = { total: number; pending: string[]; failed: string[] };
+export type Review = { login: string; state: string };
+/** `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it. */
+export type Deployment = { environment: string; state: string; at?: string };
+
+/** GitHub writes a bot's login as "name[bot]". People leave the ending off, so compare without it. */
+export const sameLogin = (a: string, b: string) => bare(a) === bare(b);
+const bare = (login: string) => login.trim().toLowerCase().replace(/\[bot\]$/, "");
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const names = (list: string[], max = 3) =>
+  list.length <= max ? list.join(", ") : `${list.slice(0, max).join(", ")} and ${list.length - max} more`;
+
+export function ciVerdict(facts: CiFacts): Verdict {
+  const base = { check: "ci", label: "CI" };
+  if (facts.failed.length) return { ...base, state: "failed", note: `failed: ${names(facts.failed)}` };
+  if (facts.pending.length) {
+    return { ...base, state: "waiting", note: `${facts.pending.length} of ${facts.total} still running: ${names(facts.pending)}` };
+  }
+  // A commit nothing has reported on is not a passed commit: right after a push, the checks are not there yet.
+  if (facts.total === 0) return { ...base, state: "waiting", note: "nothing has reported on this commit yet" };
+  return { ...base, state: "met", note: `${count(facts.total, "check")} passed` };
+}
+
+/**
+ * A reviewer has reviewed once they have left a review or a comment on the
+ * pull request. Review bots do not always write a formal review, so a comment
+ * counts. A review that asks for changes blocks until a later one replaces it.
+ */
+export function reviewedVerdict(check: string, login: string, reviews: Review[], commenters: string[]): Verdict {
+  const base = { check, label: `Reviewed by ${login}` };
+  const theirs = reviews.filter((review) => sameLogin(review.login, login));
+  // "COMMENTED" says nothing about approval, so the last review that took a side is the one that stands.
+  const stand = theirs.filter((review) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)).pop();
+  if (stand?.state === "CHANGES_REQUESTED") return { ...base, state: "failed", note: "asked for changes" };
+  if (stand?.state === "APPROVED") return { ...base, state: "met", note: "approved" };
+  if (theirs.length) return { ...base, state: "met", note: "reviewed" };
+  if (commenters.some((commenter) => sameLogin(commenter, login))) return { ...base, state: "met", note: "commented" };
+  return { ...base, state: "waiting", note: "no review yet" };
+}
+
+/** An open thread needs someone to act, so it blocks instead of waiting. */
+export function threadsVerdict(open: number): Verdict {
+  const base = { check: "threads", label: "Review threads" };
+  return open === 0 ? { ...base, state: "met", note: "none open" } : { ...base, state: "failed", note: `${open} open` };
+}
+
+export function deployedVerdict(check: string, environment: string | null, deployments: Deployment[]): Verdict {
+  const base = { check, label: environment ? `Deploy to ${environment}` : "Deploy" };
+  // A commit can be deployed to one environment more than once (a redeploy after a failure). The newest stands.
+  const newest = new Map<string, Deployment>();
+  for (const deployment of deployments) {
+    const key = deployment.environment.trim().toLowerCase();
+    const seen = newest.get(key);
+    if (!seen || (deployment.at !== undefined && seen.at !== undefined && deployment.at > seen.at)) newest.set(key, deployment);
+  }
+  const counted = [...newest.entries()]
+    .filter(([key]) => environment === null || key === environment.trim().toLowerCase())
+    .map(([, deployment]) => deployment);
+  if (counted.length === 0) {
+    return { ...base, state: "waiting", note: environment ? "GitHub has no deployment there for the merge commit yet" : "GitHub has no deployment for the merge commit yet" };
+  }
+  const where = (list: Deployment[]) => names([...new Set(list.map((deployment) => deployment.environment))]);
+  const bad = counted.filter((deployment) => deployment.state === "failure" || deployment.state === "error");
+  if (bad.length) return { ...base, state: "failed", note: `failed in ${where(bad)}` };
+  // "inactive" is what a deployment becomes once a later one replaces it: it did go live.
+  const live = counted.filter((deployment) => deployment.state === "success" || deployment.state === "inactive");
+  if (live.length === counted.length) return { ...base, state: "met", note: `live in ${where(counted)}` };
+  const running = counted.filter((deployment) => !live.includes(deployment));
+  return { ...base, state: "waiting", note: `in progress in ${where(running)}` };
+}
+
+/** The name the screen gives a declared check, before or after it has been read. */
+export function checkLabel(text: string): string {
+  const check = parseCheck(text);
+  if (check.name === "ci") return "CI";
+  if (check.name === "threads") return "Review threads";
+  if (check.name === "reviewed") return `Reviewed by ${check.arg ?? "?"}`;
+  if (check.name === "deployed") return check.arg ? `Deploy to ${check.arg}` : "Deploy";
+  return text;
+}

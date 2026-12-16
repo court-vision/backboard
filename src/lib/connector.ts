@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
+import { chainCounts, declareChain, MAX_STEPS, prName, readChain, type Chain } from "./chain";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import {
@@ -19,14 +20,14 @@ import {
 } from "./store";
 
 /**
- * What Claude gets: five calls and the text below. Backboard checks nothing a
- * thread writes, so this text is the only thing that keeps the rows and the
- * two fixed parts of a doc in shape. Change it with care: every thread that
- * has the connector reads it when its session starts.
+ * What Claude gets: six calls and the text below. Backboard checks nothing a
+ * thread writes in a row or a doc, so this text is the only thing that keeps
+ * the rows and the fixed part of a doc in shape. Change it with care: every
+ * thread that has the connector reads it when its session starts.
  */
-export const INSTRUCTIONS = `Backboard is where this project's work is organized. It stores rows and their docs and shows them to the owner on one screen. It checks nothing and works nothing out: a row says what a thread wrote there, so keep what you write true.
+export const INSTRUCTIONS = `Backboard is where this project's work is organized. It stores rows and their docs and shows them to the owner on one screen. It checks nothing you write and works nothing out from it: a row says what a thread wrote there, so keep what you write true.
 
-A row is one piece of work: a title, a status, what is on the owner, and optionally a link to its thread, a doc, and rows under it. Rows nest to any depth.
+A row is one piece of work: a title, a status, what is on the owner, and optionally a link to its thread, a doc, a merge chain, and rows under it. Rows nest to any depth.
 
 Before you work
 - Call tree and find your row. If there is none, create it with set, under the row the work belongs to.
@@ -34,14 +35,20 @@ Before you work
 
 While you work, keep your row true
 - status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
-- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it.
+- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send.
 - thread_url: the link to your thread.
 
 The doc
-A doc is markdown and yours to shape. Two sections have a fixed form, because the screen draws them:
+A doc is markdown and yours to shape. One section has a fixed form, because the screen draws it:
 - "## Plan" is a checklist, one step per line: "- [ ] step", and "- [x] step" once it is done. The screen shows done of total as a bar. Tick a step with edit when it is done. Add a step with edit when the work grows.
-- "## PR chain" is a numbered list in merge order, one pull request per line, written as a link: "1. [owner/repo#123](https://github.com/owner/repo/pull/123) what it does (state)". Keep the state current: draft, in review, ready or merged.
 Everything else is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
+
+The merge chain
+When the work ends in pull requests, declare them with chain instead of listing them in the doc. A chain is a small graph of steps, and each step is one pull request with:
+- after: the steps that must be done before this one is merged. Steps that do not wait for each other may merge in any order.
+- ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
+- done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
+Backboard reads these facts from GitHub; you do not write a pull request's state anywhere. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 Where to write
 - Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent's doc.
@@ -70,10 +77,14 @@ function plan(row: { planDone: number; planTotal: number }): string | null {
   return row.planTotal > 0 ? `plan ${row.planDone} of ${row.planTotal}` : null;
 }
 
-function treeLine(row: TreeRow, baseDepth: number): string {
+type ChainCounts = Awaited<ReturnType<typeof chainCounts>>;
+
+function treeLine(row: TreeRow, baseDepth: number, chains?: ChainCounts): string {
+  const chain = chains?.get(row.id);
   const facts = [
     row.status + (row.waitingOn ? ` (${row.waitingOn})` : ""),
     plan(row),
+    chain ? `chain ${chain.done} of ${chain.total}` : null,
     row.onYou.length ? `${row.onYou.length} on the owner` : null,
     row.docVersion ? `doc v${row.docVersion}` : "no doc",
     row.archived ? "archived" : null,
@@ -102,6 +113,23 @@ function docBlock(row: Row, doc: Doc | null): string {
   return `<doc row="${row.id}" version="${doc.version}" written="${doc.writtenAt}">\n${doc.body.replace(/\s+$/, "")}\n</doc>`;
 }
 
+/** A chain as a thread reads it: where it stands, then each step with what it waits for. */
+function chainBlock(chain: Chain | null): string {
+  if (!chain) return "merge chain: none";
+  const done = chain.steps.filter((step) => step.state === "done").length;
+  const head =
+    done === chain.steps.length
+      ? `merge chain: finished, all ${done} steps done`
+      : chain.startedAt
+        ? `merge chain: running since ${chain.startedAt}${chain.startedBy ? `, started by ${chain.startedBy}` : ""} (${done} of ${chain.steps.length} done)`
+        : `merge chain: not started (${done} of ${chain.steps.length} done). The owner starts it from the screen.`;
+  const lines = chain.steps.flatMap((step, index) => [
+    `  ${index + 1}. ${step.key}: ${prName(step)}${step.after.length ? `, after ${step.after.join(", ")}` : ""} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
+    `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
+  ]);
+  return [head, ...lines].join("\n");
+}
+
 function saved(doc: Doc): string {
   const bar = plan(doc);
   return `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
@@ -113,14 +141,14 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the five calls on an MCP server. */
+/** Registers the six calls on an MCP server. */
 export function registerTools(server: McpServer, getDb: () => Promise<Db>): void {
   server.registerTool(
     "tree",
     {
       title: "List rows",
       description:
-        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, how many things are on the owner, and whether it has a doc. Start here to find your row.",
+        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, merge chain progress, how many things are on the owner, and whether it has a doc. Start here to find your row.",
       inputSchema: z.object({
         under: z.string().optional().describe("List only this row and the rows under it."),
         include_archived: z.boolean().optional().describe("Also list archived rows. Default false."),
@@ -141,7 +169,8 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
           rows = rows.slice(start, end);
         }
         if (rows.length === 0) return "There are no rows yet. Create the first one with set.";
-        return rows.map((row) => treeLine(row, baseDepth)).join("\n");
+        const chains = await chainCounts(db);
+        return rows.map((row) => treeLine(row, baseDepth, chains)).join("\n");
       }),
   );
 
@@ -150,7 +179,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
     {
       title: "Read a row",
       description:
-        "Read one row: its fields, its doc, the doc of every row above it (top first), and the rows right under it. Read your row before you work: the docs above it hold the plan and the rules you work under.",
+        "Read one row: its fields, its merge chain, its doc, the doc of every row above it (top first), and the rows right under it. Read your row before you work: the docs above it hold the plan and the rules you work under.",
       inputSchema: z.object({
         row: z.string().describe("The row's id, as tree lists it."),
         above: z
@@ -170,7 +199,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
       answer("read", async () => {
         const db = await getDb();
         const found = await readRow(db, row);
-        const parts: string[] = [rowFacts(found.row)];
+        const parts: string[] = [rowFacts(found.row), chainBlock(await readChain(db, row))];
         if (above !== false && found.above.length) {
           parts.push(
             "The docs of the rows above this one, top first:",
@@ -267,7 +296,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
         "Replace a row's whole doc with new markdown, or give it its first doc. The old text is kept as an earlier version. For a small change, such as ticking a plan step, use edit instead.",
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
-        body: z.string().describe('The whole doc, in markdown. Keep "## Plan" and "## PR chain" in their fixed form.'),
+        body: z.string().describe('The whole doc, in markdown. Keep "## Plan" in its fixed form.'),
         if_version: z
           .number()
           .int()
@@ -290,7 +319,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
     {
       title: "Edit a row's doc",
       description:
-        'Change one exact piece of a row\'s doc, or add text at its end. Use it to tick a plan step ("- [ ] step" to "- [x] step"), add a step, update a PR\'s state, or add a note, on your own row or its parent.',
+        'Change one exact piece of a row\'s doc, or add text at its end. Use it to tick a plan step ("- [ ] step" to "- [x] step"), add a step, or add a note, on your own row or its parent.',
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
         old: z
@@ -308,6 +337,56 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
         return saved(await editDoc(db, { row, old, new: replacement, by }));
       }),
   );
+
+  server.registerTool(
+    "chain",
+    {
+      title: "Declare a row's merge chain",
+      description:
+        "Declare the pull requests a row's work ends in, as a small graph of steps: what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time. The owner starts it from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
+      inputSchema: z.object({
+        row: z.string().describe("The row's id."),
+        steps: z
+          .array(
+            z.object({
+              pr: z.string().describe('The pull request: "owner/repo#123", or its GitHub URL.'),
+              key: z
+                .string()
+                .optional()
+                .describe('A short name for the step, used in after. Left out, it is "<repo>-<number>", such as "backend-226".'),
+              after: z
+                .array(z.string())
+                .optional()
+                .describe("The keys of the steps that must be done before this one is merged. Left out, the step waits for nothing."),
+              ready: z
+                .array(z.string())
+                .optional()
+                .describe('The checks that must pass before the merge: "ci", "threads", "reviewed:<login>". Left out, it is ["ci", "threads"]. An empty list means none. Leave "ci" out where no check runs on pull requests.'),
+              done: z
+                .array(z.string())
+                .optional()
+                .describe('The checks that must pass after the merge for the step to count as done: "deployed" or "deployed:<environment>". Left out, it is ["deployed"]. Give an empty list where a merge deploys nothing.'),
+              method: z.enum(["merge", "squash", "rebase"]).optional().describe("How to merge. Left out, a merge commit."),
+            }),
+          )
+          .max(MAX_STEPS)
+          .describe("Every step, in the order to show them. An empty list removes the chain."),
+        by: BY,
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ row, steps, by }) =>
+      answer("chain", async () => {
+        const db = await getDb();
+        const { chain, stopped } = await declareChain(db, { row, steps, by });
+        const lines = [chain ? `The merge chain of "${row}" is declared.` : `The row "${row}" has no merge chain now.`];
+        if (stopped) {
+          lines.push("It was running, and declaring it again stopped it. Nothing more is merged until the owner starts it again: put that in on_you.");
+        }
+        lines.push("", chainBlock(chain));
+        return lines.join("\n");
+      }),
+  );
 }
 
 /**
@@ -319,7 +398,7 @@ export function createConnector(
   env: Record<string, string | undefined> = process.env,
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb), {
-    serverInfo: { name: "backboard", version: "0.1.0" },
+    serverInfo: { name: "backboard", version: "0.2.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

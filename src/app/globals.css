@@ -202,6 +202,37 @@ button {
 .bar progress {
   width: 180px;
 }
+/* a row's merge chain */
+.chain {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.chain li {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.chain li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.checks {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  gap: 1px 10px;
+  margin: 3px 0 0;
+}
+.checks dt {
+  color: var(--muted);
+}
+.checks dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
 .doc {
   margin-top: 20px;
   border-top: 1px solid var(--line);

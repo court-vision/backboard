@@ -42,4 +42,43 @@ export const MIGRATIONS: Migration[] = [
        )`,
     ],
   },
+  {
+    name: "0002_chain",
+    statements: [
+      // A row's merge chain: a small graph of steps. A thread declares the
+      // steps through the connector. The owner starts the chain from the
+      // screen, and that start is recorded on the row.
+      `alter table rows add column chain_started_at timestamptz`,
+      `alter table rows add column chain_started_by text`,
+      // One step merges one pull request. `after` names the steps it waits
+      // for, `ready` the checks that must pass before the merge, and `done`
+      // the checks that must pass after it. The rest is what Backboard last
+      // read from GitHub and where the step stands. `seq` changes on every
+      // write, so a writer that read an older state can tell and read again.
+      // Its values come from one sequence and are never used twice, not even
+      // by the step that replaces a step when the chain is declared again:
+      // a writer that read the old step can never write the new one.
+      `create sequence chain_step_seq`,
+      `create table chain_steps (
+         row_id      text not null references rows (id) on delete cascade,
+         key         text not null,
+         position    integer not null,
+         repo        text not null,
+         pr          integer not null,
+         after       jsonb not null default '[]'::jsonb,
+         ready       jsonb not null default '[]'::jsonb,
+         done        jsonb not null default '[]'::jsonb,
+         method      text not null default 'merge',
+         state       text not null default 'pending',
+         note        text,
+         checks      jsonb not null default '[]'::jsonb,
+         head_sha    text,
+         merge_sha   text,
+         checked_at  timestamptz,
+         seq         bigint not null default nextval('chain_step_seq'),
+         primary key (row_id, key)
+       )`,
+      `create index chain_steps_repo_pr on chain_steps (lower(repo), pr)`,
+    ],
+  },
 ];
