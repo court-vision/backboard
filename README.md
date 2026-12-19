@@ -174,7 +174,10 @@ Beyond these and the two moves above, the screen is read-only: threads write thr
    `GITHUB_CLIENT_SECRET` to the two values on that app's page, `SESSION_SECRET` to a random string
    (`openssl rand -base64 48`), and `ALLOWED_GITHUB_LOGINS` to the logins that may see the screen
    (comma separated). Sign-in asks GitHub for no permissions and keeps no token from it.
-4. **Deploy** the app. It is a plain Next.js app (`bun run build`, `bun run start`).
+4. **Deploy** the app. It is a plain Next.js app (`bun run build`, `bun run start`). Set the host's
+   health check to `/api/health`. It needs no sign-in and answers 200 once the app has reached its
+   database and applied its migrations, and 503 until then, so a new deployment takes over only
+   once it can serve and the one before it keeps serving until it does.
 5. **Add the connector in Claude** as a custom connector with the URL `https://<your host>/api/mcp`
    and the request header `Authorization: Bearer <your token>`. The token is only ever read from a
    header, never from the URL.
@@ -227,6 +230,7 @@ bun run build
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
+| `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen. |
 
