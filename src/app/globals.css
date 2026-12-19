@@ -139,11 +139,40 @@ button {
   color: var(--muted);
   padding-top: 0;
 }
+/* A row is one link from edge to edge. It reads as a row, not as a link: the pointer and the shade say it opens. */
+a.r {
+  color: inherit;
+  text-decoration: none;
+}
+a.r:hover {
+  background: var(--sel);
+}
+a.r:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: -2px;
+}
 .r.sel {
   background: var(--sel);
 }
-.r.sel .t a {
+.r.sel .ti {
   font-weight: 600;
+}
+/* the list's sections: Live, Later, Done */
+.section > summary {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+  cursor: pointer;
+}
+.section > summary:hover {
+  background: var(--sel);
+}
+.section > summary .n {
+  font-weight: 400;
+  color: var(--muted);
+}
+.section > summary .n b {
+  color: var(--text);
 }
 .t {
   min-width: 0;

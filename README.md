@@ -104,7 +104,21 @@ Claude cannot start a chain or merge anything: only the owner can, from the scre
 
 One page. The rows are on the left, nested, with status, plan progress and how many things are on
 you. The open row is on the right: its fields, what is on you, its merge chain, its plan, and the
-rest of its doc. A link at the top narrows the list to rows with something on you.
+rest of its doc. A click anywhere on a row opens it. A link at the top narrows the list to rows
+with something on you.
+
+The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
+with the rows under it:
+
+- **Live**, open: everything that is not set aside, whatever its status says.
+- **Later**, closed: its status is the word Later, and every row under it is Later or Done.
+- **Done**, closed: its status is the word Done, and so is that of every row under it.
+
+A row with live work under it is always under Live, so open work is never out of sight. A closed
+section's line counts its rows and says how much inside is on you. It opens by itself when the open
+row is in it, and in the view of what is on you every section is open. The two words are the only
+thing the screen reads into a status, and the connector's instructions tell threads to use them
+exactly.
 
 The merge chain shows each step with its pull request, where it stands, what it does (the opening
 paragraph of its description, or failing that its title), the plan step it belongs to, and
@@ -177,6 +191,7 @@ bun run build
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
+| `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three buttons. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
