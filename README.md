@@ -128,7 +128,9 @@ Two moves on the open row, each with its own undo (`ownerMove` in `src/lib/store
 - **Tick off** a line that is on you: you did it, decided it or saw it. The line leaves the row and
   sits under "Ticked off on the screen", where **Put back** returns it.
 - **Mark done**: the status becomes Done and every line on you is ticked off. **Undo** puts the row
-  back as it was.
+  back as it was. The mark is made on the row as your page showed it: if a thread changed the row
+  after the page was drawn, nothing is marked and the page shows the row as it is now, so a line
+  you never saw is not ticked off.
 
 Those are the moves that are safe to make without a thread, for two reasons. They are about your
 side of a row: whether you are satisfied, and what is on you. And nothing has to happen next, which

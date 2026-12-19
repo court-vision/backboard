@@ -530,8 +530,12 @@ export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> 
 }
 
 export type OwnerMove =
-  /** Mark the row Done: the status says Done and every line on the owner is ticked off. */
-  | { move: "done" }
+  /**
+   * Mark the row Done: the status says Done and every line on the owner is ticked off. `seen` is
+   * when the row was last changed, as the page he pressed on showed it: the mark closes whatever
+   * is on the row, so it is only made on the row he was looking at.
+   */
+  | { move: "done"; seen?: string }
   /** Undo that mark: the row says again what it said before it. */
   | { move: "not-done" }
   /** Tick off one line that is on the owner. */
@@ -546,9 +550,13 @@ export type OwnerMove =
  * merge chain's steps and where the row sits stay a thread's to write.
  *
  * Every move can be undone from the screen, and a move that no longer fits the row (it was changed
- * since the page was drawn) changes nothing.
+ * since the page was drawn) changes nothing. `stale` says that this is why a mark was not made, so
+ * the screen can tell him to look again.
  */
-export async function ownerMove(db: Db, input: OwnerMove & { row: string; by: string }): Promise<{ row: Row; changed: boolean }> {
+export async function ownerMove(
+  db: Db,
+  input: OwnerMove & { row: string; by: string },
+): Promise<{ row: Row; changed: boolean; stale: boolean }> {
   return db.tx(async (sql) => {
     const current = toRow(await lockRow(sql, input.row));
     const at = new Date().toISOString();
@@ -561,6 +569,9 @@ export async function ownerMove(db: Db, input: OwnerMove & { row: string; by: st
 
     let next: Pick<Row, "status" | "waitingOn" | "onYou" | "ownerMark" | "ticked"> | null = null;
     if (input.move === "done") {
+      // A thread may have put a new line on him, or changed what the row waits on, after his page
+      // was drawn. Marking that row Done would tick off an ask he never saw.
+      if (input.seen !== undefined && input.seen !== current.updatedAt) return { row: current, changed: false, stale: true };
       if (!sameWord(current.status, OWNER_DONE)) {
         next = {
           status: OWNER_DONE,
@@ -574,13 +585,18 @@ export async function ownerMove(db: Db, input: OwnerMove & { row: string; by: st
     } else if (input.move === "not-done") {
       const mark = current.ownerMark;
       if (mark && markStands(current)) {
+        // Only what the mark itself ticked comes back: the lines whose tick is still the mark's.
+        // A line he put back since is on the row already, and one he then ticked again on its own
+        // stays ticked.
+        const byMark = new Set(current.ticked.filter((entry) => entry.at === mark.at).map((entry) => entry.line));
+        const back = mark.was.onYou.filter((line) => byMark.has(line));
         next = {
           status: mark.was.status,
-          waitingOn: mark.was.waitingOn,
-          onYou: [...mark.was.onYou, ...current.onYou.filter((line) => !mark.was.onYou.includes(line))],
+          // What a thread wrote here since the mark is newer than what the mark cleared.
+          waitingOn: current.waitingOn ?? mark.was.waitingOn,
+          onYou: [...back, ...current.onYou.filter((line) => !back.includes(line))],
           ownerMark: null,
-          // Only the lines the mark ticked come back. A line he ticked on its own stays ticked.
-          ticked: current.ticked.filter((entry) => !(entry.at === mark.at && mark.was.onYou.includes(entry.line))),
+          ticked: current.ticked.filter((entry) => !(entry.at === mark.at && byMark.has(entry.line))),
         };
       }
     } else if (input.move === "tick") {
@@ -602,7 +618,7 @@ export async function ownerMove(db: Db, input: OwnerMove & { row: string; by: st
         ticked: current.ticked.filter((entry) => entry.line !== input.line),
       };
     }
-    if (!next) return { row: current, changed: false };
+    if (!next) return { row: current, changed: false, stale: false };
 
     const [record] = await sql.query<RowRecord>(
       `update rows set
@@ -625,7 +641,7 @@ export async function ownerMove(db: Db, input: OwnerMove & { row: string; by: st
         `${by} (on the screen)`,
       ],
     );
-    return { row: toRow(record), changed: true };
+    return { row: toRow(record), changed: true, stale: false };
   });
 }
 

@@ -22,6 +22,8 @@ type Props = {
   version?: number;
   /** What went wrong with the last press of a merge chain button, if anything. */
   chainProblem?: string;
+  /** The last press of Mark done was not made, because the row had changed since the page was drawn. */
+  rowChanged?: boolean;
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
@@ -35,7 +37,7 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * except the one that holds the open row, and except in the view of what is on the owner, where
  * every row shown is there to be seen.
  */
-export async function Board({ user, selected, onlyMine, version, chainProblem }: Props) {
+export async function Board({ user, selected, onlyMine, version, chainProblem, rowChanged }: Props) {
   let rows: TreeRow[];
   let open: RowRead | null = null;
   let chain: Chain | null = null;
@@ -118,7 +120,7 @@ export async function Board({ user, selected, onlyMine, version, chainProblem }:
           </div>
         )}
         {open && (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} onlyMine={onlyMine} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} onlyMine={onlyMine} rowChanged={rowChanged === true} />
         )}
       </div>
     </Shell>
@@ -239,11 +241,12 @@ function Shell({
  * One of the owner's moves on the open row, as a button. It posts to /api/row, which makes the
  * move and draws the row again. `line` is the on_you line a tick or a put-back is about.
  */
-function Move({ row, move, line, onlyMine, label, about }: { row: string; move: OwnerMove["move"]; line?: string; onlyMine: boolean; label: string; about?: string }) {
+function Move({ row, move, line, seen, onlyMine, label, about }: { row: string; move: OwnerMove["move"]; line?: string; seen?: string; onlyMine: boolean; label: string; about?: string }) {
   return (
     <form className="move" method="post" action="/api/row">
       <input type="hidden" name="row" value={row} />
       {line !== undefined && <input type="hidden" name="line" value={line} />}
+      {seen !== undefined && <input type="hidden" name="seen" value={seen} />}
       {onlyMine && <input type="hidden" name="on" value="you" />}
       <button type="submit" name="do" value={move} aria-label={about}>
         {label}
@@ -261,6 +264,7 @@ function Detail({
   href,
   backHref,
   onlyMine,
+  rowChanged,
 }: {
   open: RowRead;
   chain: Chain | null;
@@ -270,6 +274,7 @@ function Detail({
   href: (id: string) => string;
   backHref: string;
   onlyMine: boolean;
+  rowChanged: boolean;
 }) {
   const { row, doc, above } = open;
   const parts = shown ? splitDoc(shown.body) : null;
@@ -285,6 +290,11 @@ function Detail({
         <Link prefetch={false} href={backHref}>All rows</Link>
       </p>
       <h2>{row.title}</h2>
+      {rowChanged && (
+        <p className="note" role="alert">
+          Nothing was marked: this row changed after the page you pressed on was drawn. This is the row as it is now. Mark it done if that still fits.
+        </p>
+      )}
       <dl className="facts">
         <dt>Status</dt>
         <dd>
@@ -297,7 +307,8 @@ function Detail({
             </span>
           )}
           {!row.archived && marked && <Move row={row.id} move="not-done" onlyMine={onlyMine} label="Undo" about="Undo marking this row done" />}
-          {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" onlyMine={onlyMine} label="Mark done" />}
+          {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
+          {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} onlyMine={onlyMine} label="Mark done" />}
           {mark?.overridden && markWrittenOver(row) && (
             <span className="mu sm over">
               {mark.by} marked this row {mark.status}, <LocalTime iso={mark.at} />. {mark.overridden.by ?? "A thread"} set it to {mark.overridden.status}, <LocalTime iso={mark.overridden.at} />.
