@@ -76,6 +76,9 @@ export function getDb(): Promise<Db> {
     const url = process.env.DATABASE_URL;
     if (!url) return Promise.reject(new ConfigError("DATABASE_URL is not set."));
     const pool = new Pool({ connectionString: url, max: 5 });
+    // The database closing a connection nobody is using (a restart, say) is not this process's
+    // error. Unheard, pg raises it as one. The pool drops that connection and opens another.
+    pool.on("error", (error) => console.error("backboard db: an idle connection was closed:", error.message));
     const db = pgDb(pool);
     held.__backboardDb = migrate(db).then(
       () => db,
