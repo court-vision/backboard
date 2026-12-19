@@ -548,12 +548,26 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
   return { outcome, saved: await save(db, step, seq, outcome, settled, title) };
 }
 
+/** What a step that was not looked at says in `errors` when the call's time ran out. */
+export const OUT_OF_TIME = "not read: this call ran out of time";
+
 /**
  * Reads GitHub again for the steps named in `refresh` (or all of them), and
  * for any step whose turn comes because a step before it finished in this
  * call. Merges a step when the chain is started and its ready checks pass.
+ *
+ * `deadline` (a time in milliseconds, as Date.now gives it) bounds a call
+ * whose caller is waiting for an answer: once it has passed, the steps not
+ * yet looked at are left as they stand and named in `errors`. A step already
+ * being looked at is finished, so a merge is never cut off half way.
  */
-export async function advance(db: Db, gh: GitHub, rowId: string, refresh: "all" | Set<string> = "all"): Promise<Advance> {
+export async function advance(
+  db: Db,
+  gh: GitHub,
+  rowId: string,
+  refresh: "all" | Set<string> = "all",
+  options: { deadline?: number } = {},
+): Promise<Advance> {
   const result: Advance = { merged: [], changed: [], errors: [] };
   const chain = await readChain(db, rowId);
   if (!chain) return result;
@@ -563,6 +577,10 @@ export async function advance(db: Db, gh: GitHub, rowId: string, refresh: "all" 
   for (const first of inOrder(chain.steps)) {
     const wanted = refresh === "all" || refresh.has(first.key) || first.after.some((key) => turned.has(key));
     if (!wanted || first.state === "done") continue;
+    if (options.deadline !== undefined && Date.now() >= options.deadline) {
+      result.errors.push(`${prName(first)}: ${OUT_OF_TIME}`);
+      continue;
+    }
     let waitsFor = first.after.filter((key) => state.get(key) !== "done");
 
     // If another report wrote the step while GitHub was being read, read it again: its facts are newer.

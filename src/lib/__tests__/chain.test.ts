@@ -171,6 +171,38 @@ describe("running a chain", () => {
     expect(await onYou()).toEqual([]);
   });
 
+  test("a call with a deadline stops starting steps once it has passed, and says which it left", async () => {
+    await declareChain(db, { row: "work", steps: DEC_14 });
+    // Out of time before the first step: nothing is read, and every step is named.
+    const late = await advance(db, gh, "work", "all", { deadline: Date.now() - 1 });
+    expect(gh.reads.pull).toBe(0);
+    expect(late.errors).toEqual([
+      "court-vision/backend#226: not read: this call ran out of time",
+      "court-vision/cron-runner#19: not read: this call ran out of time",
+      "court-vision/data-platform#121: not read: this call ran out of time",
+      "court-vision/frontend#187: not read: this call ran out of time",
+    ]);
+    expect((await step("api")).checkedAt).toBeNull();
+    // The time runs out while the first step is being read: that step is finished, the rest are left.
+    let deadline = Date.now() + 60_000;
+    const pull = gh.pull.bind(gh);
+    gh.pull = async (repo, pr) => {
+      const out = await pull(repo, pr);
+      deadline = Date.now() - 1;
+      return out;
+    };
+    const cut = await advance(db, gh, "work", "all", {
+      get deadline() {
+        return deadline;
+      },
+    });
+    expect(gh.reads.pull).toBe(1);
+    expect(cut.errors.map((line) => line.split(":")[0])).toEqual(["court-vision/cron-runner#19", "court-vision/data-platform#121", "court-vision/frontend#187"]);
+    expect(await states()).toEqual({ api: "ready", cron: "pending", dp: "pending", web: "pending" });
+    expect((await step("api")).checkedAt).not.toBeNull();
+    expect((await step("cron")).checkedAt).toBeNull();
+  });
+
   test("a read keeps the pull request's title, and declaring again does not lose it", async () => {
     gh.pulls.get("court-vision/backend#226")!.title = "  Serve the win chance on each snapshot ";
     await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });

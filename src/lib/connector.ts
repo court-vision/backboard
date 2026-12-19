@@ -420,15 +420,19 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
   );
 }
 
+// How long the read made at declaration may go on starting new steps. The thread is waiting for its
+// answer, and a GitHub that does not answer costs seconds a step: past this, the rest stay unread.
+const DECLARE_READ_MS = 20_000;
+
 /**
  * Reads GitHub for a chain that was just declared, and says in a line how that
- * went. The chain is declared either way: a read that fails leaves its steps
- * unread, and the owner's Check again reads them later.
+ * went. The chain is declared either way: a read that fails or runs out of
+ * time leaves its steps unread, and the owner's Check again reads them later.
  */
-async function readDeclared(db: Db, github: GitHub | null, row: string): Promise<string> {
+async function readDeclared(db: Db, github: GitHub | null, row: string, budgetMs = DECLARE_READ_MS): Promise<string> {
   if (!github) return "GitHub was not read: BACKBOARD_GITHUB_TOKEN is not set on the server.";
   try {
-    const { errors } = await advance(db, github, row);
+    const { errors } = await advance(db, github, row, "all", { deadline: Date.now() + budgetMs });
     return errors.length
       ? `GitHub could not be read for every step, and those steps show as not read: ${errors.join("; ")}`
       : "Read from GitHub just now.";
