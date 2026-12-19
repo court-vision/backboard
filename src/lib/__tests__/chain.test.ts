@@ -6,6 +6,7 @@ import {
   checkSteps,
   declareChain,
   inOrder,
+  MAX_PLAN,
   parsePr,
   readChain,
   startChain,
@@ -63,8 +64,27 @@ describe("declaring a chain", () => {
       { pr: "court-vision/backend#226" },
       { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" },
     ]);
-    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge" });
+    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge", plan: null });
     expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" });
+  });
+
+  test("a step says the plan step it belongs to, in a line", async () => {
+    const [said, unsaid] = checkSteps([
+      { key: "a", pr: "o/r#1", plan: " Step 2: prices\n  on the roster " },
+      { key: "b", pr: "o/r#2", plan: "   " },
+    ]);
+    expect(said).toMatchObject({ plan: "Step 2: prices on the roster" });
+    expect(unsaid).toMatchObject({ plan: null });
+    // A write-up belongs in the doc, not on a step.
+    expect(() => checkSteps([{ key: "a", pr: "o/r#1", plan: "x".repeat(MAX_PLAN + 1) }])).toThrow(/Step "a": plan is 201 characters/);
+
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", plan: "Step 1: the route" }] });
+    expect(await step("api")).toMatchObject({ plan: "Step 1: the route", title: null, summary: null });
+    // Declared again, the words are the ones given now.
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", plan: "Step 1: the route and its test" }] });
+    expect(await step("api")).toMatchObject({ plan: "Step 1: the route and its test" });
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });
+    expect(await step("api")).toMatchObject({ plan: null });
   });
 
   test("a chain that could never run is refused, in words", () => {
@@ -128,6 +148,124 @@ describe("running a chain", () => {
     expect(await onYou()).toEqual([]);
   });
 
+  test("pull requests merged before the chain was declared count as done before anyone starts it", async () => {
+    // A row's chain can name work that is already merged, beside what is still open.
+    gh.add("court-vision/backend#200", { state: "closed", merged: true, mergeSha: "m200", title: "Add the route" });
+    gh.add("court-vision/backend#201", { state: "closed", merged: true, mergeSha: "m201" });
+    await declareChain(db, {
+      row: "work",
+      steps: [
+        { key: "one", pr: "court-vision/backend#200", done: [] },
+        { key: "two", pr: "court-vision/backend#201", after: ["one"], done: [] },
+        { key: "three", pr: "court-vision/backend#226", done: [] },
+      ],
+    });
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 3 });
+    // The read made when a chain is declared: the owner has pressed nothing.
+    const result = await advance(db, gh, "work");
+    expect(result.merged).toEqual([]);
+    expect(gh.mergeAttempts).toBe(0);
+    expect(await states()).toEqual({ one: "done", two: "done", three: "ready" });
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 2, total: 3 });
+    expect((await readChain(db, "work"))!.startedAt).toBeNull();
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("a call with a deadline stops starting steps once it has passed, and says which it left", async () => {
+    await declareChain(db, { row: "work", steps: DEC_14 });
+    // Out of time before the first step: nothing is read, and every step is named.
+    const late = await advance(db, gh, "work", "all", { deadline: Date.now() - 1 });
+    expect(gh.reads.pull).toBe(0);
+    expect(late.errors).toEqual([
+      "court-vision/backend#226: not read: this call ran out of time",
+      "court-vision/cron-runner#19: not read: this call ran out of time",
+      "court-vision/data-platform#121: not read: this call ran out of time",
+      "court-vision/frontend#187: not read: this call ran out of time",
+    ]);
+    expect((await step("api")).checkedAt).toBeNull();
+    // The time runs out while the first step is being read: that step is finished, the rest are left.
+    let deadline = Date.now() + 60_000;
+    const pull = gh.pull.bind(gh);
+    gh.pull = async (repo, pr) => {
+      const out = await pull(repo, pr);
+      deadline = Date.now() - 1;
+      return out;
+    };
+    const cut = await advance(db, gh, "work", "all", {
+      get deadline() {
+        return deadline;
+      },
+    });
+    expect(gh.reads.pull).toBe(1);
+    expect(cut.errors.map((line) => line.split(":")[0])).toEqual(["court-vision/cron-runner#19", "court-vision/data-platform#121", "court-vision/frontend#187"]);
+    expect(await states()).toEqual({ api: "ready", cron: "pending", dp: "pending", web: "pending" });
+    expect((await step("api")).checkedAt).not.toBeNull();
+    expect((await step("cron")).checkedAt).toBeNull();
+  });
+
+  test("a read takes the pull request's title and the opening of its description, and declaring again does not lose them", async () => {
+    const pull = gh.pulls.get("court-vision/backend#226")!;
+    pull.title = "  Serve the win chance on each snapshot ";
+    pull.body = "## What this does\n\nWemby's game now shows the home side's **chance to win** as the score moves.\n\n## How\n\n- `services/win_chance.py`";
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });
+    expect(await step("api")).toMatchObject({ title: null, summary: null });
+    await advance(db, gh, "work");
+    const words = { title: "Serve the win chance on each snapshot", summary: "Wemby's game now shows the home side's chance to win as the score moves." };
+    expect(await step("api")).toMatchObject(words);
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", plan: "Step 1: the route" }] });
+    expect(await step("api")).toMatchObject({ ...words, plan: "Step 1: the route" });
+    // A read that fails leaves them as they were.
+    gh.down = true;
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject(words);
+    gh.down = false;
+    // The description is the pull request's, so the screen follows an edit of it, and shows none when the opening is gone.
+    pull.body = "The win chance now also shows on finished games.";
+    await advance(db, gh, "work");
+    expect((await step("api")).summary).toBe("The win chance now also shows on finished games.");
+    pull.body = "## Changes\n\n```\ncode only\n```";
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ title: words.title, summary: null });
+    // Another pull request under the same key starts without any.
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/cron-runner#19" }] });
+    expect(await step("api")).toMatchObject({ title: null, summary: null });
+  });
+
+  test("a done step stays done, and only its words are read again", async () => {
+    const pull = gh.add("court-vision/backend#200", { state: "closed", merged: true, mergeSha: "m200", title: "Add the route", body: "Adds the route." });
+    await declareChain(db, { row: "work", steps: [{ key: "one", pr: "court-vision/backend#200", done: [] }] });
+    await advance(db, gh, "work");
+    expect(await step("one")).toMatchObject({ state: "done", title: "Add the route", summary: "Adds the route." });
+    const checked = (await step("one")).checkedAt;
+
+    // GitHub says the description was edited: the report is about a done step, and still reaches it.
+    pull.body = "Adds the route the Week desk reads the win chance from.";
+    const before = { ...gh.reads };
+    const touched = await stepsFor(db, { kind: "pr", repo: "court-vision/backend", pr: 200 });
+    expect([...touched.get("work")!]).toEqual(["one"]);
+    const result = await advance(db, gh, "work", touched.get("work"));
+    expect(result).toEqual({ merged: [], changed: [], errors: [] });
+    expect(await step("one")).toMatchObject({ state: "done", summary: "Adds the route the Week desk reads the win chance from.", checkedAt: checked });
+    // One read of the pull request, and nothing else: its checks and deploys are not asked about again.
+    expect(gh.reads).toEqual({ ...before, pull: before.pull + 1 });
+
+    // Reports about commits and deploys are not for a done step.
+    expect((await stepsFor(db, { kind: "head", repo: "court-vision/backend", sha: "head-court-vision/backend#200" })).size).toBe(0);
+    expect((await stepsFor(db, { kind: "deploy", repo: "court-vision/backend", sha: "m200" })).size).toBe(0);
+
+    // GitHub down: the words stay, and the call says it could not read.
+    gh.down = true;
+    expect((await advance(db, gh, "work")).errors).toEqual(["court-vision/backend#200: GitHub could not be reached: it is down in this test"]);
+    expect(await step("one")).toMatchObject({ state: "done", summary: "Adds the route the Week desk reads the win chance from." });
+    gh.down = false;
+    // Out of time: left as it is, and named.
+    expect((await advance(db, gh, "work", "all", { deadline: Date.now() - 1 })).errors).toEqual(["court-vision/backend#200: not read: this call ran out of time"]);
+    // A pull request that has gone from GitHub keeps the words read while it was there.
+    gh.pulls.delete("court-vision/backend#200");
+    expect((await advance(db, gh, "work")).errors).toEqual([]);
+    expect(await step("one")).toMatchObject({ state: "done", title: "Add the route" });
+  });
+
   test("the Dec 14 merge: the first step, its deploy, then the three that waited for it", async () => {
     await startChain(db, "work", "jlkendrick");
     expect((await readChain(db, "work"))?.startedBy).toBe("jlkendrick");
@@ -167,10 +305,11 @@ describe("running a chain", () => {
     expect((await chainCounts(db)).get("work")).toEqual({ done: 4, total: 4 });
     expect(await onYou()).toEqual([]);
 
-    // A finished chain is not read again.
+    // A finished chain stays as it is. Only each pull request's own words are read again.
     const before = { ...gh.reads };
     await advance(db, gh, "work");
-    expect(gh.reads).toEqual(before);
+    expect(gh.reads).toEqual({ ...before, pull: before.pull + 4 });
+    expect(await states()).toEqual({ api: "done", cron: "done", dp: "done", web: "done" });
   });
 
   test("a report reads only the steps it is about", async () => {

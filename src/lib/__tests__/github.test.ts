@@ -38,12 +38,12 @@ describe("the GitHub client", () => {
   });
 
   test("reads a pull request, and tells an open one's trial merge commit from a real one", async () => {
-    const open = { state: "open", merged: false, draft: true, mergeable: null, head: { sha: "h1" }, merge_commit_sha: "trial" };
+    const open = { state: "open", merged: false, draft: true, mergeable: null, head: { sha: "h1" }, merge_commit_sha: "trial", title: "Add the route", body: "Adds the route." };
     const { github, calls } = stub({
       [`GET ${R}/pulls/226`]: { body: open },
       [`GET ${R}/pulls/227`]: { body: { ...open, state: "closed", merged: true, draft: false, mergeable: true, merge_commit_sha: "m1" } },
     });
-    expect(await github.pull("court-vision/backend", 226)).toEqual({ state: "open", merged: false, draft: true, mergeable: null, headSha: "h1", mergeSha: null });
+    expect(await github.pull("court-vision/backend", 226)).toEqual({ state: "open", merged: false, draft: true, mergeable: null, headSha: "h1", mergeSha: null, title: "Add the route", body: "Adds the route." });
     expect(await github.pull("court-vision/backend", 227)).toMatchObject({ state: "closed", merged: true, mergeSha: "m1" });
     expect(await github.pull("court-vision/backend", 1)).toBeNull();
     expect(calls[0].auth).toBe("Bearer a-token");

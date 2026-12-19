@@ -6,6 +6,6 @@ import { getDb } from "@/lib/db";
 const connector = createConnector(getDb);
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export { connector as GET, connector as POST, connector as DELETE };

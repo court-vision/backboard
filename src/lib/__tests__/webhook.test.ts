@@ -119,6 +119,18 @@ describe("a report from GitHub", () => {
     expect((await readChain(db, "work"))?.steps.map((s) => s.state)).toEqual(["done", "done"]);
   });
 
+  test("an edited description reaches its step, also one that is done", async () => {
+    const pull = gh.add("court-vision/docs#14", { state: "closed", merged: true, mergeSha: "m14", body: "The tracking rule." });
+    await declareChain(db, { row: "work", steps: [{ key: "rule", pr: "court-vision/docs#14", done: [] }] });
+    await send("pull_request", { action: "closed", repository: { full_name: "court-vision/docs" }, pull_request: { number: 14 } });
+    expect((await readChain(db, "work"))?.steps[0]).toMatchObject({ state: "done", summary: "The tracking rule." });
+
+    pull.body = "## What this does\n\nNew threads keep a row in Backboard.";
+    const handled = await send("pull_request", { action: "edited", repository: { full_name: "court-vision/docs" }, pull_request: { number: 14 } });
+    expect(handled).toEqual({ status: 200, body: { ok: true, rows: { work: { merged: [], changed: [], errors: [] } } } });
+    expect((await readChain(db, "work"))?.steps[0]).toMatchObject({ state: "done", summary: "New threads keep a row in Backboard." });
+  });
+
   test("answers with a failing status when GitHub cannot be read, so the report can be sent again", async () => {
     gh.down = true;
     const handled = await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 226 } });
