@@ -4,8 +4,8 @@ import { readChain, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
-import { SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
-import { docAt, docVersions, listRows, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
+import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
+import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { webhookSecret } from "@/lib/webhook";
 
 import { ChainSection } from "./chain";
@@ -22,19 +22,22 @@ type Props = {
   version?: number;
   /** What went wrong with the last press of a merge chain button, if anything. */
   chainProblem?: string;
+  /** The last press of Mark done was not made, because the row had changed since the page was drawn. */
+  rowChanged?: boolean;
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
 
 /**
- * The one screen: every row on the left, the open row on the right. It shows what is stored. The
- * only thing it can change is a row's merge chain: start it, stop it, or read GitHub again.
+ * The one screen: every row on the left, the open row on the right. It shows what is stored. What
+ * it can change is small and the owner's own: a row's merge chain (start it, stop it, read GitHub
+ * again), and his side of a row (mark it Done, tick off a line that is on him, and undo either).
  *
  * The list has three sections. Live is open. Later and Done are closed until the owner opens them,
  * except the one that holds the open row, and except in the view of what is on the owner, where
  * every row shown is there to be seen.
  */
-export async function Board({ user, selected, onlyMine, version, chainProblem }: Props) {
+export async function Board({ user, selected, onlyMine, version, chainProblem, rowChanged }: Props) {
   let rows: TreeRow[];
   let open: RowRead | null = null;
   let chain: Chain | null = null;
@@ -117,7 +120,7 @@ export async function Board({ user, selected, onlyMine, version, chainProblem }:
           </div>
         )}
         {open && (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} onlyMine={onlyMine} rowChanged={rowChanged === true} />
         )}
       </div>
     </Shell>
@@ -234,6 +237,24 @@ function Shell({
   );
 }
 
+/**
+ * One of the owner's moves on the open row, as a button. It posts to /api/row, which makes the
+ * move and draws the row again. `line` is the on_you line a tick or a put-back is about.
+ */
+function Move({ row, move, line, seen, onlyMine, label, about }: { row: string; move: OwnerMove["move"]; line?: string; seen?: string; onlyMine: boolean; label: string; about?: string }) {
+  return (
+    <form className="move" method="post" action="/api/row">
+      <input type="hidden" name="row" value={row} />
+      {line !== undefined && <input type="hidden" name="line" value={line} />}
+      {seen !== undefined && <input type="hidden" name="seen" value={seen} />}
+      {onlyMine && <input type="hidden" name="on" value="you" />}
+      <button type="submit" name="do" value={move} aria-label={about}>
+        {label}
+      </button>
+    </form>
+  );
+}
+
 function Detail({
   open,
   chain,
@@ -242,6 +263,8 @@ function Detail({
   versions,
   href,
   backHref,
+  onlyMine,
+  rowChanged,
 }: {
   open: RowRead;
   chain: Chain | null;
@@ -250,10 +273,16 @@ function Detail({
   versions: Versions;
   href: (id: string) => string;
   backHref: string;
+  onlyMine: boolean;
+  rowChanged: boolean;
 }) {
   const { row, doc, above } = open;
   const parts = shown ? splitDoc(shown.body) : null;
   const old = shown !== null && doc !== null && shown.version !== doc.version;
+  const mark = row.ownerMark;
+  const marked = markStands(row);
+  // Newest first: the line he just ticked is the one he may want back.
+  const ticked = [...row.ticked].reverse();
 
   return (
     <article className="detail" aria-label={row.title}>
@@ -261,11 +290,30 @@ function Detail({
         <Link prefetch={false} href={backHref}>All rows</Link>
       </p>
       <h2>{row.title}</h2>
+      {rowChanged && (
+        <p className="note" role="alert">
+          Nothing was marked: this row changed after the page you pressed on was drawn. This is the row as it is now. Mark it done if that still fits.
+        </p>
+      )}
       <dl className="facts">
         <dt>Status</dt>
         <dd>
           {row.status}
           {row.archived && <span className="mu"> (archived)</span>}
+          {marked && mark && (
+            <span className="mu">
+              {" "}
+              · marked by {mark.by}, <LocalTime iso={mark.at} />
+            </span>
+          )}
+          {!row.archived && marked && <Move row={row.id} move="not-done" onlyMine={onlyMine} label="Undo" about="Undo marking this row done" />}
+          {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
+          {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} onlyMine={onlyMine} label="Mark done" />}
+          {mark?.overridden && markWrittenOver(row) && (
+            <span className="mu sm over">
+              {mark.by} marked this row {mark.status}, <LocalTime iso={mark.at} />. {mark.overridden.by ?? "A thread"} set it to {mark.overridden.status}, <LocalTime iso={mark.overridden.at} />.
+            </span>
+          )}
         </dd>
         {row.waitingOn && (
           <>
@@ -302,11 +350,33 @@ function Detail({
         {row.onYou.length > 0 ? (
           <ul>
             {row.onYou.map((line, index) => (
-              <li key={index}>{line}</li>
+              <li key={index}>
+                {line}
+                {/* The merge chain's own lines follow the chain, so they are not his to tick. */}
+                {!row.archived && !line.startsWith(CHAIN_ON_YOU_PREFIX) && (
+                  <Move row={row.id} move="tick" line={line} onlyMine={onlyMine} label="Tick off" about={`Tick off: ${line}`} />
+                )}
+              </li>
             ))}
           </ul>
         ) : (
           <p className="mu">Nothing.</p>
+        )}
+        {ticked.length > 0 && (
+          <details className="ticked">
+            <summary className="mu sm">Ticked off on the screen ({ticked.length})</summary>
+            <ul>
+              {ticked.map((entry) => (
+                <li key={entry.line}>
+                  <s>{entry.line}</s>{" "}
+                  <span className="mu sm">
+                    {entry.by}, <LocalTime iso={entry.at} />
+                  </span>
+                  {!row.archived && <Move row={row.id} move="untick" line={entry.line} onlyMine={onlyMine} label="Put back" about={`Put back: ${entry.line}`} />}
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
       </section>
 

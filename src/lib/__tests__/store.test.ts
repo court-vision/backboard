@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import type { Db } from "../db";
 import { migrate } from "../db";
-import { editDoc, listRows, readRow, setRow, UserError, writeDoc } from "../store";
+import { editDoc, listRows, markStands, markWrittenOver, ownerMove, readRow, setRow, UserError, writeDoc } from "../store";
 import { testDb } from "./pglite";
 
 let db: Db;
@@ -259,6 +259,178 @@ describe("docs", () => {
     expect(middle.doc?.planTotal).toBe(1);
 
     await expect(readRow(db, "nope")).rejects.toThrow('There is no row "nope"');
+  });
+});
+
+describe("the owner's moves from the screen", () => {
+  const OWNER = "wemby";
+  const row = async (id = "desk") => (await readRow(db, id)).row;
+  const make = () =>
+    setRow(db, {
+      title: "Desk",
+      status: "On you",
+      waitingOn: "his look",
+      onYou: ["Try it on a test team.", "Say whether rows 7 and 8 are wanted."],
+      by: "Build the desk",
+    });
+
+  test("marking a row done sets Done, ticks off every line, and keeps what the row said before", async () => {
+    await make();
+    const { row: done, changed } = await ownerMove(db, { row: "desk", move: "done", by: OWNER });
+    expect(changed).toBe(true);
+    expect(done.status).toBe("Done");
+    expect(done.waitingOn).toBeNull();
+    expect(done.onYou).toEqual([]);
+    expect(done.updatedBy).toBe("wemby (on the screen)");
+    expect(done.ownerMark).toMatchObject({
+      status: "Done",
+      by: OWNER,
+      was: { status: "On you", waitingOn: "his look", onYou: ["Try it on a test team.", "Say whether rows 7 and 8 are wanted."] },
+    });
+    expect(done.ticked.map((entry) => entry.line)).toEqual(["Try it on a test team.", "Say whether rows 7 and 8 are wanted."]);
+    expect(markStands(done)).toBe(true);
+  });
+
+  test("undoing the mark puts the row back as it was", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "done", by: OWNER });
+    const { row: back, changed } = await ownerMove(db, { row: "desk", move: "not-done", by: OWNER });
+    expect(changed).toBe(true);
+    expect(back.status).toBe("On you");
+    expect(back.waitingOn).toBe("his look");
+    expect(back.onYou).toEqual(["Try it on a test team.", "Say whether rows 7 and 8 are wanted."]);
+    expect(back.ownerMark).toBeNull();
+    expect(back.ticked).toEqual([]);
+  });
+
+  test("a mark made on an older picture of the row is not made, so an ask he never saw is not ticked off", async () => {
+    const seen = (await make()).row.updatedAt;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await setRow(db, { row: "desk", onYou: ["Try it on a test team.", "Approve the new price before Friday."], by: "Build the desk" });
+    const stale = await ownerMove(db, { row: "desk", move: "done", seen, by: OWNER });
+    expect(stale).toMatchObject({ changed: false, stale: true });
+    expect(stale.row.status).toBe("On you");
+    expect(stale.row.onYou).toEqual(["Try it on a test team.", "Approve the new price before Friday."]);
+    expect(stale.row.ticked).toEqual([]);
+    // On the row as it is now, the mark is made.
+    const fresh = await ownerMove(db, { row: "desk", move: "done", seen: stale.row.updatedAt, by: OWNER });
+    expect(fresh).toMatchObject({ changed: true, stale: false });
+    expect(fresh.row.status).toBe("Done");
+  });
+
+  test("undoing the mark brings back only what the mark ticked", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "done", by: OWNER });
+    // He puts one line back and ticks it again on its own: that tick is no longer the mark's.
+    await ownerMove(db, { row: "desk", move: "untick", line: "Try it on a test team.", by: OWNER });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await ownerMove(db, { row: "desk", move: "tick", line: "Try it on a test team.", by: OWNER });
+    // A thread says what the row waits on now.
+    await setRow(db, { row: "desk", waitingOn: "the Friday build" });
+
+    const back = (await ownerMove(db, { row: "desk", move: "not-done", by: OWNER })).row;
+    expect(back.status).toBe("On you");
+    expect(back.onYou).toEqual(["Say whether rows 7 and 8 are wanted."]);
+    expect(back.ticked.map((entry) => entry.line)).toEqual(["Try it on a test team."]);
+    expect(back.waitingOn).toBe("the Friday build");
+    // So the line he ticked on its own still stays off when a thread sends it.
+    const sent = await setRow(db, { row: "desk", onYou: ["Try it on a test team.", "Say whether rows 7 and 8 are wanted."] });
+    expect(sent.row.onYou).toEqual(["Say whether rows 7 and 8 are wanted."]);
+  });
+
+  test("a line he put back stays on the row once, where it is, when the mark is undone", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "done", by: OWNER });
+    await ownerMove(db, { row: "desk", move: "untick", line: "Say whether rows 7 and 8 are wanted.", by: OWNER });
+    const back = (await ownerMove(db, { row: "desk", move: "not-done", by: OWNER })).row;
+    expect(back.onYou).toEqual(["Try it on a test team.", "Say whether rows 7 and 8 are wanted."]);
+    expect(back.ticked).toEqual([]);
+  });
+
+  test("a row that already says Done is not marked, and an undo with no mark changes nothing", async () => {
+    await setRow(db, { title: "Desk", status: "done", onYou: ["One last look."] });
+    expect((await ownerMove(db, { row: "desk", move: "done", by: OWNER })).changed).toBe(false);
+    expect((await ownerMove(db, { row: "desk", move: "not-done", by: OWNER })).changed).toBe(false);
+    expect((await row()).onYou).toEqual(["One last look."]);
+  });
+
+  test("ticking a line takes it off, and putting it back returns it", async () => {
+    await make();
+    const ticked = (await ownerMove(db, { row: "desk", move: "tick", line: "Try it on a test team.", by: OWNER })).row;
+    expect(ticked.onYou).toEqual(["Say whether rows 7 and 8 are wanted."]);
+    expect(ticked.ticked).toMatchObject([{ line: "Try it on a test team.", by: OWNER }]);
+    expect(ticked.status).toBe("On you");
+
+    const back = (await ownerMove(db, { row: "desk", move: "untick", line: "Try it on a test team.", by: OWNER })).row;
+    expect(back.onYou).toEqual(["Say whether rows 7 and 8 are wanted.", "Try it on a test team."]);
+    expect(back.ticked).toEqual([]);
+  });
+
+  test("a move that no longer fits the row changes nothing", async () => {
+    await make();
+    expect((await ownerMove(db, { row: "desk", move: "tick", line: "A line that is not there.", by: OWNER })).changed).toBe(false);
+    expect((await ownerMove(db, { row: "desk", move: "untick", line: "Try it on a test team.", by: OWNER })).changed).toBe(false);
+    expect((await row()).updatedBy).toBe("Build the desk");
+    await expect(ownerMove(db, { row: "nope", move: "done", by: OWNER })).rejects.toThrow(UserError);
+  });
+
+  test("the merge chain's own lines are not his to tick, and a mark leaves them", async () => {
+    await make();
+    await db.query(`update rows set on_you = on_you || '["Merge chain: backend#1 failed its checks."]'::jsonb where id = 'desk'`);
+    expect((await ownerMove(db, { row: "desk", move: "tick", line: "Merge chain: backend#1 failed its checks.", by: OWNER })).changed).toBe(false);
+    const done = (await ownerMove(db, { row: "desk", move: "done", by: OWNER })).row;
+    expect(done.onYou).toEqual(["Merge chain: backend#1 failed its checks."]);
+    expect(done.ticked).toHaveLength(2);
+    const back = (await ownerMove(db, { row: "desk", move: "not-done", by: OWNER })).row;
+    expect(back.onYou).toEqual(["Try it on a test team.", "Say whether rows 7 and 8 are wanted.", "Merge chain: backend#1 failed its checks."]);
+  });
+
+  test("a line he ticked off stays off when a thread sends its old list again", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "tick", line: "Try it on a test team.", by: OWNER });
+    const sent = await setRow(db, {
+      row: "desk",
+      onYou: ["Try it  on a test team. ", "Say whether rows 7 and 8 are wanted.", "Look at the fix for the header."],
+      by: "Build the desk",
+    });
+    expect(sent.row.onYou).toEqual(["Say whether rows 7 and 8 are wanted.", "Look at the fix for the header."]);
+    expect(sent.leftOut.map((entry) => entry.line)).toEqual(["Try it on a test team."]);
+    expect(sent.overrode).toBeNull();
+    // Once he puts it back, it is a thread's to send again.
+    await ownerMove(db, { row: "desk", move: "untick", line: "Try it on a test team.", by: OWNER });
+    const again = await setRow(db, { row: "desk", onYou: ["Try it on a test team."] });
+    expect(again.row.onYou).toEqual(["Try it on a test team."]);
+    expect(again.leftOut).toEqual([]);
+  });
+
+  test("another status over his mark is written, and the mark keeps a note of it", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "done", by: OWNER });
+    // The same word again, or other fields, leave the mark standing.
+    expect((await setRow(db, { row: "desk", status: "done", threadUrl: "https://example.com/t" })).overrode).toBeNull();
+    expect(markStands(await row())).toBe(true);
+
+    const over = await setRow(db, { row: "desk", status: "On you", onYou: ["Try it on a test team."], by: "Build the desk" });
+    expect(over.row.status).toBe("On you");
+    expect(over.row.onYou).toEqual([]);
+    expect(over.leftOut).toHaveLength(1);
+    expect(over.overrode?.overridden).toMatchObject({ status: "On you", by: "Build the desk" });
+    expect(markStands(over.row)).toBe(false);
+    expect(markWrittenOver(over.row)).toBe(true);
+    expect(over.row.ownerMark?.was.status).toBe("On you");
+
+    // The mark is history now: it cannot be undone, and a thread that sets Done later does not revive it.
+    expect((await ownerMove(db, { row: "desk", move: "not-done", by: OWNER })).changed).toBe(false);
+    const later = await setRow(db, { row: "desk", status: "Done" });
+    expect(later.overrode).toBeNull();
+    expect(markStands(later.row)).toBe(false);
+    expect(markWrittenOver(later.row)).toBe(false);
+    // He can mark it again, and that mark is a new one.
+    await setRow(db, { row: "desk", status: "In review" });
+    const again = (await ownerMove(db, { row: "desk", move: "done", by: OWNER })).row;
+    expect(markStands(again)).toBe(true);
+    expect(again.ownerMark?.was.status).toBe("In review");
+    expect(again.ownerMark?.overridden).toBeUndefined();
   });
 });
 

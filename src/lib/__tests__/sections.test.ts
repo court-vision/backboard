@@ -19,6 +19,8 @@ function row(id: string, status: string, depth = 0, onYou: string[] = []): TreeR
     createdAt: "2026-12-19T00:00:00.000Z",
     updatedAt: "2026-12-19T00:00:00.000Z",
     updatedBy: null,
+    ownerMark: null,
+    ticked: [],
     depth,
     childCount: 0,
     docVersion: null,

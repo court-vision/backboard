@@ -10,6 +10,8 @@ import {
   docAt,
   editDoc,
   listRows,
+  markStands,
+  markWrittenOver,
   readRow,
   setRow,
   UserError,
@@ -17,13 +19,15 @@ import {
   type Doc,
   type Row,
   type RowWithDoc,
+  type SetRowResult,
   type TreeRow,
 } from "./store";
 
 /**
  * What Claude gets: six calls and the text below. Backboard checks nothing a
  * thread writes in a row or a doc, so this text is the only thing that keeps
- * the rows and the fixed part of a doc in shape. Change it with care: every
+ * the rows and the fixed part of a doc in shape. The one thing it holds a
+ * thread to is what the owner did from the screen (see ownerMove in store.ts). Change it with care: every
  * thread that has the connector reads it when its session starts.
  */
 export const INSTRUCTIONS = `Backboard is where this project's work is organized. It stores rows and their docs and shows them to the owner on one screen. It checks nothing you write and works nothing out from it: a row says what a thread wrote there, so keep what you write true.
@@ -37,8 +41,14 @@ Before you work
 While you work, keep your row true
 - status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Later, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
   The screen lists rows in three sections, and two status words decide where a top-level row sits, so write them exactly. Done, with every row under it Done too, puts it under Done. Later, with every row under it Later or Done, puts it under Later. Every other row is under Live. Later and Done stay closed until the owner opens them, so set Done only when the work is finished and nothing is left on the owner, set Later only for work nobody is on, and give any other state its own word.
-- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send.
+- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send. A line the owner ticked off on the screen stays off whatever you send: see below.
 - thread_url: the link to your thread.
+
+What the owner does on the screen
+The owner can make two moves on a row from the screen. Each is his word about his side of the row, and Backboard keeps it as his: read, set and tree show it.
+- He ticks off a line that is on him: he has done it, decided it or seen it. The line leaves on_you and stays off. If you send the same line again, Backboard leaves it out and says so. When something new is on him, write a new line that says what is new.
+- He marks the row Done. The status becomes Done and every line on him is ticked off. Leave the status as he marked it. Set another status only when he has asked for more work on the row since, in a thread. If you think something is left, tell him in your thread and leave the row as it is.
+He can undo either move on the screen. Backboard does not tell a thread when he makes a move, so read your row before you write to it, and go by what it says now, not by what you remember of it.
 
 The doc
 A doc is markdown and yours to shape. One section has a fixed form, because the screen draws it:
@@ -96,14 +106,36 @@ function treeLine(row: TreeRow, baseDepth: number, chains?: ChainCounts): string
     plan(row),
     chain ? `chain ${chain.done} of ${chain.total}` : null,
     row.onYou.length ? `${row.onYou.length} on the owner` : null,
+    markStands(row) ? `marked ${row.ownerMark!.status} by the owner` : null,
     row.docVersion ? `doc v${row.docVersion}` : "no doc",
     row.archived ? "archived" : null,
   ].filter(Boolean);
   return `${"  ".repeat(row.depth - baseDepth)}- ${row.id}: ${row.title} [${facts.join("; ")}]`;
 }
 
+// How many ticked lines a read lists. The newest are the ones a thread is likely to send again.
+const TICKED_SHOWN = 20;
+
+/** The owner's mark on a row's status, as a thread reads it: what he did, and what it asks of the thread. */
+function markLine(row: Row): string | null {
+  const mark = row.ownerMark;
+  if (!mark) return null;
+  const did = `owner: ${mark.by} marked this row ${mark.status} on the screen at ${mark.at}. Before that the status was "${mark.was.status}".`;
+  if (markStands(row)) {
+    return `${did} His mark stands: leave the status as it is unless he has asked for more work on this row since, in a thread.`;
+  }
+  if (markWrittenOver(row) && mark.overridden) {
+    const { status, at, by } = mark.overridden;
+    return `${did} Since then ${by ? `"${by}"` : "a thread"} set the status to "${status}", at ${at}. If the owner did not ask for that in a thread, set the status back to ${mark.status}.`;
+  }
+  // Written over, and the row says his word again since: nothing is left for a thread to weigh.
+  return null;
+}
+
 function rowFacts(row: Row): string {
   const lines = [`row: ${row.id}`, `title: ${row.title}`, `status: ${row.status}`];
+  const mark = markLine(row);
+  if (mark) lines.push(mark);
   if (row.waitingOn) lines.push(`waiting_on: ${row.waitingOn}`);
   if (row.onYou.length) {
     lines.push("on_you:");
@@ -111,11 +143,34 @@ function rowFacts(row: Row): string {
   } else {
     lines.push("on_you: nothing");
   }
+  if (row.ticked.length) {
+    const shown = row.ticked.slice(-TICKED_SHOWN).reverse();
+    const earlier = row.ticked.length - shown.length;
+    lines.push("ticked off by the owner on the screen, newest first (these stay off on_you; when something new is on him, write a new line that says what is new):");
+    for (const entry of shown) lines.push(`  - ${entry.line} (${entry.at})`);
+    if (earlier > 0) lines.push(`  and ${earlier} earlier`);
+  }
   lines.push(`thread_url: ${row.threadUrl ?? "none"}`);
   lines.push(`parent: ${row.parentId ?? "none (top level)"}`);
   if (row.archived) lines.push("archived: true");
   lines.push(`updated: ${row.updatedAt}${row.updatedBy ? ` by ${row.updatedBy}` : ""}`);
   return lines.join("\n");
+}
+
+/** What a thread's write ran into of the owner's: lines he had ticked off, and his mark on the status. */
+function ownerNotes({ leftOut, overrode }: Pick<SetRowResult, "leftOut" | "overrode">): string[] {
+  const notes: string[] = [];
+  for (const entry of leftOut) {
+    notes.push(
+      `Left out of on_you: "${entry.line}". The owner ticked it off on the screen at ${entry.at}, and it stays off. If something new is on him, write a new line that says what is new.`,
+    );
+  }
+  if (overrode?.overridden) {
+    notes.push(
+      `The owner marked this row ${overrode.status} on the screen at ${overrode.at}, and this call set the status to "${overrode.overridden.status}". His mark stands unless he has asked for more work on this row since, in a thread. If he has not, set the status back to ${overrode.status} and tell him in your thread what you think is left.`,
+    );
+  }
+  return notes;
 }
 
 function docBlock(row: Row, doc: Doc | null): string {
@@ -287,7 +342,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     async (input) =>
       answer("set", async () => {
         const db = await getDb();
-        const { row, created } = await setRow(db, {
+        const { row, created, leftOut, overrode } = await setRow(db, {
           row: input.row,
           id: input.id,
           title: input.title,
@@ -301,7 +356,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
           archived: input.archived,
           by: input.by,
         });
-        return `${created ? "Created" : "Changed"} the row "${row.id}".\n\n${rowFacts(row)}`;
+        return [`${created ? "Created" : "Changed"} the row "${row.id}".`, ...ownerNotes({ leftOut, overrode }), "", rowFacts(row)].join("\n");
       }),
   );
 
@@ -467,7 +522,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
-    serverInfo: { name: "backboard", version: "0.4.0" },
+    serverInfo: { name: "backboard", version: "0.5.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

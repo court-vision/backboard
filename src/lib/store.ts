@@ -25,7 +25,31 @@ export type Row = {
   createdAt: string;
   updatedAt: string;
   updatedBy: string | null;
+  /** The owner's mark on the row's status, made from the screen. null when he made none, or undid it. */
+  ownerMark: OwnerMark | null;
+  /** The on_you lines the owner ticked off from the screen, oldest first. */
+  ticked: Ticked[];
 };
+
+/**
+ * The owner marked a row from the screen. It is his word about his side of the row, so it is kept
+ * as his: who, when, and what the row said before, which is what an undo puts back.
+ */
+export type OwnerMark = {
+  /** The status his mark set. Today that is always Done. */
+  status: string;
+  at: string;
+  by: string;
+  was: { status: string; waitingOn: string | null; onYou: string[] };
+  /**
+   * Set once a thread has written another status since. The mark is then history the screen and
+   * the connector still show, and no longer what the row says.
+   */
+  overridden?: { status: string; at: string; by: string | null };
+};
+
+/** One on_you line the owner ticked off from the screen. */
+export type Ticked = { line: string; at: string; by: string };
 
 /** A row as the list shows it: where it sits, and its doc's plan counts. */
 export type TreeRow = Row & {
@@ -60,6 +84,10 @@ export const MAX_DOC_BYTES = 400_000;
  * so that a thread sending the whole list can neither drop them nor write one itself.
  */
 export const CHAIN_ON_YOU_PREFIX = "Merge chain: ";
+/** The status the owner's mark sets. */
+export const OWNER_DONE = "Done";
+// How many ticked lines a row remembers. Past this the oldest are forgotten, and a thread could write one of those again.
+const MAX_TICKED = 200;
 const MAX_LINE = 2_000;
 const ID_SHAPE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // How far up a read walks. No real tree is this deep; it only stops a walk through damaged data.
@@ -90,6 +118,8 @@ type RowRecord = {
   created_at: Date | string;
   updated_at: Date | string;
   updated_by: string | null;
+  owner_mark: unknown;
+  owner_ticked: unknown;
 };
 
 type DocRecord = {
@@ -104,8 +134,15 @@ type DocRecord = {
 
 const iso = (value: Date | string) => new Date(value).toISOString();
 
+/** A jsonb value as the driver gave it: already parsed, or still text. */
+const parsed = (value: unknown): unknown => (typeof value === "string" ? JSON.parse(value) : value);
+
+const sameWord = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 function toRow(r: RowRecord): Row {
-  const onYou = typeof r.on_you === "string" ? JSON.parse(r.on_you) : r.on_you;
+  const onYou = parsed(r.on_you);
+  const mark = parsed(r.owner_mark);
+  const ticked = parsed(r.owner_ticked);
   return {
     id: r.id,
     parentId: r.parent_id,
@@ -119,7 +156,23 @@ function toRow(r: RowRecord): Row {
     createdAt: iso(r.created_at),
     updatedAt: iso(r.updated_at),
     updatedBy: r.updated_by,
+    ownerMark: mark && typeof mark === "object" ? (mark as OwnerMark) : null,
+    ticked: Array.isArray(ticked) ? (ticked as Ticked[]) : [],
   };
+}
+
+/**
+ * Whether a thread wrote another status over the owner's mark and the row still says something
+ * else than he marked. That is the state worth showing: once the row says his word again, whoever
+ * wrote it, there is nothing left to flag.
+ */
+export function markWrittenOver(row: Pick<Row, "status" | "ownerMark">): boolean {
+  return row.ownerMark?.overridden !== undefined && !sameWord(row.status, row.ownerMark.status);
+}
+
+/** Whether the owner's mark is what the row says now: he made one, and no thread has written another status since. */
+export function markStands(row: Pick<Row, "status" | "ownerMark">): boolean {
+  return row.ownerMark !== null && !row.ownerMark.overridden && sameWord(row.status, row.ownerMark.status);
 }
 
 function toDoc(d: DocRecord): Doc {
@@ -332,8 +385,21 @@ async function place(
   return positions.length ? positions[positions.length - 1] + 1 : 1;
 }
 
-/** Creates a row, or changes the fields given on an existing one. */
-export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; created: boolean }> {
+export type SetRowResult = {
+  row: Row;
+  created: boolean;
+  /** Lines the call sent for on_you that were left out, because the owner ticked them off from the screen. */
+  leftOut: Ticked[];
+  /** The owner's mark, when this call wrote another status over it. */
+  overrode: OwnerMark | null;
+};
+
+/**
+ * Creates a row, or changes the fields given on an existing one. This is a thread's write. Two
+ * things the owner did from the screen outlast it: a line he ticked off stays off on_you, and a
+ * status written over his mark is recorded on the mark. The caller is told of both.
+ */
+export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> {
   if (input.after !== undefined && input.first) {
     throw new UserError("Give after or first, not both.");
   }
@@ -391,7 +457,7 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
           by,
         ],
       );
-      return { row: toRow(record), created: true };
+      return { row: toRow(record), created: true, leftOut: [], overrode: null };
     }
 
     if (input.id !== undefined) throw new UserError("A row's id cannot be changed once it exists.");
@@ -413,6 +479,21 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
         ? await place(sql, parent, input.row, { after: input.after, first: input.first })
         : Number(current.position);
 
+    const before = toRow(current);
+    // A line the owner ticked off stays off, whatever list a thread sends: a thread that still
+    // holds the row as it was would otherwise put it back without knowing he had answered it.
+    const off = new Map(before.ticked.map((entry) => [entry.line, entry]));
+    const leftOut = (onYou ?? []).flatMap((line) => off.get(line) ?? []);
+    const kept = onYou?.filter((line) => !off.has(line));
+    // Another status over the owner's mark is written, since work can start again on his word in a
+    // thread. The mark keeps a note of it, so the screen and the next read still show what he did.
+    let mark = before.ownerMark;
+    let overrode: OwnerMark | null = null;
+    if (mark && markStands(before) && status !== undefined && !sameWord(status, mark.status)) {
+      mark = { ...mark, overridden: { status, at: new Date().toISOString(), by } };
+      overrode = mark;
+    }
+
     const [record] = await sql.query<RowRecord>(
       `update rows set
          parent_id  = $2,
@@ -424,7 +505,8 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
          position   = $8,
          archived   = $9,
          updated_at = now(),
-         updated_by = $10
+         updated_by = $10,
+         owner_mark = $11::jsonb
        where id = $1
        returning *`,
       [
@@ -434,17 +516,132 @@ export async function setRow(db: Db, input: SetRowInput): Promise<{ row: Row; cr
         status ?? current.status,
         waitingOn === undefined ? current.waiting_on : waitingOn,
         JSON.stringify(
-          onYou === undefined
-            ? toRow(current).onYou
-            : [...onYou, ...toRow(current).onYou.filter((line) => line.startsWith(CHAIN_ON_YOU_PREFIX))],
+          kept === undefined ? before.onYou : [...kept, ...before.onYou.filter((line) => line.startsWith(CHAIN_ON_YOU_PREFIX))],
         ),
         threadUrl === undefined ? current.thread_url : threadUrl,
         position,
         input.archived ?? current.archived,
         by ?? current.updated_by,
+        mark === null ? null : JSON.stringify(mark),
       ],
     );
-    return { row: toRow(record), created: false };
+    return { row: toRow(record), created: false, leftOut, overrode };
+  });
+}
+
+export type OwnerMove =
+  /**
+   * Mark the row Done: the status says Done and every line on the owner is ticked off. `seen` is
+   * when the row was last changed, as the page he pressed on showed it: the mark closes whatever
+   * is on the row, so it is only made on the row he was looking at.
+   */
+  | { move: "done"; seen?: string }
+  /** Undo that mark: the row says again what it said before it. */
+  | { move: "not-done" }
+  /** Tick off one line that is on the owner. */
+  | { move: "tick"; line: string }
+  /** Put a ticked line back on the owner. */
+  | { move: "untick"; line: string };
+
+/**
+ * What the owner can change from the screen. Each move is about his side of a row: whether he is
+ * satisfied with it, and the lines that are on him. None of them needs a thread to do anything
+ * next, which matters because nothing tells a thread that he made one. The plan, the doc, the
+ * merge chain's steps and where the row sits stay a thread's to write.
+ *
+ * Every move can be undone from the screen, and a move that no longer fits the row (it was changed
+ * since the page was drawn) changes nothing. `stale` says that this is why a mark was not made, so
+ * the screen can tell him to look again.
+ */
+export async function ownerMove(
+  db: Db,
+  input: OwnerMove & { row: string; by: string },
+): Promise<{ row: Row; changed: boolean; stale: boolean }> {
+  return db.tx(async (sql) => {
+    const current = toRow(await lockRow(sql, input.row));
+    const at = new Date().toISOString();
+    const by = input.by;
+    const chainLines = current.onYou.filter((line) => line.startsWith(CHAIN_ON_YOU_PREFIX));
+    const lines = current.onYou.filter((line) => !line.startsWith(CHAIN_ON_YOU_PREFIX));
+    // One entry per line: ticking a line again replaces its older entry.
+    const tick = (ticked: Ticked[], more: string[]): Ticked[] =>
+      [...ticked.filter((entry) => !more.includes(entry.line)), ...more.map((line) => ({ line, at, by }))].slice(-MAX_TICKED);
+
+    let next: Pick<Row, "status" | "waitingOn" | "onYou" | "ownerMark" | "ticked"> | null = null;
+    if (input.move === "done") {
+      // A thread may have put a new line on him, or changed what the row waits on, after his page
+      // was drawn. Marking that row Done would tick off an ask he never saw.
+      if (input.seen !== undefined && input.seen !== current.updatedAt) return { row: current, changed: false, stale: true };
+      if (!sameWord(current.status, OWNER_DONE)) {
+        next = {
+          status: OWNER_DONE,
+          waitingOn: null,
+          // The merge chain's own lines are not his to tick: they follow the chain.
+          onYou: chainLines,
+          ownerMark: { status: OWNER_DONE, at, by, was: { status: current.status, waitingOn: current.waitingOn, onYou: lines } },
+          ticked: tick(current.ticked, lines),
+        };
+      }
+    } else if (input.move === "not-done") {
+      const mark = current.ownerMark;
+      if (mark && markStands(current)) {
+        // Only what the mark itself ticked comes back: the lines whose tick is still the mark's.
+        // A line he put back since is on the row already, and one he then ticked again on its own
+        // stays ticked.
+        const byMark = new Set(current.ticked.filter((entry) => entry.at === mark.at).map((entry) => entry.line));
+        const back = mark.was.onYou.filter((line) => byMark.has(line));
+        next = {
+          status: mark.was.status,
+          // What a thread wrote here since the mark is newer than what the mark cleared.
+          waitingOn: current.waitingOn ?? mark.was.waitingOn,
+          onYou: [...back, ...current.onYou.filter((line) => !back.includes(line))],
+          ownerMark: null,
+          ticked: current.ticked.filter((entry) => !(entry.at === mark.at && byMark.has(entry.line))),
+        };
+      }
+    } else if (input.move === "tick") {
+      if (lines.includes(input.line)) {
+        next = {
+          status: current.status,
+          waitingOn: current.waitingOn,
+          onYou: current.onYou.filter((line) => line !== input.line),
+          ownerMark: current.ownerMark,
+          ticked: tick(current.ticked, [input.line]),
+        };
+      }
+    } else if (current.ticked.some((entry) => entry.line === input.line)) {
+      next = {
+        status: current.status,
+        waitingOn: current.waitingOn,
+        onYou: lines.includes(input.line) ? current.onYou : [...lines, input.line, ...chainLines],
+        ownerMark: current.ownerMark,
+        ticked: current.ticked.filter((entry) => entry.line !== input.line),
+      };
+    }
+    if (!next) return { row: current, changed: false, stale: false };
+
+    const [record] = await sql.query<RowRecord>(
+      `update rows set
+         status       = $2,
+         waiting_on   = $3,
+         on_you       = $4::jsonb,
+         owner_mark   = $5::jsonb,
+         owner_ticked = $6::jsonb,
+         updated_at   = now(),
+         updated_by   = $7
+       where id = $1
+       returning *`,
+      [
+        input.row,
+        next.status,
+        next.waitingOn,
+        JSON.stringify(next.onYou),
+        next.ownerMark === null ? null : JSON.stringify(next.ownerMark),
+        JSON.stringify(next.ticked),
+        `${by} (on the screen)`,
+      ],
+    );
+    return { row: toRow(record), changed: true, stale: false };
   });
 }
 

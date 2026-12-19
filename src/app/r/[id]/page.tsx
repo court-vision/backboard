@@ -10,5 +10,5 @@ export default async function RowPage({ params, searchParams }: { params: Promis
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const version = typeof query.v === "string" && /^\d{1,9}$/.test(query.v) ? Number(query.v) : undefined;
   const chainProblem = typeof query.chain === "string" ? query.chain : undefined;
-  return <Board user={user.login} selected={id} onlyMine={query.on === "you"} version={version} chainProblem={chainProblem} />;
+  return <Board user={user.login} selected={id} onlyMine={query.on === "you"} version={version} chainProblem={chainProblem} rowChanged={query.row === "changed"} />;
 }

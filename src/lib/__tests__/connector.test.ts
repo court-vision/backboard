@@ -4,6 +4,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createConnector, INSTRUCTIONS } from "../connector";
 import { connectorTokens, refuse } from "../connector-auth";
 import type { Db } from "../db";
+import { ownerMove } from "../store";
 import { FakeGitHub } from "./fake-github";
 import { testDb } from "./pglite";
 
@@ -91,7 +92,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -334,6 +335,47 @@ describe("the connector", () => {
     expect(out.text).toContain("  - Look at the plan");
     expect(out.text).not.toContain("made up");
     await call("set", { row: "find-and-fix-loops-elsewhere", on_you: [] });
+  });
+
+  test("what the owner did on the screen is shown to a thread, and outlasts a thread's old picture of the row", async () => {
+    await call("set", {
+      title: "Roster lock",
+      status: "On you",
+      on_you: ["Try the lock on a test team.", "Say whether the lock should cover trades."],
+      by: "Build roster lock",
+    });
+    await ownerMove(db, { row: "roster-lock", move: "tick", line: "Say whether the lock should cover trades.", by: "wemby" });
+
+    // A thread that still holds the old list sends it again: the ticked line stays off, and it is told why.
+    const stale = await call("set", {
+      row: "roster-lock",
+      on_you: ["Try the lock on a test team.", "Say whether the lock should cover trades."],
+    });
+    expect(stale.isError).toBe(false);
+    expect(stale.text).toContain('Left out of on_you: "Say whether the lock should cover trades."');
+    expect(stale.text).toContain("on_you:\n  - Try the lock on a test team.\nticked off by the owner on the screen");
+    expect(stale.text).toContain("  - Say whether the lock should cover trades. (20");
+
+    await ownerMove(db, { row: "roster-lock", move: "done", by: "wemby" });
+    const read = await call("read", { row: "roster-lock" });
+    expect(read.text).toContain("status: Done\nowner: wemby marked this row Done on the screen at 20");
+    expect(read.text).toContain('Before that the status was "On you". His mark stands');
+    expect(read.text).toContain("on_you: nothing");
+    expect((await call("tree", { under: "roster-lock" })).text).toContain("[Done; marked Done by the owner; no doc]");
+
+    // Another status is written, with a plain warning, and every later read still shows what he did.
+    const over = await call("set", { row: "roster-lock", status: "On you", on_you: ["Try the lock on a test team."], by: "Build roster lock" });
+    expect(over.isError).toBe(false);
+    expect(over.text).toContain('and this call set the status to "On you". His mark stands unless he has asked for more work');
+    expect(over.text).toContain("status: On you");
+    expect(over.text).toContain("on_you: nothing");
+    const after = await call("read", { row: "roster-lock" });
+    expect(after.text).toContain('Since then "Build roster lock" set the status to "On you"');
+    expect(after.text).toContain("set the status back to Done");
+    expect((await call("tree", { under: "roster-lock" })).text).not.toContain("marked Done by the owner");
+    // Once the row says Done again, nothing is left to weigh, and the read says no more about it.
+    expect((await call("set", { row: "roster-lock", status: "Done" })).text).not.toContain("owner:");
+    await call("set", { row: "roster-lock", archived: true });
   });
 
   test("an empty list removes the chain", async () => {

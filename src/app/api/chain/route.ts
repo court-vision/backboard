@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 
-import { currentUser } from "@/lib/auth";
+import { currentUser, fromAnotherSite } from "@/lib/auth";
 import { advance, startChain, stopChain } from "@/lib/chain";
 import { getDb } from "@/lib/db";
 import { githubFromEnv } from "@/lib/github";
@@ -8,7 +8,7 @@ import { baseUrl } from "@/lib/github-oauth";
 import { UserError } from "@/lib/store";
 
 // The screen's three buttons on a row's merge chain: start it, stop it, or read GitHub again.
-// These are the only things the screen can change.
+// The owner's moves on the row itself are in ../row.
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -24,11 +24,7 @@ export async function POST(request: Request) {
   const base = baseUrl(request);
   const user = await currentUser();
   if (!user) return NextResponse.redirect(`${base}/sign-in`, 303);
-  // The sign-in cookie is not sent with a form posted from another site. This is a second lock on the same door.
-  const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(base).origin && origin !== new URL(request.url).origin) {
-    return new Response("This form was not sent from Backboard.", { status: 403 });
-  }
+  if (fromAnotherSite(request, base)) return new Response("This form was not sent from Backboard.", { status: 403 });
 
   const form = await request.formData();
   const row = String(form.get("row") ?? "");
