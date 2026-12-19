@@ -35,7 +35,8 @@ Before you work
 - Call read on your row. It returns your row's doc and the doc of every row above it. Those docs hold the plan and the rules you work under. Follow them. If your work has to depart from one, tell the owner and write down what they decide; never depart quietly.
 
 While you work, keep your row true
-- status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
+- status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Later, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
+  The screen lists rows in three sections, and two status words decide where a top-level row sits, so write them exactly. Done, with every row under it Done too, puts it under Done. Later, with every row under it Later or Done, puts it under Later. Every other row is under Live. Later and Done stay closed until the owner opens them, so set Done only when the work is finished and nothing is left on the owner, set Later only for work nobody is on, and give any other state its own word.
 - on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send.
 - thread_url: the link to your thread.
 
@@ -266,7 +267,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
         status: z
           .string()
           .optional()
-          .describe("A word or two: Not started, In progress, Waiting, In review, On you, Done, or another that fits."),
+          .describe("A word or two: Not started, In progress, Waiting, In review, On you, Later, Done, or another that fits. Exactly Later or Done puts the row in a closed section of the screen."),
         waiting_on: z
           .string()
           .optional()
@@ -466,7 +467,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
-    serverInfo: { name: "backboard", version: "0.3.0" },
+    serverInfo: { name: "backboard", version: "0.4.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

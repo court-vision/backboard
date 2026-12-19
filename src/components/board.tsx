@@ -4,6 +4,7 @@ import { readChain, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
+import { SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { docAt, docVersions, listRows, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
 import { webhookSecret } from "@/lib/webhook";
 
@@ -28,6 +29,10 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
 /**
  * The one screen: every row on the left, the open row on the right. It shows what is stored. The
  * only thing it can change is a row's merge chain: start it, stop it, or read GitHub again.
+ *
+ * The list has three sections. Live is open. Later and Done are closed until the owner opens them,
+ * except the one that holds the open row, and except in the view of what is on the owner, where
+ * every row shown is there to be seen.
  */
 export async function Board({ user, selected, onlyMine, version, chainProblem }: Props) {
   let rows: TreeRow[];
@@ -62,7 +67,12 @@ export async function Board({ user, selected, onlyMine, version, chainProblem }:
   }
 
   const total = rows.length;
-  if (onlyMine) rows = withSomethingOnOwner(rows);
+  // Where a row sits is settled on the whole list, so the narrowed view shows it in the same section.
+  let sections = sectionRows(rows);
+  if (onlyMine) {
+    const keep = withSomethingOnOwner(rows);
+    sections = sections.map((section) => ({ ...section, rows: section.rows.filter((row) => keep.has(row.id)) })).filter((section) => section.rows.length > 0);
+  }
   const query = onlyMine ? "?on=you" : "";
   const href = (id: string) => `/r/${encodeURIComponent(id)}${query}`;
 
@@ -70,52 +80,31 @@ export async function Board({ user, selected, onlyMine, version, chainProblem }:
     <Shell user={user} onlyMine={onlyMine} selected={open?.row.id}>
       <div className={`cols${open || missing ? " has-open" : ""}`}>
         <div className="list">
-          {rows.length === 0 ? (
+          {sections.length === 0 ? (
             <p className="mu">
               {total === 0
                 ? "No rows yet. A thread creates the first one through the connector."
                 : "Nothing is on you."}
             </p>
           ) : (
-            <div role="list" aria-label="Rows">
+            <>
               <div className="head" aria-hidden="true">
                 <span>Row</span>
                 <span>Status</span>
                 <span>Plan</span>
                 <span>On you</span>
               </div>
-              {rows.map((row) => (
-                <div role="listitem" key={row.id} className={`r${row.id === open?.row.id ? " sel" : ""}`}>
-                  <div className="t" style={{ paddingLeft: row.depth * 18 }}>
-                    <div>
-                      <Link prefetch={false} href={href(row.id)} aria-current={row.id === open?.row.id ? "true" : undefined}>
-                        {row.title}
-                      </Link>
-                      {onlyMine && row.onYou.length > 0 && (
-                        <ul className="mine">
-                          {row.onYou.map((line, index) => (
-                            <li key={index}>{line}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  </div>
-                  <div className="c">
-                    {row.status}
-                    {row.waitingOn && <span className="mu"> {row.waitingOn}</span>}
-                  </div>
-                  <div className="c">
-                    {row.planTotal > 0 && (
-                      <>
-                        <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" />{" "}
-                        {row.planDone} of {row.planTotal}
-                      </>
-                    )}
-                  </div>
-                  <div className="c oy">{row.onYou.length > 0 && <b>{row.onYou.length}</b>}</div>
-                </div>
+              {sections.map((section) => (
+                <SectionList
+                  key={section.name}
+                  section={section}
+                  startsOpen={onlyMine || section.name === "live" || section.rows.some((row) => row.id === open?.row.id)}
+                  selected={open?.row.id}
+                  onlyMine={onlyMine}
+                  href={href}
+                />
               ))}
-            </div>
+            </>
           )}
         </div>
 
@@ -135,8 +124,73 @@ export async function Board({ user, selected, onlyMine, version, chainProblem }:
   );
 }
 
-/** Rows with something on the owner, plus the rows above each, so the nesting still reads. */
-function withSomethingOnOwner(rows: TreeRow[]): TreeRow[] {
+/**
+ * One section of the list, under a line that opens and closes it. The line counts the section's
+ * rows, and on a section that starts closed it also says how much inside is on the owner, so an ask
+ * is never out of sight without a sign of it.
+ */
+function SectionList({
+  section,
+  startsOpen,
+  selected,
+  onlyMine,
+  href,
+}: {
+  section: Section;
+  startsOpen: boolean;
+  selected?: string;
+  onlyMine: boolean;
+  href: (id: string) => string;
+}) {
+  const title = SECTION_TITLE[section.name];
+  return (
+    <details className="section" open={startsOpen}>
+      <summary>
+        {title} <span className="n">({section.rows.length})</span>
+        {section.name !== "live" && section.onYou > 0 && (
+          <span className="n">
+            {" · "}
+            <b>{section.onYou}</b> on you
+          </span>
+        )}
+      </summary>
+      <div role="list" aria-label={`${title} rows`}>
+        {section.rows.map((row) => (
+          <div role="listitem" key={row.id}>
+            {/* The whole row is the way in: one link around every column, with nothing inside it that looks like a link. */}
+            <Link prefetch={false} href={href(row.id)} className={`r${row.id === selected ? " sel" : ""}`} aria-current={row.id === selected ? "true" : undefined}>
+              <div className="t" style={{ paddingLeft: row.depth * 18 }}>
+                <span className="ti">{row.title}</span>
+                {onlyMine && row.onYou.length > 0 && (
+                  <ul className="mine">
+                    {row.onYou.map((line, index) => (
+                      <li key={index}>{line}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="c">
+                {row.status}
+                {row.waitingOn && <span className="mu"> {row.waitingOn}</span>}
+              </div>
+              <div className="c">
+                {row.planTotal > 0 && (
+                  <>
+                    <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" /> {row.planDone} of {row.planTotal}
+                  </>
+                )}
+              </div>
+              <div className="c oy">{row.onYou.length > 0 && <b>{row.onYou.length}</b>}</div>
+            </Link>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+/** The ids of the rows with something on the owner, and of the rows above each, so the nesting still reads. */
+function withSomethingOnOwner(rows: TreeRow[]): Set<string> {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const keep = new Set<string>();
   for (const row of rows) {
@@ -145,7 +199,7 @@ function withSomethingOnOwner(rows: TreeRow[]): TreeRow[] {
       keep.add(at.id);
     }
   }
-  return rows.filter((row) => keep.has(row.id));
+  return keep;
 }
 
 function Shell({

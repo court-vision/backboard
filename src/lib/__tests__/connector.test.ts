@@ -91,7 +91,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
