@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
-import { advance, chainCounts, declareChain, MAX_PLAN, MAX_STEPS, MAX_WHAT, prName, readChain, type Chain } from "./chain";
+import { advance, chainCounts, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, type Chain } from "./chain";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { githubFromEnv, type GitHub } from "./github";
@@ -49,9 +49,15 @@ When the work ends in pull requests, declare them with chain instead of listing 
 - after: the steps that must be done before this one is merged. Steps that do not wait for each other may merge in any order.
 - ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
-- what: one plain sentence on what the pull request changes, for the owner, who reads the chain without opening GitHub. Say what is different once it is merged, not how the code does it. Give it on every step.
 - plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
-Backboard reads these facts from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state anywhere. A pull request that is already merged shows as merged. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+
+The opening of a pull request's description
+Under each step the screen shows what the pull request does, and that is the first paragraph of its description on GitHub. The owner reads that paragraph instead of opening the pull request, so open every description with a blurb written for them:
+- Say what the pull request does and why the owner should care: what is different for them, or for someone using the product, once it is merged.
+- Write it as plain prose, in one paragraph. No file paths, no names of functions, tables or settings, no lists and no code: those belong further down the description.
+- Keep it short and clear. A sentence or two is usual. Go longer when a shorter one would leave out something the owner needs to know. It is still a summary, not the write-up.
+- A heading above the paragraph is fine. When the pull request changes, change the paragraph: the screen follows the description.
 
 Where to write
 - Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent's doc.
@@ -116,6 +122,10 @@ function docBlock(row: Row, doc: Doc | null): string {
   return `<doc row="${row.id}" version="${doc.version}" written="${doc.writtenAt}">\n${doc.body.replace(/\s+$/, "")}\n</doc>`;
 }
 
+// A pull request that was read always has a title, so a step with a title and no summary is one
+// whose description gave none.
+const NO_SUMMARY = "none: the description has no opening paragraph";
+
 /** A chain as a thread reads it: where it stands, then each step with what it waits for. */
 function chainBlock(chain: Chain | null): string {
   if (!chain) return "merge chain: none";
@@ -129,7 +139,7 @@ function chainBlock(chain: Chain | null): string {
   const lines = chain.steps.flatMap((step, index) => [
     `  ${index + 1}. ${step.key}: ${prName(step)}${step.after.length ? `, after ${step.after.join(", ")}` : ""} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
     ...(step.title ? [`     title: ${step.title}`] : []),
-    `     what: ${step.what ?? "not said"}`,
+    `     summary: ${step.summary ?? (step.title ? NO_SUMMARY : "not read from GitHub yet")}`,
     `     plan: ${step.plan ?? "not said"}`,
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
   ]);
@@ -349,7 +359,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     {
       title: "Declare a row's merge chain",
       description:
-        "Declare the pull requests a row's work ends in, as a small graph of steps: what each pull request changes and the plan step it belongs to, what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time, and Backboard reads each pull request from GitHub right away, so one that is already merged shows as merged. The owner starts the chain from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
+        "Declare the pull requests a row's work ends in, as a small graph of steps: the plan step each pull request belongs to, what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time, and Backboard reads each pull request from GitHub right away, so one that is already merged shows as merged. What a pull request does is not passed here: the screen shows the first paragraph of its description on GitHub, so open each description with a short blurb in plain prose on what it does and why the owner should care. The owner starts the chain from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
         steps: z
@@ -373,11 +383,6 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
                 .optional()
                 .describe('The checks that must pass after the merge for the step to count as done: "deployed" or "deployed:<environment>". Left out, it is ["deployed"]. Give an empty list where a merge deploys nothing.'),
               method: z.enum(["merge", "squash", "rebase"]).optional().describe("How to merge. Left out, a merge commit."),
-              what: z
-                .string()
-                .max(MAX_WHAT)
-                .optional()
-                .describe("One plain sentence on what the pull request changes, for the owner, who reads the chain without opening GitHub. What is different once it is merged, not how the code does it."),
               plan: z
                 .string()
                 .max(MAX_PLAN)
@@ -405,13 +410,22 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
           // A chain just declared is not started, so this merges nothing.
           lines.push(await readDeclared(db, getGitHub(), row));
           chain = await readChain(db, row);
-          const without = (field: "what" | "plan") => (chain?.steps ?? []).filter((step) => !step[field]).map((step) => step.key);
-          const unsaid = [
-            without("what").length ? `what on ${without("what").join(", ")}` : null,
-            without("plan").length ? `plan on ${without("plan").join(", ")} (give it when the row's doc has a plan)` : null,
-          ].filter(Boolean);
-          if (unsaid.length) {
-            lines.push(`The owner reads the chain without opening GitHub, so say what each pull request changes and the plan step it belongs to. Left out: ${unsaid.join("; ")}.`);
+          const steps = chain?.steps ?? [];
+          const names = (some: typeof steps) => some.map((step) => step.key).join(", ");
+          if (steps.some((step) => step.summary)) {
+            lines.push(
+              "Under each step the owner reads the summary shown below, the first paragraph of the pull request's description. Where it does not say in plain prose what the pull request does and why the owner should care, edit the description: the screen follows it.",
+            );
+          }
+          const noSummary = steps.filter((step) => step.title && !step.summary);
+          if (noSummary.length) {
+            lines.push(
+              `No opening paragraph was found in the description of ${names(noSummary)}, so the screen shows only the title there. Open the description with a short blurb on what the pull request does and why the owner should care.`,
+            );
+          }
+          const noPlan = steps.filter((step) => !step.plan);
+          if (noPlan.length) {
+            lines.push(`No plan step is said on ${names(noPlan)}. Give plan when the row's doc has a plan, so the owner sees which step each merge finishes.`);
           }
         }
         lines.push("", chainBlock(chain));
@@ -434,7 +448,7 @@ async function readDeclared(db: Db, github: GitHub | null, row: string, budgetMs
   try {
     const { errors } = await advance(db, github, row, "all", { deadline: Date.now() + budgetMs });
     return errors.length
-      ? `GitHub could not be read for every step, and those steps show as not read: ${errors.join("; ")}`
+      ? `GitHub could not be read for every step, and those are left as they were (a new step shows as not read): ${errors.join("; ")}`
       : "Read from GitHub just now.";
   } catch (error) {
     console.error("backboard connector: reading a declared chain failed", error);

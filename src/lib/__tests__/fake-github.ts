@@ -18,6 +18,8 @@ export type FakePull = {
   /** When set, GitHub refuses the merge with this message. */
   refuse?: string;
   title: string;
+  /** The description. Empty unless a test writes one. */
+  body: string;
 };
 
 const GREEN: CiFacts = { total: 3, pending: [], failed: [] };
@@ -51,6 +53,7 @@ export class FakeGitHub implements GitHub {
       openThreads: 0,
       deployments: [],
       title: `The title of ${name}`,
+      body: "",
       ...over,
     };
     this.pulls.set(name.toLowerCase(), pull);
@@ -86,6 +89,7 @@ export class FakeGitHub implements GitHub {
       headSha: pull.headSha,
       mergeSha: pull.mergeSha,
       title: pull.title,
+      body: pull.body,
     };
   }
 

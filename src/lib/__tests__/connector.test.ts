@@ -91,7 +91,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- what:", "- plan:"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -214,27 +214,27 @@ describe("the connector", () => {
       steps: [
         { pr: "court-vision/backend#226", ready: ["ci", "threads", "reviewed:coderabbitai"] },
         { pr: "https://github.com/court-vision/cron-runner/pull/19", key: "runner", after: ["backend-226"] },
-        { pr: "court-vision/docs#12", after: ["backend-226"], done: [], method: "squash", what: "Moves the plan to the docs repo." },
+        { pr: "court-vision/docs#12", after: ["backend-226"], done: [], method: "squash", plan: "Move the plan to the docs repo" },
       ],
     });
     expect(declared.isError).toBe(false);
     expect(declared.text.split("\n")).toEqual([
       'The merge chain of "find-and-fix-loops-elsewhere" is declared.',
       "GitHub was not read: BACKBOARD_GITHUB_TOKEN is not set on the server.",
-      "The owner reads the chain without opening GitHub, so say what each pull request changes and the plan step it belongs to. Left out: what on backend-226, runner; plan on backend-226, runner, docs-12 (give it when the row's doc has a plan).",
+      "No plan step is said on backend-226, runner. Give plan when the row's doc has a plan, so the owner sees which step each merge finishes.",
       "",
       "merge chain: not started (0 of 3 done). The owner starts it from the screen.",
       "  1. backend-226: court-vision/backend#226 [pending]",
-      "     what: not said",
+      "     summary: not read from GitHub yet",
       "     plan: not said",
       "     ready: ci, threads, reviewed:coderabbitai; done: deployed; not read from GitHub yet",
       "  2. runner: court-vision/cron-runner#19, after backend-226 [pending]",
-      "     what: not said",
+      "     summary: not read from GitHub yet",
       "     plan: not said",
       "     ready: ci, threads; done: deployed; not read from GitHub yet",
       "  3. docs-12: court-vision/docs#12, after backend-226 [pending]",
-      "     what: Moves the plan to the docs repo.",
-      "     plan: not said",
+      "     summary: not read from GitHub yet",
+      "     plan: Move the plan to the docs repo",
       "     ready: ci, threads; done: nothing; squash merge; not read from GitHub yet",
     ]);
 
@@ -250,28 +250,37 @@ describe("the connector", () => {
   test("declaring a chain reads GitHub at once, so what is already merged shows as merged, and merges nothing", async () => {
     await call("set", { id: "tool", title: "The tool", parent: "one-trigger-runner" });
     github = new FakeGitHub();
-    github.add("court-vision/backboard#1", { state: "closed", merged: true, mergeSha: "4d83c21aaaa", title: "Rows, docs and the connector" });
-    github.add("court-vision/docs#14", { title: "Track work in Backboard" });
+    github.add("court-vision/backboard#1", {
+      state: "closed",
+      merged: true,
+      mergeSha: "4d83c21aaaa",
+      title: "Rows, docs and the connector",
+      body: "## What this is\n\nOne screen of rows, each with a doc, and the connector threads keep them through.\n\n## How\n\n- `src/lib/store.ts`",
+    });
+    // A description that opens with a list of files has no blurb to show.
+    github.add("court-vision/docs#14", { title: "Track work in Backboard", body: "## Files\n\n```\nCLAUDE.md\n```" });
     try {
       const steps = [
-        { key: "step-1", pr: "court-vision/backboard#1", done: [], what: "The rows, their docs and the screen.", plan: "Step 1: rows and docs" },
-        { key: "rule", pr: "court-vision/docs#14", done: [], what: "New threads keep a row here.", plan: "The tracking rule says Backboard" },
+        { key: "step-1", pr: "court-vision/backboard#1", done: [], plan: "Step 1: rows and docs" },
+        { key: "rule", pr: "court-vision/docs#14", done: [], plan: "The tracking rule says Backboard" },
       ];
       const declared = await call("chain", { row: "tool", steps });
       expect(declared.isError).toBe(false);
       expect(declared.text.split("\n")).toEqual([
         'The merge chain of "tool" is declared.',
         "Read from GitHub just now.",
+        "Under each step the owner reads the summary shown below, the first paragraph of the pull request's description. Where it does not say in plain prose what the pull request does and why the owner should care, edit the description: the screen follows it.",
+        "No opening paragraph was found in the description of rule, so the screen shows only the title there. Open the description with a short blurb on what the pull request does and why the owner should care.",
         "",
         "merge chain: not started (1 of 2 done). The owner starts it from the screen.",
         expect.stringMatching(/^  1\. step-1: court-vision\/backboard#1 \[done\]$/),
         "     title: Rows, docs and the connector",
-        "     what: The rows, their docs and the screen.",
+        "     summary: One screen of rows, each with a doc, and the connector threads keep them through.",
         "     plan: Step 1: rows and docs",
         expect.stringMatching(/^     ready: ci, threads; done: nothing; read from GitHub 20/),
         "  2. rule: court-vision/docs#14 [ready] every check passed",
         "     title: Track work in Backboard",
-        "     what: New threads keep a row here.",
+        "     summary: none: the description has no opening paragraph",
         "     plan: The tracking rule says Backboard",
         expect.stringMatching(/^     ready: ci, threads; done: nothing; read from GitHub 20/),
       ]);
@@ -282,7 +291,7 @@ describe("the connector", () => {
       github.down = true;
       const again = await call("chain", { row: "tool", steps: [{ ...steps[1], key: "rule-again" }] });
       expect(again.isError).toBe(false);
-      expect(again.text).toContain("GitHub could not be read for every step, and those steps show as not read: court-vision/docs#14:");
+      expect(again.text).toContain("GitHub could not be read for every step, and those are left as they were (a new step shows as not read): court-vision/docs#14:");
       expect(again.text).toContain("  1. rule-again: court-vision/docs#14 [pending]");
     } finally {
       github = null;

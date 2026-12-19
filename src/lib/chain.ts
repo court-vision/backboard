@@ -13,6 +13,7 @@ import {
 import type { Db, Sql } from "./db";
 import { GitHubError, type GitHub, type Pull } from "./github";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
+import { summaryOf } from "./summary";
 
 /**
  * A row's merge chain: a small graph of steps. Each step merges one pull
@@ -48,12 +49,16 @@ export type Step = {
   ready: string[];
   done: string[];
   method: MergeMethod;
-  /** What the pull request changes, in the thread's words, for an owner who does not open GitHub. */
-  what: string | null;
-  /** The plan step the pull request belongs to, in the words of that line of the row's plan. */
+  /** The plan step the pull request belongs to, in the words of that line of the row's plan. A thread says it. */
   plan: string | null;
   /** The pull request's title, as GitHub gave it the last time the step was read. */
   title: string | null;
+  /**
+   * What the pull request changes: the first paragraph of its description, as
+   * GitHub gave it the last time the step was read. Nobody writes it here, so
+   * it cannot fall behind the pull request.
+   */
+  summary: string | null;
   state: StepState;
   /** Why the step stands where it does, in a line. */
   note: string | null;
@@ -81,13 +86,11 @@ export type StepInput = {
   ready?: string[];
   done?: string[];
   method?: string;
-  what?: string;
   plan?: string;
 };
 
 export const MAX_STEPS = 30;
-/** `what` is a sentence or two and `plan` is one plan line. Longer than this is a write-up, and that belongs in the doc. */
-export const MAX_WHAT = 300;
+/** `plan` is one line of the row's plan. Longer than this is a write-up, and that belongs in the doc. */
 export const MAX_PLAN = 200;
 const KEY_SHAPE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const METHODS: MergeMethod[] = ["merge", "squash", "rebase"];
@@ -106,9 +109,9 @@ type StepRecord = {
   ready: unknown;
   done: unknown;
   method: string;
-  what: string | null;
   plan: string | null;
   title: string | null;
+  summary: string | null;
   state: string;
   note: string | null;
   checks: unknown;
@@ -134,9 +137,9 @@ function toStep(r: StepRecord): Step {
     ready: list<string>(r.ready),
     done: list<string>(r.done),
     method: (METHODS as string[]).includes(r.method) ? (r.method as MergeMethod) : "merge",
-    what: r.what ?? null,
     plan: r.plan ?? null,
     title: r.title ?? null,
+    summary: r.summary ?? null,
     state: r.state as StepState,
     note: r.note,
     checks: list<Verdict>(r.checks),
@@ -186,7 +189,7 @@ export function inOrder<T extends { key: string; after: string[] }>(steps: T[]):
   return out;
 }
 
-type Declared = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method" | "what" | "plan">;
+type Declared = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method" | "plan">;
 
 /** A line of words as it is kept: on one line, or null when there is nothing in it. */
 function words(key: string, name: string, value: string | undefined, max: number): string | null {
@@ -225,9 +228,8 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
       throw error;
     }
     const after = [...new Set((input.after ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean))];
-    const what = words(key, "what", input.what, MAX_WHAT);
     const plan = words(key, "plan", input.plan, MAX_PLAN);
-    steps.push({ key, repo, pr, after, ready, done, method: method as MergeMethod, what, plan });
+    steps.push({ key, repo, pr, after, ready, done, method: method as MergeMethod, plan });
   }
   for (const step of steps) {
     for (const name of step.after) {
@@ -311,7 +313,7 @@ export async function declareChain(
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
       const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
-        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, what, plan, title)
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary)
          values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18)`,
         [
           input.row,
@@ -329,9 +331,10 @@ export async function declareChain(
           same ? old.headSha : null,
           same ? old.mergeSha : null,
           same ? old.checkedAt : null,
-          step.what,
           step.plan,
+          // The pull request's own words stay with it; the next read brings them up to date.
           same ? old.title : null,
+          same ? old.summary : null,
         ],
       );
     }
@@ -434,6 +437,19 @@ async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, merge
   return { ...base, state: "done", note: null };
 }
 
+/** A pull request's own words, as one read of GitHub gave them. */
+type Said = Pick<Step, "title" | "summary">;
+
+/**
+ * The title and the summary a pull request has right now. Each read writes
+ * both over what was kept, so a description that was reworded shows as
+ * reworded, and one that lost its opening paragraph shows none.
+ */
+const saidBy = (pull: Pull): Said => ({
+  title: pull.title.replace(/\s+/g, " ").trim() || null,
+  summary: summaryOf(pull.body),
+});
+
 /**
  * Writes where a step stands, unless someone else wrote it since `seq` was
  * read. A `seq` is never used twice, so this also holds when the chain was
@@ -443,15 +459,31 @@ async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, merge
  * the pull request is already merged (`settled`): then there is nothing left
  * to protect.
  */
-async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean, title: string | null): Promise<boolean> {
+async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
   const written = await sql.query(
     `update chain_steps
         set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(),
-            title = coalesce($11, title), seq = nextval('chain_step_seq')
+            title = case when $11::boolean then $12 else title end,
+            summary = case when $11::boolean then $13 else summary end,
+            seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $8
         and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
       returning key`,
-    [step.rowId, step.key, outcome.state, outcome.note, JSON.stringify(outcome.checks), outcome.headSha, outcome.mergeSha, seq, settled, MERGE_CLAIM_SECONDS, title],
+    [
+      step.rowId,
+      step.key,
+      outcome.state,
+      outcome.note,
+      JSON.stringify(outcome.checks),
+      outcome.headSha,
+      outcome.mergeSha,
+      seq,
+      settled,
+      MERGE_CLAIM_SECONDS,
+      said !== null,
+      said?.title ?? null,
+      said?.summary ?? null,
+    ],
   );
   return written.length > 0;
 }
@@ -491,10 +523,10 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
   let seq = step.seq;
   let settled = false;
   let held = false; // this call took the step for merging
-  let title: string | null = null; // the pull request's title, when this call read it
+  let said: Said | null = null; // the pull request's own words, when this call read them
   try {
     const pull = await gh.pull(step.repo, step.pr);
-    title = pull?.title.trim() || null;
+    if (pull) said = saidBy(pull);
     if (!pull) {
       outcome = { state: "failed", note: "GitHub has no such pull request, or the token cannot see it", checks: [], headSha: step.headSha, mergeSha: step.mergeSha };
     } else if (pull.merged) {
@@ -545,7 +577,33 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
     if (!held) return null;
     outcome = { state: "failed", note: error.message, checks: step.checks, headSha: step.headSha, mergeSha: step.mergeSha };
   }
-  return { outcome, saved: await save(db, step, seq, outcome, settled, title) };
+  return { outcome, saved: await save(db, step, seq, outcome, settled, said) };
+}
+
+/**
+ * Reads a finished step's pull request once more, for its words only. A done
+ * step is never moved again, but its description can still be edited, and a
+ * step that finished before Backboard kept these words has none. The write
+ * holds only if the step is the one that was read: a chain declared again in
+ * between has a `seq` of its own.
+ */
+async function rereadWords(db: Db, gh: GitHub, step: Step, result: Advance): Promise<void> {
+  let pull: Pull | null;
+  try {
+    pull = await gh.pull(step.repo, step.pr);
+  } catch (error) {
+    if (!(error instanceof GitHubError)) throw error;
+    result.errors.push(`${prName(step)}: ${error.message}`);
+    return;
+  }
+  if (!pull) return; // gone from GitHub, or out of the token's sight: what was read while it was there stays
+  const said = saidBy(pull);
+  if (said.title === step.title && said.summary === step.summary) return;
+  await db.query(
+    `update chain_steps set title = $4, summary = $5, seq = nextval('chain_step_seq')
+      where row_id = $1 and key = $2 and seq = $3 and state = 'done'`,
+    [step.rowId, step.key, step.seq, said.title, said.summary],
+  );
 }
 
 /** What a step that was not looked at says in `errors` when the call's time ran out. */
@@ -555,6 +613,10 @@ export const OUT_OF_TIME = "not read: this call ran out of time";
  * Reads GitHub again for the steps named in `refresh` (or all of them), and
  * for any step whose turn comes because a step before it finished in this
  * call. Merges a step when the chain is started and its ready checks pass.
+ *
+ * A step that is done stays done. Of those named in `refresh` only the pull
+ * request's title and summary are read again, after everything else, since
+ * where the chain stands matters more than its words.
  *
  * `deadline` (a time in milliseconds, as Date.now gives it) bounds a call
  * whose caller is waiting for an answer: once it has passed, the steps not
@@ -610,6 +672,15 @@ export async function advance(
     }
   }
 
+  for (const step of chain.steps) {
+    if (step.state !== "done" || !(refresh === "all" || refresh.has(step.key))) continue;
+    if (options.deadline !== undefined && Date.now() >= options.deadline) {
+      result.errors.push(`${prName(step)}: ${OUT_OF_TIME}`);
+      continue;
+    }
+    await rereadWords(db, gh, step, result);
+  }
+
   await syncOnYou(db, rowId);
   return result;
 }
@@ -650,12 +721,17 @@ export type Report =
   | { kind: "head"; repo: string; sha: string }
   | { kind: "deploy"; repo: string; sha: string };
 
-/** The unfinished steps a report touches, grouped by row. */
+/**
+ * The steps a report touches, grouped by row. A report about a commit or a
+ * deploy is for unfinished steps only. A report about the pull request itself
+ * is for its step even when that is done: an edited description changes the
+ * summary the screen shows.
+ */
 export async function stepsFor(db: Sql, report: Report): Promise<Map<string, Set<string>>> {
   const records =
     report.kind === "pr"
       ? await db.query<{ row_id: string; key: string }>(
-          `select row_id, key from chain_steps where lower(repo) = lower($1) and pr = $2 and state <> 'done'`,
+          `select row_id, key from chain_steps where lower(repo) = lower($1) and pr = $2`,
           [report.repo, report.pr],
         )
       : report.kind === "head"

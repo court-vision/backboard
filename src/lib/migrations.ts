@@ -84,13 +84,14 @@ export const MIGRATIONS: Migration[] = [
   {
     name: "0003_chain_step_words",
     statements: [
-      // Words for the owner, who reads a chain without opening GitHub. `what`
-      // and `plan` are a thread's: what the pull request changes, and the plan
-      // step it belongs to. `title` is the pull request's own title, as GitHub
-      // gave it the last time the step was read.
-      `alter table chain_steps add column what text`,
+      // Words for the owner, who reads a chain without opening GitHub. `plan`
+      // is a thread's: the plan step the pull request belongs to. `title` and
+      // `summary` are the pull request's own, as GitHub gave them the last
+      // time the step was read: its title, and the first paragraph of its
+      // description.
       `alter table chain_steps add column plan text`,
       `alter table chain_steps add column title text`,
+      `alter table chain_steps add column summary text`,
     ],
   },
 ];

@@ -34,9 +34,13 @@ steps. Each step is one pull request, with:
   other merge in any order.
 - `ready`: the checks that must pass before the merge.
 - `done`: the checks that must pass after the merge for the step to count as done.
-- `what`: one plain sentence on what the pull request changes, for the owner, who reads the chain
-  without opening GitHub.
 - `plan`: the plan step the pull request belongs to, in the words of that line of the row's plan.
+
+What a pull request does is not declared. The screen shows the first paragraph of its description
+on GitHub (`src/lib/summary.ts`), read whenever the step is read and again when the description is
+edited, so it cannot fall behind the pull request. The connector's instructions tell threads to
+open every description with a short blurb in plain prose: what the pull request does and why the
+owner should care, with no file paths, names from the code, lists or code.
 
 | Check | On | Passes when |
 | --- | --- | --- |
@@ -102,8 +106,8 @@ One page. The rows are on the left, nested, with status, plan progress and how m
 you. The open row is on the right: its fields, what is on you, its merge chain, its plan, and the
 rest of its doc. A link at the top narrows the list to rows with something on you.
 
-The merge chain shows each step with its pull request, where it stands, what it changes (the
-thread's sentence, or failing that the pull request's own title), the plan step it belongs to, and
+The merge chain shows each step with its pull request, where it stands, what it does (the opening
+paragraph of its description, or failing that its title), the plan step it belongs to, and
 what each of its checks said the last time GitHub was read. When every step belongs to the same
 plan step, that is said once above the steps. A step GitHub was never read for says so. Its three buttons are the only things the screen can change:
 
@@ -172,6 +176,7 @@ bun run build
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
+| `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three buttons. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |

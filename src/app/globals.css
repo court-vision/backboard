@@ -214,7 +214,7 @@ button {
 .chain li:last-child {
   border-bottom: 1px solid var(--line);
 }
-.what {
+.summary {
   margin: 2px 0 0;
   overflow-wrap: anywhere;
 }

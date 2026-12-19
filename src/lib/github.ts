@@ -16,6 +16,8 @@ export type Pull = {
   mergeSha: string | null;
   /** The pull request's own title. */
   title: string;
+  /** The pull request's description, as the markdown its author wrote. Empty when it has none. */
+  body: string;
 };
 
 export type MergeResult = { ok: true; sha: string } | { ok: false; message: string };
@@ -146,6 +148,7 @@ export function githubClient(
         head: { sha: string };
         merge_commit_sha?: string | null;
         title?: string | null;
+        body?: string | null;
       };
       const merged = body.merged === true;
       return {
@@ -157,6 +160,7 @@ export function githubClient(
         // Before a merge this field holds a trial merge commit, which is not the one that lands.
         mergeSha: merged ? (body.merge_commit_sha ?? null) : null,
         title: typeof body.title === "string" ? body.title : "",
+        body: typeof body.body === "string" ? body.body : "",
       };
     },
 

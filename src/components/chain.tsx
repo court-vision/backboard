@@ -101,8 +101,8 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
               <a href={prUrl(step)} rel="noreferrer noopener">{prName(step)}</a>{" "}
               <b>{standing(step, chain)}</b>
             </div>
-            {/* What the pull request does: the thread's sentence, or failing that the pull request's own title. */}
-            {(step.what ?? step.title) && <div className="what">{step.what ?? step.title}</div>}
+            {/* What the pull request does, in its own words: the opening of its description, or failing that its title. */}
+            {(step.summary ?? step.title) && <div className="summary">{step.summary ?? step.title}</div>}
             <dl className="checks sm">
               {step.plan && !onePlan && (
                 <>
