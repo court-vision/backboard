@@ -94,4 +94,16 @@ export const MIGRATIONS: Migration[] = [
       `alter table chain_steps add column summary text`,
     ],
   },
+  {
+    name: "0004_owner_moves",
+    statements: [
+      // What the owner did to a row from the screen, kept apart from what
+      // threads write so that it can be shown as his and undone. `owner_mark`
+      // is his mark on the row's status (he marked it Done), with what the row
+      // said before. `owner_ticked` lists the on_you lines he ticked off: a
+      // line in it stays off on_you whatever a thread sends.
+      `alter table rows add column owner_mark jsonb`,
+      `alter table rows add column owner_ticked jsonb not null default '[]'::jsonb`,
+    ],
+  },
 ];

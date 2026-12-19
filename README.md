@@ -3,7 +3,8 @@
 Where a project's work is organized. Backboard stores nested **rows**, each with an optional **doc**,
 shows them on one screen, and gives Claude a connector to read and write them. It checks nothing a
 thread writes and works nothing out from it: a row says what a thread wrote there. The one thing it
-does is merge a row's pull requests in order, when its owner says so.
+does is merge a row's pull requests in order, when its owner says so. The owner can also close out
+his side of a row from the screen: mark it done, or tick off a line that is on him.
 
 It was built for Court Vision's way of working (many Claude threads, one person steering) but knows
 nothing about Court Vision.
@@ -120,16 +121,45 @@ row is in it, and in the view of what is on you every section is open. The two w
 thing the screen reads into a status, and the connector's instructions tell threads to use them
 exactly.
 
+### What you can change from the screen
+
+Two moves on the open row, each with its own undo (`ownerMove` in `src/lib/store.ts`):
+
+- **Tick off** a line that is on you: you did it, decided it or saw it. The line leaves the row and
+  sits under "Ticked off on the screen", where **Put back** returns it.
+- **Mark done**: the status becomes Done and every line on you is ticked off. **Undo** puts the row
+  back as it was.
+
+Those are the moves that are safe to make without a thread, for two reasons. They are about your
+side of a row: whether you are satisfied, and what is on you. And nothing has to happen next, which
+matters because Backboard cannot tell a thread that you made one. A move that needs Claude to act
+(more work on a row, a change of plan, stop working on this) still belongs in chat, and the plan,
+the doc, the merge chain's steps and where a row sits stay a thread's to write.
+
+A move is stored as yours, with the time, and the connector shows it to every thread that reads or
+writes the row. Two things then hold whatever a thread sends, so that a thread with an older picture
+of the row cannot quietly put it back:
+
+- A line you ticked off stays off. A thread that sends it again is told it was left out, and writes
+  a new line when something new is on you.
+- A thread can write another status over your Done, because work can start again on your word in a
+  thread. It is told that your mark stands unless you asked for that, and the row keeps a note of
+  what you marked and who changed it, which the screen shows under the status.
+
+The merge chain's own lines ("Merge chain: ...") follow the chain and cannot be ticked.
+
+### The merge chain on the screen
+
 The merge chain shows each step with its pull request, where it stands, what it does (the opening
 paragraph of its description, or failing that its title), the plan step it belongs to, and
 what each of its checks said the last time GitHub was read. When every step belongs to the same
-plan step, that is said once above the steps. A step GitHub was never read for says so. Its three buttons are the only things the screen can change:
+plan step, that is said once above the steps. A step GitHub was never read for says so. It has three buttons:
 
 - **Merge chain** starts it.
 - **Stop** holds it. What is merged stays merged.
 - **Check again** reads GitHub again for every step.
 
-Everything else is read-only: threads write through the connector.
+Beyond these and the two moves above, the screen is read-only: threads write through the connector.
 
 ## Setting it up
 
@@ -193,7 +223,8 @@ bun run build
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
-| `src/app/api/chain` | The screen's three buttons. |
+| `src/app/api/chain` | The screen's three merge chain buttons. |
+| `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen. |
 
@@ -201,4 +232,5 @@ bun run build
 
 - Steps that do something other than merge a pull request.
 - A GitHub App in place of a personal token, so that Backboard holds a narrower key.
-- Changing a row or a doc from the screen.
+- Changing more of a row from the screen than marking it done and ticking off a line: its plan,
+  its doc, its place in the tree, parking or archiving it.

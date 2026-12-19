@@ -218,6 +218,28 @@ a.r:focus-visible {
 .sec {
   margin-top: 18px;
 }
+/* One of the owner's moves: a small button that sits in the line it is about. */
+.move {
+  display: inline;
+  margin-left: 8px;
+}
+.move button {
+  font-size: 13px;
+  padding: 0 6px;
+}
+.over {
+  display: block;
+  margin-top: 2px;
+}
+.ticked {
+  margin-top: 6px;
+}
+.ticked > summary {
+  cursor: pointer;
+}
+.ticked s {
+  color: var(--muted);
+}
 .note {
   margin-top: 18px;
   padding: 6px 10px;

@@ -28,6 +28,15 @@ export async function requireUser(): Promise<User> {
   return user;
 }
 
+/**
+ * Whether a posted form came from another site. The sign-in cookie is not sent with such a form
+ * anyway, so this is a second lock on the same door, for every route the screen's buttons post to.
+ */
+export function fromAnotherSite(request: Request, base: string): boolean {
+  const origin = request.headers.get("origin");
+  return origin !== null && origin !== "" && origin !== new URL(base).origin && origin !== new URL(request.url).origin;
+}
+
 export const sessionCookieOptions = {
   httpOnly: true,
   sameSite: "lax" as const,
