@@ -5,7 +5,7 @@ import { LocalTime } from "./local-time";
 
 const STATE: Record<StepState, string> = {
   pending: "Waits for the steps before it",
-  waiting: "Waiting",
+  waiting: "Waiting on its checks",
   blocked: "Blocked",
   ready: "Ready to merge",
   merging: "Merging",
@@ -13,6 +13,9 @@ const STATE: Record<StepState, string> = {
   done: "Done",
   failed: "Failed",
 };
+
+/** What a ready check says when the pull request was merged before the check was ever read. */
+const MERGED_UNREAD = "not read before the merge";
 
 const PROBLEMS: Record<string, string> = {
   "no-token": "Nothing was done: BACKBOARD_GITHUB_TOKEN is not set on the server, so GitHub cannot be read.",
@@ -34,12 +37,33 @@ type Props = {
   problem?: string;
 };
 
+/**
+ * Where a step stands, in the owner's words. A step that was never read says
+ * so: until GitHub is read, Backboard does not know whether its pull request
+ * is open, ready or long merged. A step that waits names what it waits for.
+ */
+function standing(step: Step, chain: Chain): string {
+  if (step.state !== "pending") return STATE[step.state] ?? step.state;
+  if (step.checkedAt === null) return "Not read from GitHub yet";
+  const byKey = new Map(chain.steps.map((other) => [other.key, other]));
+  const waitsFor = step.after.flatMap((key) => {
+    const other = byKey.get(key);
+    return other && other.state !== "done" ? [prName(other)] : [];
+  });
+  return waitsFor.length ? `Waits for ${waitsFor.join(", ")}` : STATE.pending;
+}
+
 /** A row's merge chain: its steps, where each stands, and the three buttons. */
 export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
   const total = chain.steps.length;
   const done = chain.steps.filter((step) => step.state === "done").length;
   const finished = done === total;
   const started = chain.startedAt !== null;
+  const unread = chain.steps.filter((step) => step.checkedAt === null).length;
+  const byKey = new Map(chain.steps.map((step) => [step.key, step]));
+  // When every step belongs to the same plan step, say it once for the chain, not on each step.
+  const plans = new Set(chain.steps.map((step) => step.plan ?? ""));
+  const onePlan = plans.size === 1 && !plans.has("") ? [...plans][0] : null;
 
   return (
     <section className="sec">
@@ -56,29 +80,55 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
         ) : (
           <>Not started. {done} of {total} done.</>
         )}
+        {unread > 0 && !started && (
+          <>
+            {" "}
+            GitHub has not been read for {unread === total ? "these steps" : `${unread} of the steps`} yet, so the count may be
+            behind.{canRun && <> Check again reads them and merges nothing.</>}
+          </>
+        )}
       </p>
+      {onePlan && (
+        <p>
+          <span className="mu">For the plan step:</span> {onePlan}
+        </p>
+      )}
 
       <ol className="chain">
         {chain.steps.map((step) => (
           <li key={step.key}>
             <div>
               <a href={prUrl(step)} rel="noreferrer noopener">{prName(step)}</a>{" "}
-              <b>{STATE[step.state] ?? step.state}</b>
+              <b>{standing(step, chain)}</b>
             </div>
+            {/* What the pull request does: the thread's sentence, or failing that the pull request's own title. */}
+            {(step.what ?? step.title) && <div className="what">{step.what ?? step.title}</div>}
             <dl className="checks sm">
-              <dt>Step</dt>
-              <dd>
-                {step.key}
-                {step.after.length > 0 && <>, after {step.after.join(", ")}</>}
-                {step.method !== "merge" && <>, {step.method} merge</>}
-              </dd>
+              {step.plan && !onePlan && (
+                <>
+                  <dt>Plan step</dt>
+                  <dd>{step.plan}</dd>
+                </>
+              )}
+              {step.after.length > 0 && (
+                <>
+                  <dt>Merges after</dt>
+                  <dd>{step.after.map((key) => (byKey.has(key) ? prName(byKey.get(key)!) : key)).join(", ")}</dd>
+                </>
+              )}
+              {step.method !== "merge" && (
+                <>
+                  <dt>Merged by</dt>
+                  <dd>{step.method}</dd>
+                </>
+              )}
               <dt>Ready when</dt>
               <dd>
                 <Checks
                   step={step}
                   declared={step.ready}
-                  extra={["after", "open"]}
-                  unread={step.mergeSha ? "not read before the merge" : "not read yet"}
+                  extra={["open"]}
+                  unread={step.mergeSha ? MERGED_UNREAD : "not read yet"}
                 />
               </dd>
               <dt>Done when</dt>
@@ -128,6 +178,11 @@ function Checks({ step, declared, extra, unread }: { step: Step; declared: strin
     ...declared.map((check) => ({ label: checkLabel(check), verdict: said.get(check) })),
   ];
   if (shown.length === 0) return <span className="mu">nothing more</span>;
+  // A pull request merged before Backboard ever read it: what its checks said then is not known, and saying
+  // so once is enough.
+  if (step.mergeSha && shown.every(({ verdict }) => !verdict) && unread === MERGED_UNREAD) {
+    return <span className="mu">merged before Backboard read it</span>;
+  }
   return (
     <>
       {shown.map(({ label, verdict }, index) => (

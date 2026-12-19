@@ -34,6 +34,9 @@ steps. Each step is one pull request, with:
   other merge in any order.
 - `ready`: the checks that must pass before the merge.
 - `done`: the checks that must pass after the merge for the step to count as done.
+- `what`: one plain sentence on what the pull request changes, for the owner, who reads the chain
+  without opening GitHub.
+- `plan`: the plan step the pull request belongs to, in the words of that line of the row's plan.
 
 | Check | On | Passes when |
 | --- | --- | --- |
@@ -49,7 +52,9 @@ pull request that is a draft or conflicts with its base is not ready, and a step
 its pull request is merged. A new kind of check is one entry in `KINDS` and one verdict function in
 `src/lib/checks.ts`.
 
-A thread declares the chain through the connector. The owner starts it from the screen. From then
+A thread declares the chain through the connector, and Backboard reads each pull request from
+GitHub at once, so the screen says from the start which ones are merged, ready or held up. That
+read merges nothing: a chain just declared is not started. The owner starts it from the screen. From then
 on Backboard merges a step when the steps before it are done and its ready checks pass, and it
 counts the step as done when its done checks pass. A step whose check says no stops there, and with
 it every step after it, and a line starting `Merge chain:` appears in what is on the owner. A pull
@@ -97,8 +102,10 @@ One page. The rows are on the left, nested, with status, plan progress and how m
 you. The open row is on the right: its fields, what is on you, its merge chain, its plan, and the
 rest of its doc. A link at the top narrows the list to rows with something on you.
 
-The merge chain shows each step with its pull request, where it stands, and what each of its checks
-said the last time GitHub was read. Its three buttons are the only things the screen can change:
+The merge chain shows each step with its pull request, where it stands, what it changes (the
+thread's sentence, or failing that the pull request's own title), the plan step it belongs to, and
+what each of its checks said the last time GitHub was read. When every step belongs to the same
+plan step, that is said once above the steps. A step GitHub was never read for says so. Its three buttons are the only things the screen can change:
 
 - **Merge chain** starts it.
 - **Stop** holds it. What is merged stays merged.

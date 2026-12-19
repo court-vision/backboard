@@ -6,6 +6,8 @@ import {
   checkSteps,
   declareChain,
   inOrder,
+  MAX_PLAN,
+  MAX_WHAT,
   parsePr,
   readChain,
   startChain,
@@ -63,8 +65,26 @@ describe("declaring a chain", () => {
       { pr: "court-vision/backend#226" },
       { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" },
     ]);
-    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge" });
+    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge", what: null, plan: null });
     expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" });
+  });
+
+  test("a step says what its pull request changes and the plan step it belongs to, a line each", async () => {
+    const [said, unsaid] = checkSteps([
+      { key: "a", pr: "o/r#1", what: "  Wemby's line shows\n  his chance to play. ", plan: " Step 2: prices on the roster " },
+      { key: "b", pr: "o/r#2", what: "   ", plan: "" },
+    ]);
+    expect(said).toMatchObject({ what: "Wemby's line shows his chance to play.", plan: "Step 2: prices on the roster" });
+    expect(unsaid).toMatchObject({ what: null, plan: null });
+    // A write-up belongs in the doc, not on a step.
+    expect(() => checkSteps([{ key: "a", pr: "o/r#1", what: "x".repeat(MAX_WHAT + 1) }])).toThrow(/Step "a": what is 301 characters/);
+    expect(() => checkSteps([{ key: "a", pr: "o/r#1", plan: "x".repeat(MAX_PLAN + 1) }])).toThrow(/Step "a": plan is 201 characters/);
+
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", what: "Adds the route.", plan: "Step 1: the route" }] });
+    expect(await step("api")).toMatchObject({ what: "Adds the route.", plan: "Step 1: the route", title: null });
+    // Declared again, the words are the ones given now.
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", plan: "Step 1: the route and its test" }] });
+    expect(await step("api")).toMatchObject({ what: null, plan: "Step 1: the route and its test" });
   });
 
   test("a chain that could never run is refused, in words", () => {
@@ -126,6 +146,46 @@ describe("running a chain", () => {
     // A step that waits still shows what its own checks say.
     expect((await step("cron")).checks.map((v) => `${v.check}:${v.state}`)).toEqual(["after:waiting", "ci:met", "threads:met"]);
     expect(await onYou()).toEqual([]);
+  });
+
+  test("pull requests merged before the chain was declared count as done before anyone starts it", async () => {
+    // A row's chain can name work that is already merged, beside what is still open.
+    gh.add("court-vision/backend#200", { state: "closed", merged: true, mergeSha: "m200", title: "Add the route" });
+    gh.add("court-vision/backend#201", { state: "closed", merged: true, mergeSha: "m201" });
+    await declareChain(db, {
+      row: "work",
+      steps: [
+        { key: "one", pr: "court-vision/backend#200", done: [] },
+        { key: "two", pr: "court-vision/backend#201", after: ["one"], done: [] },
+        { key: "three", pr: "court-vision/backend#226", done: [] },
+      ],
+    });
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 3 });
+    // The read made when a chain is declared: the owner has pressed nothing.
+    const result = await advance(db, gh, "work");
+    expect(result.merged).toEqual([]);
+    expect(gh.mergeAttempts).toBe(0);
+    expect(await states()).toEqual({ one: "done", two: "done", three: "ready" });
+    expect((await chainCounts(db)).get("work")).toEqual({ done: 2, total: 3 });
+    expect((await readChain(db, "work"))!.startedAt).toBeNull();
+    expect(await onYou()).toEqual([]);
+  });
+
+  test("a read keeps the pull request's title, and declaring again does not lose it", async () => {
+    gh.pulls.get("court-vision/backend#226")!.title = "  Serve the win chance on each snapshot ";
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });
+    expect((await step("api")).title).toBeNull();
+    await advance(db, gh, "work");
+    expect((await step("api")).title).toBe("Serve the win chance on each snapshot");
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", what: "Sends the win chance." }] });
+    expect(await step("api")).toMatchObject({ title: "Serve the win chance on each snapshot", what: "Sends the win chance." });
+    // A read that fails leaves the title as it was.
+    gh.down = true;
+    await advance(db, gh, "work");
+    expect((await step("api")).title).toBe("Serve the win chance on each snapshot");
+    // Another pull request under the same key starts without one.
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/cron-runner#19" }] });
+    expect((await step("api")).title).toBeNull();
   });
 
   test("the Dec 14 merge: the first step, its deploy, then the three that waited for it", async () => {

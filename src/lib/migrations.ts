@@ -81,4 +81,16 @@ export const MIGRATIONS: Migration[] = [
       `create index chain_steps_repo_pr on chain_steps (lower(repo), pr)`,
     ],
   },
+  {
+    name: "0003_chain_step_words",
+    statements: [
+      // Words for the owner, who reads a chain without opening GitHub. `what`
+      // and `plan` are a thread's: what the pull request changes, and the plan
+      // step it belongs to. `title` is the pull request's own title, as GitHub
+      // gave it the last time the step was read.
+      `alter table chain_steps add column what text`,
+      `alter table chain_steps add column plan text`,
+      `alter table chain_steps add column title text`,
+    ],
+  },
 ];

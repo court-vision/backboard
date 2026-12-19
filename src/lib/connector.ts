@@ -2,9 +2,10 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
-import { chainCounts, declareChain, MAX_STEPS, prName, readChain, type Chain } from "./chain";
+import { advance, chainCounts, declareChain, MAX_PLAN, MAX_STEPS, MAX_WHAT, prName, readChain, type Chain } from "./chain";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
+import { githubFromEnv, type GitHub } from "./github";
 import {
   docAt,
   editDoc,
@@ -48,7 +49,9 @@ When the work ends in pull requests, declare them with chain instead of listing 
 - after: the steps that must be done before this one is merged. Steps that do not wait for each other may merge in any order.
 - ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
-Backboard reads these facts from GitHub; you do not write a pull request's state anywhere. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+- what: one plain sentence on what the pull request changes, for the owner, who reads the chain without opening GitHub. Say what is different once it is merged, not how the code does it. Give it on every step.
+- plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
+Backboard reads these facts from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state anywhere. A pull request that is already merged shows as merged. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 Where to write
 - Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent's doc.
@@ -125,6 +128,9 @@ function chainBlock(chain: Chain | null): string {
         : `merge chain: not started (${done} of ${chain.steps.length} done). The owner starts it from the screen.`;
   const lines = chain.steps.flatMap((step, index) => [
     `  ${index + 1}. ${step.key}: ${prName(step)}${step.after.length ? `, after ${step.after.join(", ")}` : ""} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
+    ...(step.title ? [`     title: ${step.title}`] : []),
+    `     what: ${step.what ?? "not said"}`,
+    `     plan: ${step.plan ?? "not said"}`,
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
   ]);
   return [head, ...lines].join("\n");
@@ -141,8 +147,8 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the six calls on an MCP server. */
-export function registerTools(server: McpServer, getDb: () => Promise<Db>): void {
+/** Registers the six calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
+export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGitHub: () => GitHub | null = () => githubFromEnv()): void {
   server.registerTool(
     "tree",
     {
@@ -343,7 +349,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
     {
       title: "Declare a row's merge chain",
       description:
-        "Declare the pull requests a row's work ends in, as a small graph of steps: what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time. The owner starts it from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
+        "Declare the pull requests a row's work ends in, as a small graph of steps: what each pull request changes and the plan step it belongs to, what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time, and Backboard reads each pull request from GitHub right away, so one that is already merged shows as merged. The owner starts the chain from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
         steps: z
@@ -367,6 +373,16 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
                 .optional()
                 .describe('The checks that must pass after the merge for the step to count as done: "deployed" or "deployed:<environment>". Left out, it is ["deployed"]. Give an empty list where a merge deploys nothing.'),
               method: z.enum(["merge", "squash", "rebase"]).optional().describe("How to merge. Left out, a merge commit."),
+              what: z
+                .string()
+                .max(MAX_WHAT)
+                .optional()
+                .describe("One plain sentence on what the pull request changes, for the owner, who reads the chain without opening GitHub. What is different once it is merged, not how the code does it."),
+              plan: z
+                .string()
+                .max(MAX_PLAN)
+                .optional()
+                .describe('The plan step this pull request belongs to, in the words of that line of "## Plan" in the row\'s doc.'),
             }),
           )
           .max(MAX_STEPS)
@@ -378,15 +394,48 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
     async ({ row, steps, by }) =>
       answer("chain", async () => {
         const db = await getDb();
-        const { chain, stopped } = await declareChain(db, { row, steps, by });
+        const declared = await declareChain(db, { row, steps, by });
+        let chain = declared.chain;
         const lines = [chain ? `The merge chain of "${row}" is declared.` : `The row "${row}" has no merge chain now.`];
-        if (stopped) {
+        if (declared.stopped) {
           lines.push("It was running, and declaring it again stopped it. Nothing more is merged until the owner starts it again: put that in on_you.");
+        }
+        if (chain) {
+          // Read GitHub now, so the screen says at once which pull requests are merged, ready or held up.
+          // A chain just declared is not started, so this merges nothing.
+          lines.push(await readDeclared(db, getGitHub(), row));
+          chain = await readChain(db, row);
+          const without = (field: "what" | "plan") => (chain?.steps ?? []).filter((step) => !step[field]).map((step) => step.key);
+          const unsaid = [
+            without("what").length ? `what on ${without("what").join(", ")}` : null,
+            without("plan").length ? `plan on ${without("plan").join(", ")} (give it when the row's doc has a plan)` : null,
+          ].filter(Boolean);
+          if (unsaid.length) {
+            lines.push(`The owner reads the chain without opening GitHub, so say what each pull request changes and the plan step it belongs to. Left out: ${unsaid.join("; ")}.`);
+          }
         }
         lines.push("", chainBlock(chain));
         return lines.join("\n");
       }),
   );
+}
+
+/**
+ * Reads GitHub for a chain that was just declared, and says in a line how that
+ * went. The chain is declared either way: a read that fails leaves its steps
+ * unread, and the owner's Check again reads them later.
+ */
+async function readDeclared(db: Db, github: GitHub | null, row: string): Promise<string> {
+  if (!github) return "GitHub was not read: BACKBOARD_GITHUB_TOKEN is not set on the server.";
+  try {
+    const { errors } = await advance(db, github, row);
+    return errors.length
+      ? `GitHub could not be read for every step, and those steps show as not read: ${errors.join("; ")}`
+      : "Read from GitHub just now.";
+  } catch (error) {
+    console.error("backboard connector: reading a declared chain failed", error);
+    return "GitHub could not be read just now, so the steps show as not read. The owner's Check again reads them.";
+  }
 }
 
 /**
@@ -396,9 +445,10 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>): void
 export function createConnector(
   getDb: () => Promise<Db>,
   env: Record<string, string | undefined> = process.env,
+  getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
-  const handler = createMcpHandler((server) => registerTools(server, getDb), {
-    serverInfo: { name: "backboard", version: "0.2.0" },
+  const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
+    serverInfo: { name: "backboard", version: "0.3.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);
