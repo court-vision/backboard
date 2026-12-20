@@ -104,6 +104,12 @@ describe("docHeadings", () => {
     ]);
   });
 
+  test("a heading that is numbered by its own words never shares an id with a repeated one", () => {
+    const ids = (text: string) => docHeadings(text).map((heading) => heading.id);
+    expect(ids("## Rules\n\n## Rules\n\n## Rules 2")).toEqual(["doc-rules", "doc-rules-2", "doc-rules-2-2"]);
+    expect(ids("## Rules 2\n\n## Rules\n\n## Rules\n\n## Rules")).toEqual(["doc-rules-2", "doc-rules", "doc-rules-3", "doc-rules-4"]);
+  });
+
   test("a doc without headings has none", () => {
     expect(docHeadings("Just words.\n\n- a list")).toEqual([]);
   });

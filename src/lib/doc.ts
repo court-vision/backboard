@@ -119,7 +119,7 @@ function plainWords(heading: string): string {
  */
 export function docHeadings(text: string): DocHeading[] {
   const headings: DocHeading[] = [];
-  const used = new Map<string, number>();
+  const taken = new Set<string>();
   let fence: string | null = null;
 
   text
@@ -139,9 +139,12 @@ export function docHeadings(text: string): DocHeading[] {
       const words = plainWords(heading[2]);
       if (!words) return;
       const base = words.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "part";
-      const count = (used.get(base) ?? 0) + 1;
-      used.set(base, count);
-      headings.push({ line: index + 1, level: heading[1].length, text: words, id: `doc-${base}${count > 1 ? `-${count}` : ""}` });
+      // A second "Rules" becomes rules-2. A heading that is itself "Rules 2" may hold that already, so the
+      // number goes up until the id is one no heading has.
+      let id = `doc-${base}`;
+      for (let count = 2; taken.has(id); count += 1) id = `doc-${base}-${count}`;
+      taken.add(id);
+      headings.push({ line: index + 1, level: heading[1].length, text: words, id });
     });
   return headings;
 }
