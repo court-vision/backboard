@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Chakra_Petch, Geist, Geist_Mono } from "next/font/google";
 
 import "./globals.css";
 
 const body = Geist({ subsets: ["latin"], variable: "--font-body", display: "swap" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-mono", display: "swap" });
+// The wordmark's face (components/logo.tsx), Court Vision's too.
+const wordmark = Chakra_Petch({ subsets: ["latin"], weight: "700", variable: "--font-wordmark" });
 
 export const metadata: Metadata = {
   title: "Backboard",
@@ -16,7 +18,7 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${body.variable} ${mono.variable}`}>
+    <html lang="en" className={`${body.variable} ${mono.variable} ${wordmark.variable}`}>
       <body>{children}</body>
     </html>
   );
