@@ -1,26 +1,58 @@
 /*
- * The plainest screen that works: system type, native controls, one border colour.
- * A list of nested rows on the left, the open row's doc on the right. Nothing else.
+ * One screen: a bar on top, the list of rows on the left, the open row on the right, and a divider
+ * between the two that drags. Each side scrolls on its own. The look is plain on purpose: one type
+ * family, hairlines, and colour only where it says something (on you, done, a link).
  */
 :root {
   --bg: #ffffff;
-  --text: #111111;
-  --muted: #666666;
-  --line: #cccccc;
-  --sel: #f1f1f1;
-  --link: #0b4fb3;
-  --body: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --panel: #ffffff;
+  --ink: #141414;
+  --mut: #5c6066;
+  --line: #d0d3d8;
+  --hair: #eaecef;
+  --sel: #eef0f3;
+  --idle: #f3f4f6;
+  --acc: #0b4fb3;
+  --accbg: #e7eefb;
+  --ok: #1f6f43;
+  --okbg: #e6f3ea;
+  --bad: #a3261c;
+  --badbg: #fbeae8;
+  --oybg: #0b4fb3;
+  --oyfg: #ffffff;
+  --pri: #141414;
+  --prit: #ffffff;
+  --lnk: #0b4fb3;
+  --fill: #3f444b;
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --r: 6px;
+  --body: var(--font-body), system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #161616;
-    --text: #e8e8e8;
-    --muted: #a0a0a0;
-    --line: #444444;
-    --sel: #262626;
-    --link: #8ab4f8;
+    --bg: #131415;
+    --panel: #17181a;
+    --ink: #e9eaec;
+    --mut: #a3a7ad;
+    --line: #3a3d42;
+    --hair: #26282b;
+    --sel: #26292e;
+    --idle: #1f2124;
+    --acc: #8ab4f8;
+    --accbg: #1d2b45;
+    --ok: #7fd1a0;
+    --okbg: #17301f;
+    --bad: #f2a199;
+    --badbg: #3a1c19;
+    --oybg: #8ab4f8;
+    --oyfg: #0b1830;
+    --pri: #e9eaec;
+    --prit: #131415;
+    --lnk: #8ab4f8;
+    --fill: #b9bdc3;
+    --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23131415' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -34,268 +66,696 @@ body {
 }
 body {
   background: var(--bg);
-  color: var(--text);
-  font: 15px/1.45 var(--body);
+  color: var(--ink);
+  font: 14px/1.5 var(--body);
+  -webkit-text-size-adjust: 100%;
 }
 a {
-  color: var(--link);
+  color: var(--lnk);
 }
-code,
-pre {
-  font: 13px var(--mono);
+a:hover {
+  color: var(--ink);
 }
-pre {
-  overflow-x: auto;
-  padding: 8px;
-  border: 1px solid var(--line);
+:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
 }
 h1,
 h2,
 h3,
 h4,
 h5,
-h6 {
-  margin: 0;
-  text-wrap: balance;
-}
-h1 {
-  font-size: 18px;
-}
-h1 a {
-  color: inherit;
-  text-decoration: none;
-}
-h2 {
-  font-size: 20px;
-}
-h3 {
-  font-size: 15px;
-}
-h4,
-h5,
-h6 {
-  font-size: 15px;
-  font-weight: 600;
-  margin-top: 14px;
-}
+h6,
 p,
 ul,
-ol {
-  margin: 6px 0;
+ol,
+dl {
+  margin: 0;
 }
-ul,
-ol {
-  padding-left: 22px;
+code,
+pre {
+  font: 13px var(--mono);
 }
-button {
-  font: inherit;
+code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--idle);
+}
+pre {
+  overflow-x: auto;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--idle);
+}
+pre code {
+  padding: 0;
+  background: none;
 }
 .mu {
-  color: var(--muted);
+  color: var(--mut);
 }
 .sm {
   font-size: 13px;
 }
-
-.page {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 16px;
+.grow {
+  flex: 1;
 }
-.page.narrow {
-  max-width: 60ch;
+.mono {
+  font: 500 13px var(--mono);
+}
+/* Words for a screen reader only. */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* buttons, chips, the on-you count, a plan's bar */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+.btn.pri {
+  border-color: var(--pri);
+  background: var(--pri);
+  color: var(--prit);
+}
+.btn.pri:hover {
+  opacity: 0.86;
+}
+.btn.ghost {
+  border-color: transparent;
+  background: none;
+  color: var(--mut);
+  font-weight: 500;
+}
+.btn.ghost:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+/* For a phone only: see the end of this file. */
+.only-m {
+  display: none;
+}
+.chip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.t-you {
+  background: var(--accbg);
+  color: var(--acc);
+}
+.t-done {
+  background: var(--okbg);
+  color: var(--ok);
+}
+.t-idle {
+  background: var(--idle);
+  color: var(--mut);
+}
+.t-go {
+  border-color: var(--line);
+  color: var(--ink);
+}
+.t-bad {
+  background: var(--badbg);
+  color: var(--bad);
+}
+.oy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 12px;
+  background: var(--oybg);
+  color: var(--oyfg);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+progress {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 56px;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--idle);
+  vertical-align: middle;
+}
+progress.lg {
+  width: 180px;
+  height: 8px;
+  border-radius: 4px;
+}
+progress::-webkit-progress-bar {
+  background: var(--idle);
+}
+progress::-webkit-progress-value {
+  background: var(--fill);
+}
+progress::-moz-progress-bar {
+  background: var(--fill);
+}
+/* The small triangle on a line that opens and closes. */
+.car {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+details[open] > summary .car {
+  transform: rotate(90deg);
+}
+
+/* the frame: a bar, then the two panes */
+.bb {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 .top {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 20px;
-  align-items: baseline;
-  padding-bottom: 10px;
+  flex: 0 0 48px;
+  align-items: center;
+  gap: 14px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
-.top .who {
-  margin: 0 0 0 auto;
+.brand {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
 }
-.cols {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-  gap: 28px;
-  align-items: start;
-  padding-top: 12px;
-}
-
-/* the list of rows */
-.head,
-.r {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px 92px 56px;
-  gap: 10px;
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--line);
-  align-items: start;
-}
-.head {
-  font-size: 13px;
-  color: var(--muted);
-  padding-top: 0;
-}
-/* A row is one link from edge to edge. It reads as a row, not as a link: the pointer and the shade say it opens. */
-a.r {
+.brand a {
   color: inherit;
   text-decoration: none;
 }
-a.r:hover {
-  background: var(--sel);
+.seg {
+  display: flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
 }
-a.r:focus-visible {
-  outline: 2px solid var(--link);
+.segb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  background: var(--panel);
+  color: var(--mut);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.segb:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+.segb.on,
+.segb.on:hover {
+  background: var(--ink);
+  color: var(--bg);
+}
+.segb:focus-visible {
   outline-offset: -2px;
 }
-.r.sel {
-  background: var(--sel);
+.segb .oy {
+  min-width: 20px;
+  height: 20px;
 }
-.r.sel .ti {
-  font-weight: 600;
+.who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
 }
-/* the list's sections: Live, Later, Done */
-.section > summary {
-  padding: 7px 8px;
-  border-bottom: 1px solid var(--line);
+.setup {
+  padding: 20px 16px;
+}
+.main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* the list of rows */
+.pane-list {
+  flex: 0 0 auto;
+  min-width: 280px;
+  /* The open row keeps 360px, and the divider takes 11px. */
+  max-width: calc(100% - 371px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  container-type: inline-size;
+}
+.main.list-hidden .pane-list,
+.main.list-hidden .grip {
+  display: none;
+}
+.empty {
+  padding: 14px;
+}
+/* the list's sections: Live, Later, Done. The line of the section you are in stays at the top. */
+.sech {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hair);
+  background: var(--bg);
+  color: var(--mut);
+  font-size: 12px;
   font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  list-style: none;
   cursor: pointer;
+  user-select: none;
 }
-.section > summary:hover {
+.sech::-webkit-details-marker {
+  display: none;
+}
+.sech:hover {
+  color: var(--ink);
+}
+.sech:focus-visible {
+  outline-offset: -2px;
+}
+.sech .n {
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+/*
+ * A row is one link from edge to edge. It reads as a row, not as a link: the pointer and the shade
+ * say it opens. In a narrow list a row takes two lines: its title, then its status and plan. In a
+ * list 500px wide or more the same things sit in columns on one line.
+ */
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 10px;
+  align-items: center;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--hair);
+  color: inherit;
+  text-decoration: none;
+}
+a.row:hover {
+  background: var(--idle);
+  color: inherit;
+}
+a.row:focus-visible {
+  outline-offset: -2px;
+}
+.row.sel,
+a.row.sel:hover {
   background: var(--sel);
+  box-shadow: inset 3px 0 0 var(--ink);
 }
-.section > summary .n {
-  font-weight: 400;
-  color: var(--muted);
-}
-.section > summary .n b {
-  color: var(--text);
-}
-.t {
+.row-t {
+  grid-column: 1;
+  grid-row: 1;
   min-width: 0;
+  padding-left: var(--in, 0px);
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
-.mine {
-  font-size: 13px;
-  margin: 2px 0 0;
-  padding-left: 18px;
+.row.sel .row-t {
+  font-weight: 700;
 }
-.c {
-  font-size: 13px;
+.row > .oy {
+  grid-column: 2;
+  grid-row: 1;
+}
+.row-m {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 2;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
+  padding-left: var(--in, 0px);
+  font-size: 12px;
+}
+.row-s {
+  display: flex;
+  min-width: 0;
+}
+.row-p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.row .wait,
+.row .mine {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-left: var(--in, 0px);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
-.c progress {
-  width: 44px;
-  vertical-align: middle;
+.row .mine {
+  margin: 0;
+  padding-left: calc(var(--in, 0px) + 16px);
+  font-size: 13px;
+}
+.row .mine li + li {
+  margin-top: 3px;
+}
+@container (min-width: 500px) {
+  .row {
+    grid-template-columns: minmax(0, 1fr) 112px 104px 28px;
+  }
+  .row-m {
+    display: contents;
+  }
+  .row-s {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .row-p {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .row > .oy {
+    grid-column: 4;
+    justify-self: end;
+  }
+}
+
+/* the divider between the list and the open row */
+.grip {
+  position: relative;
+  flex: 0 0 11px;
+  border-left: 1px solid var(--line);
+  background: var(--bg);
+  cursor: col-resize;
+  touch-action: none;
+}
+.grip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 34px;
+  margin-top: -17px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.grip:hover,
+.grip:active,
+.grip:focus-visible {
+  background: var(--sel);
+  outline: 0;
+}
+.grip:hover::after,
+.grip:active::after,
+.grip:focus-visible::after {
+  background: var(--mut);
 }
 
 /* the open row */
-.detail {
+.pane-row {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   min-width: 0;
-  border-left: 1px solid var(--line);
-  padding-left: 28px;
 }
-.back {
-  display: none;
+.sheet {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
 }
-.facts {
-  display: grid;
-  grid-template-columns: 70px minmax(0, 1fr);
-  gap: 2px 10px;
-  margin: 8px 0 0;
+.hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 57px;
+  padding: 12px 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
 }
-.facts dt {
-  color: var(--muted);
-}
-.facts dd {
-  margin: 0;
+.ttl {
+  min-width: 0;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
-.sec {
-  margin-top: 18px;
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 28px 64px;
 }
-/* One of the owner's moves: a small button that sits in the line it is about. */
-.move {
-  display: inline;
-  margin-left: 8px;
+/* Lines stay short enough to read however wide the pane is dragged. */
+.scroll > * {
+  max-width: 980px;
 }
-.move button {
-  font-size: 13px;
-  padding: 0 6px;
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
 }
 .over {
-  display: block;
-  margin-top: 2px;
+  margin-top: 8px;
+}
+.waiting {
+  margin-top: 14px;
+  overflow-wrap: anywhere;
+}
+.waiting .h {
+  margin-right: 6px;
+}
+.note {
+  margin-top: 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--acc);
+  border-radius: var(--r);
+}
+.scroll > .note:first-child {
+  margin: 0 0 14px;
+}
+.blk {
+  margin-top: 26px;
+}
+.blk > p {
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.blk-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+}
+.blk-h + p {
+  margin-top: 0;
+}
+.blk > p + .box,
+.blk > .box + p {
+  margin-top: 10px;
+}
+.h {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mut);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+.box {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+  list-style: none;
+}
+.line {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 12px 14px;
+}
+.line p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.line + .line,
+.step + .step {
+  border-top: 1px solid var(--hair);
+}
+/* One of the owner's moves: a button beside what it is about. */
+.move {
+  display: inline-flex;
+  flex: none;
+  margin: 0;
 }
 .ticked {
-  margin-top: 6px;
+  margin-top: 10px;
 }
 .ticked > summary {
   cursor: pointer;
 }
+.ticked .box {
+  margin-top: 8px;
+}
 .ticked s {
-  color: var(--muted);
+  color: var(--mut);
 }
-.note {
-  margin-top: 18px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-}
-.bar {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-.bar progress {
-  width: 180px;
-}
+
 /* a row's merge chain */
-.chain {
-  margin: 8px 0;
-  padding-left: 22px;
+.acts {
+  display: flex;
+  gap: 8px;
+  margin: 0;
 }
-.chain li {
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
+.step > details > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 11px 14px;
+  list-style: none;
+  cursor: pointer;
 }
-.chain li:last-child {
-  border-bottom: 1px solid var(--line);
+.step > details > summary::-webkit-details-marker {
+  display: none;
+}
+.step > details > summary:focus-visible {
+  outline-offset: -2px;
+}
+.step > details > summary .car {
+  color: var(--mut);
+}
+.step-t {
+  flex: 1 1 240px;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+/* An open step gives its title a line of its own, under the pull request's name. */
+.step > details[open] > summary .step-t {
+  flex-basis: 100%;
+  padding-left: 15px;
+}
+.step-b {
+  padding: 0 14px 12px 29px;
 }
 .summary {
-  margin: 2px 0 0;
+  max-width: 78ch;
+  margin-bottom: 8px;
   overflow-wrap: anywhere;
 }
 .checks {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
   gap: 1px 10px;
-  margin: 3px 0 0;
 }
 .checks dt {
-  color: var(--muted);
+  color: var(--mut);
 }
 .checks dd {
   margin: 0;
   overflow-wrap: anywhere;
 }
-.acts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 10px 0 6px;
+
+/* the doc */
+.plan .md {
+  max-width: 82ch;
 }
 .doc {
-  margin-top: 20px;
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
   max-width: 74ch;
+  margin-top: 28px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hair);
+  font-size: 15px;
+  line-height: 1.6;
+}
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hair);
+  line-height: 1.5;
 }
 .versions {
-  margin-top: 20px;
+  max-width: 74ch;
+  margin-top: 28px;
+}
+.versions summary {
+  width: fit-content;
+  margin-top: 4px;
+  cursor: pointer;
+}
+.versions details p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 6px;
 }
 
 /* markdown a thread wrote */
@@ -305,42 +765,97 @@ a.r:focus-visible {
 .md > :first-child {
   margin-top: 0;
 }
-.md h3 {
-  margin-top: 16px;
+.md p,
+.md ul,
+.md ol {
+  margin: 8px 0;
 }
+.md ul,
+.md ol {
+  padding-left: 22px;
+}
+.md li {
+  margin: 4px 0;
+}
+.md li > ul,
+.md li > ol {
+  margin: 4px 0;
+}
+.md h3 {
+  margin: 26px 0 6px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  scroll-margin-top: 14px;
+  text-wrap: balance;
+}
+.md h4,
+.md h5,
+.md h6 {
+  margin: 18px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  scroll-margin-top: 14px;
+}
+/* A step of a plan: a box that is empty, or filled with a tick once the step is done. Done steps step back. */
 .md li.task-list-item {
-  list-style: none;
   position: relative;
   margin-left: -22px;
-  padding: 2px 0 2px 24px;
+  padding: 2px 0 2px 26px;
+  color: var(--ink);
+  list-style: none;
 }
 .md li.task-list-item input {
+  -webkit-appearance: none;
+  appearance: none;
   position: absolute;
-  left: 0;
   top: 6px;
+  left: 0;
+  width: 15px;
+  height: 15px;
   margin: 0;
+  border: 1.5px solid var(--mut);
+  border-radius: 3px;
+  background: transparent center / 11px no-repeat;
+}
+.md li.task-list-item input:checked {
+  background-color: var(--mut);
+  background-image: var(--tick);
+}
+.md li.task-list-item:has(> input:checked),
+.md li.task-list-item:has(> p:first-child > input:checked) {
+  color: var(--mut);
+}
+.doc .md li.task-list-item input {
+  top: 7px;
 }
 .md blockquote {
-  margin: 6px 0;
-  padding-left: 10px;
+  margin: 8px 0;
+  padding-left: 12px;
   border-left: 3px solid var(--line);
-  color: var(--muted);
+  color: var(--mut);
 }
 .md img {
   max-width: 100%;
+}
+.md hr {
+  margin: 18px 0;
+  border: 0;
+  border-top: 1px solid var(--hair);
 }
 .tbl {
   overflow-x: auto;
 }
 table {
+  margin: 8px 0;
   border-collapse: collapse;
   font-size: 13px;
-  margin: 6px 0;
+  line-height: 1.45;
 }
 th,
 td {
+  padding: 4px 8px;
   border: 1px solid var(--line);
-  padding: 3px 7px;
   text-align: left;
   vertical-align: top;
 }
@@ -348,38 +863,94 @@ th {
   font-weight: 600;
 }
 
-@media (max-width: 900px) {
-  .cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  /* On a narrow screen the open row comes first, with a way back to the list. */
-  .cols.has-open .detail {
-    order: -1;
-  }
-  .detail {
-    border-left: 0;
-    padding-left: 0;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 14px;
-  }
-  .back {
-    display: block;
-    margin-top: 0;
-  }
+/* the sign-in page */
+.page.narrow {
+  max-width: 60ch;
+  margin: 0 auto;
+  padding: 24px 16px;
 }
-@media (max-width: 560px) {
-  .head {
+.page.narrow h1 {
+  margin-bottom: 10px;
+  font-size: 20px;
+}
+.page.narrow p {
+  margin: 8px 0;
+}
+
+/*
+ * A phone shows one side at a time: the list, or the row that is open with a way back to the list.
+ * The divider and Hide list are for a screen wide enough to hold both.
+ */
+@media (max-width: 760px) {
+  .grip {
     display: none;
   }
-  .r {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 14px;
+  .pane-list,
+  .main.list-hidden .pane-list {
+    display: block;
+    flex: 1;
+    width: auto !important;
+    min-width: 0;
+    max-width: none;
   }
-  .t {
-    flex: 1 0 100%;
+  .bb.has-open .pane-list,
+  .bb.has-open .main.list-hidden .pane-list,
+  .bb:not(.has-open) .pane-row {
+    display: none;
   }
-  .top .who {
-    margin-left: 0;
+  .only-m {
+    display: inline-flex;
+  }
+  .hide-m {
+    display: none;
+  }
+  .top {
+    flex-basis: 56px;
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .brand {
+    font-size: 16px;
+  }
+  .segb {
+    padding: 4px 10px;
+  }
+  .who .btn {
+    padding: 4px 8px;
+  }
+  /* The header's first line holds the way back, the status and his move. The title has the line under it. */
+  .hd {
+    padding: 10px 16px;
+  }
+  .hd > .chip {
+    order: 1;
+  }
+  .hd > .grow {
+    order: 2;
+  }
+  .hd > .move {
+    order: 3;
+  }
+  .hd > .ttl {
+    order: 4;
+    flex-basis: 100%;
+    font-size: 19px;
+  }
+  .scroll {
+    padding: 16px 16px 48px;
+  }
+  .btn,
+  .segb {
+    min-height: 44px;
+  }
+  .row {
+    padding: 12px 16px;
+  }
+  .sech {
+    padding: 12px 16px;
+  }
+  .line {
+    flex-direction: column;
+    gap: 10px;
   }
 }
