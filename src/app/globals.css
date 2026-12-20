@@ -1,58 +1,66 @@
 /*
  * One screen: a bar on top, the list of rows on the left, the open row on the right, and a divider
  * between the two that drags. Each side scrolls on its own. The look is plain on purpose: one type
- * family, hairlines, and colour only where it says something (on you, done, a link).
+ * family, hairlines, and colour only where it says something (done, a problem).
+ *
+ * The palette is Neutral, the default theme of Court Vision too (2026-12-20): the logos' own black,
+ * white and gray. The ink is the accent, so what is on you prints in reverse (the On you chip and
+ * count, the main button) and a link is the ink, underlined. Dark is the scoreboard's: the icons'
+ * charcoal ground (#1a1b1e) and the bulbs' white. Buttons stand a little off the page with the
+ * logo plate's hard offset shadow (--lift), and press into it.
  */
 :root {
-  --bg: #ffffff;
+  --bg: #fbfbfa;
   --panel: #ffffff;
-  --ink: #141414;
-  --mut: #5c6066;
-  --line: #d0d3d8;
-  --hair: #eaecef;
-  --sel: #eef0f3;
-  --idle: #f3f4f6;
-  --acc: #0b4fb3;
-  --accbg: #e7eefb;
+  --ink: #141517;
+  --mut: #5f6267;
+  --line: #d9d9d6;
+  --hair: #ececea;
+  --sel: #efefed;
+  --idle: #f2f2f0;
+  --acc: #0b0c0e;
   --ok: #1f6f43;
   --okbg: #e6f3ea;
   --bad: #a3261c;
   --badbg: #fbeae8;
-  --oybg: #0b4fb3;
+  --oybg: #0b0c0e;
   --oyfg: #ffffff;
-  --pri: #141414;
+  --pri: #0b0c0e;
   --prit: #ffffff;
-  --lnk: #0b4fb3;
-  --fill: #3f444b;
+  --lnk: #141517;
+  --fill: #45474c;
+  --lift: 2px 2px 0 #d4d5d3;
+  --lift-pri: 2px 2px 0 #6e7177;
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --r: 6px;
+  --r: 5px;
   --body: var(--font-body), system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --mono: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #131415;
-    --panel: #17181a;
-    --ink: #e9eaec;
-    --mut: #a3a7ad;
-    --line: #3a3d42;
-    --hair: #26282b;
-    --sel: #26292e;
-    --idle: #1f2124;
-    --acc: #8ab4f8;
-    --accbg: #1d2b45;
+    --bg: #1a1b1e;
+    --panel: #1f2023;
+    --ink: #eeeeec;
+    --mut: #a3a6ab;
+    --line: #3a3c41;
+    --hair: #2a2b2f;
+    --sel: #2c2d32;
+    --idle: #26272b;
+    --acc: #f4f4f1;
     --ok: #7fd1a0;
     --okbg: #17301f;
     --bad: #f2a199;
     --badbg: #3a1c19;
-    --oybg: #8ab4f8;
-    --oyfg: #0b1830;
-    --pri: #e9eaec;
-    --prit: #131415;
-    --lnk: #8ab4f8;
-    --fill: #b9bdc3;
-    --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23131415' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --oybg: #f4f4f1;
+    --oyfg: #0b0c0e;
+    --pri: #f4f4f1;
+    --prit: #0b0c0e;
+    --lnk: #eeeeec;
+    --fill: #b6b9be;
+    --lift: 2px 2px 0 #0b0c0e;
+    --lift-pri: 2px 2px 0 #6e7177;
+    --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%230b0c0e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
     color-scheme: dark;
   }
 }
@@ -72,9 +80,12 @@ body {
 }
 a {
   color: var(--lnk);
+  text-decoration-color: color-mix(in srgb, var(--lnk) 45%, transparent);
+  text-underline-offset: 2px;
 }
 a:hover {
   color: var(--ink);
+  text-decoration-color: currentColor;
 }
 :focus-visible {
   outline: 2px solid var(--acc);
@@ -145,6 +156,7 @@ pre code {
   border: 1px solid var(--line);
   border-radius: var(--r);
   background: var(--panel);
+  box-shadow: var(--lift);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -157,9 +169,13 @@ pre code {
   background: var(--sel);
   color: var(--ink);
 }
+.btn:active {
+  transform: translate(1px, 1px);
+}
 .btn.pri {
   border-color: var(--pri);
   background: var(--pri);
+  box-shadow: var(--lift-pri);
   color: var(--prit);
 }
 .btn.pri:hover {
@@ -168,6 +184,7 @@ pre code {
 .btn.ghost {
   border-color: transparent;
   background: none;
+  box-shadow: none;
   color: var(--mut);
   font-weight: 500;
 }
@@ -194,8 +211,8 @@ pre code {
   vertical-align: middle;
 }
 .t-you {
-  background: var(--accbg);
-  color: var(--acc);
+  background: var(--oybg);
+  color: var(--oyfg);
 }
 .t-done {
   background: var(--okbg);
