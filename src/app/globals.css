@@ -6,8 +6,10 @@
  * The palette is Neutral, the default theme of Court Vision too (2026-12-20): the logos' own black,
  * white and gray. The ink is the accent, so what is on you prints in reverse (the On you chip and
  * count, the main button) and a link is the ink, underlined. Dark is the scoreboard's: the icons'
- * charcoal ground (#1a1b1e) and the bulbs' white. Buttons stand a little off the page with the
- * logo plate's hard offset shadow (--lift), and press into it.
+ * charcoal (#1a1b1e) for the frame (the top bar), the list a shade lighter and the open row lighter
+ * still, with the lines between them as dark grooves, so each part reads as its own plate (James's
+ * pick, 2026-12-20, the same as Court Vision's Neutral dark), and the bulbs' white. Buttons stand a
+ * little off the page with the logo plate's hard offset shadow (--lift), and press into it.
  */
 :root {
   --bg: #fbfbfa;
@@ -39,14 +41,15 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1a1b1e;
-    --panel: #1f2023;
+    --bg: #28292d;
+    --frame: #1a1b1e;
+    --panel: #222327;
     --ink: #eeeeec;
     --mut: #a3a6ab;
-    --line: #3a3c41;
-    --hair: #2a2b2f;
-    --sel: #2c2d32;
-    --idle: #26272b;
+    --line: #141517;
+    --hair: #1d1e21;
+    --sel: #34353a;
+    --idle: #303136;
     --acc: #f4f4f1;
     --ok: #7fd1a0;
     --okbg: #17301f;
@@ -298,7 +301,7 @@ details[open] > summary .car {
   gap: 14px;
   padding: 0 16px;
   border-bottom: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--frame, var(--panel));
 }
 .brand {
   font-size: 16px;
@@ -922,7 +925,10 @@ th {
   font-weight: 600;
 }
 
-/* the sign-in page */
+/* the sign-in page: on the frame's charcoal in dark, like Court Vision's signed-out pages */
+body:has(.page.narrow) {
+  background: var(--frame, var(--bg));
+}
 .page.narrow {
   max-width: 60ch;
   margin: 0 auto;
