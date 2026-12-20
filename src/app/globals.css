@@ -377,6 +377,10 @@ details[open] > summary .car {
 .segb:focus-visible {
   outline-offset: -2px;
 }
+/* The selected one is filled with the ink, which is the focus ring's color too: ring it in its own words' color. */
+.segb.on:focus-visible {
+  outline-color: var(--bg);
+}
 .segb .oy {
   min-width: 20px;
   height: 20px;
