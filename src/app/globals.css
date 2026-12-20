@@ -284,13 +284,51 @@ details[open] > summary .car {
   background: var(--panel);
 }
 .brand {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-size: 16px;
 }
 .brand a {
+  display: flex;
   color: inherit;
   text-decoration: none;
+}
+
+/*
+ * The logo (components/logo.tsx): the Rows mark, then BACKBOARD as one word in Chakra Petch with BOARD in
+ * gray, a mid gray on a light page and a light one on a dark page, as Court Vision sets VISION.
+ */
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.56em;
+  vertical-align: middle;
+}
+.logo-mark {
+  display: block;
+  flex-shrink: 0;
+}
+.logo-word {
+  font-family: var(--font-wordmark), var(--body);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.logo-gray {
+  color: #6e7177;
+}
+@media (prefers-color-scheme: dark) {
+  .logo-gray {
+    color: #a4a8ae;
+  }
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .seg {
   display: flex;
@@ -873,6 +911,10 @@ th {
   margin-bottom: 10px;
   font-size: 20px;
 }
+.page.narrow h1.signin-logo {
+  margin-bottom: 18px;
+  font-size: 22px;
+}
 .page.narrow p {
   margin: 8px 0;
 }
@@ -909,8 +951,9 @@ th {
     gap: 8px;
     padding: 0 10px;
   }
-  .brand {
-    font-size: 16px;
+  /* The mark alone: the link's label keeps the name. */
+  .brand .logo-word {
+    display: none;
   }
   .segb {
     padding: 4px 10px;
