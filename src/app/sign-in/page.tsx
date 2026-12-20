@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+import { Logo } from "@/components/logo";
 import { currentUser } from "@/lib/auth";
 import { oauthConfig } from "@/lib/github-oauth";
 import { allowedLogins, sessionSecret } from "@/lib/session";
@@ -25,7 +26,10 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
 
   return (
     <main className="page narrow">
-      <h1>Backboard</h1>
+      <h1 className="signin-logo">
+        <span className="visually-hidden">Backboard</span>
+        <Logo mark={40} />
+      </h1>
       {message && <p role="alert">{message}</p>}
       {missing.length > 0 ? (
         <p>Nobody can sign in until these are set on the server: {missing.join("; ")}.</p>

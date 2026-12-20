@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 
+import { Logo } from "@/components/logo";
 import { readChain, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
@@ -267,7 +268,9 @@ function Shell({
     <div className={`bb${hasOpen ? " has-open" : ""}`}>
       <header className="top">
         <h1 className="brand">
-          <Link prefetch={false} href="/">Backboard</Link>
+          <Link prefetch={false} href="/" aria-label="Backboard">
+            <Logo mark={24} />
+          </Link>
         </h1>
         <nav className="seg" aria-label="Which rows">
           <Link prefetch={false} href={path} className={`segb${onlyMine ? "" : " on"}`} aria-current={onlyMine ? undefined : "page"}>
