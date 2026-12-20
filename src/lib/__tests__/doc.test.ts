@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { splitDoc } from "../doc";
+import { docHeadings, splitDoc } from "../doc";
 
 describe("splitDoc", () => {
   test("a doc with no fixed parts is all free text", () => {
@@ -80,5 +80,31 @@ describe("splitDoc", () => {
     const parts = splitDoc("## Plan\r\n- [x] a\r\n- [ ] b\r\n");
     expect(parts.planTotal).toBe(2);
     expect(parts.planDone).toBe(1);
+  });
+});
+
+describe("docHeadings", () => {
+  test("lists each heading with its line, its plain words and an id of its own", () => {
+    const headings = docHeadings(
+      ["Lead paragraph.", "", "## Rules", "", "- one", "", "### A **bold** point with `code`", "", "## [Step 2](https://example.com/x): the design", "", "## Rules"].join("\n"),
+    );
+    expect(headings).toEqual([
+      { line: 3, level: 2, text: "Rules", id: "doc-rules" },
+      { line: 7, level: 3, text: "A bold point with code", id: "doc-a-bold-point-with-code" },
+      { line: 9, level: 2, text: "Step 2: the design", id: "doc-step-2-the-design" },
+      { line: 11, level: 2, text: "Rules", id: "doc-rules-2" },
+    ]);
+  });
+
+  test("a heading inside a code block is not a section, and a heading of signs alone still gets an id", () => {
+    const headings = docHeadings(["```", "## not a heading", "```", "", "## ???", "", "~~~md", "# nor this", "~~~", "## After"].join("\n"));
+    expect(headings.map((heading) => [heading.line, heading.text, heading.id])).toEqual([
+      [5, "???", "doc-part"],
+      [10, "After", "doc-after"],
+    ]);
+  });
+
+  test("a doc without headings has none", () => {
+    expect(docHeadings("Just words.\n\n- a list")).toEqual([]);
   });
 });

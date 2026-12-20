@@ -1,9 +1,11 @@
+import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { readChain, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
-import { splitDoc } from "@/lib/doc";
+import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
+import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, sectionOpen, SECTIONS_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { webhookSecret } from "@/lib/webhook";
@@ -11,6 +13,7 @@ import { webhookSecret } from "@/lib/webhook";
 import { ChainSection } from "./chain";
 import { LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
+import { ListToggle, Split } from "./split";
 
 type Props = {
   user: string;
@@ -29,13 +32,27 @@ type Props = {
 type Versions = Awaited<ReturnType<typeof docVersions>>;
 
 /**
- * The one screen: every row on the left, the open row on the right. It shows what is stored. What
- * it can change is small and the owner's own: a row's merge chain (start it, stop it, read GitHub
- * again), and his side of a row (mark it Done, tick off a line that is on him, and undo either).
+ * How a status is tinted, in the list and on the open row. A status is still a word a thread set,
+ * and the word is always shown: the tint only helps the eye find the rows that are on the owner,
+ * finished, or set aside.
+ */
+function tone(status: string): string {
+  const word = status.trim().toLowerCase();
+  if (word === "on you") return "t-you";
+  if (word === "done") return "t-done";
+  if (word === "later" || word === "waiting" || word === "not started") return "t-idle";
+  return "t-go";
+}
+
+/**
+ * The one screen: every row in a list on the left, the open row on the right, and a divider
+ * between them that drags. Each side scrolls on its own. It shows what is stored. What it can
+ * change is small and the owner's own: a row's merge chain (start it, stop it, read GitHub again),
+ * and his side of a row (mark it Done, tick off a line that is on him, and undo either).
  *
- * The list has three sections. Live is open. Later and Done are closed until the owner opens them,
- * except the one that holds the open row, and except in the view of what is on the owner, where
- * every row shown is there to be seen.
+ * The list has three sections. Live starts open, Later and Done start closed, and each stays the
+ * way he last left it. Two things overrule that: the section that holds the open row is open, and
+ * in the view of what is on the owner every row shown is there to be seen.
  */
 export async function Board({ user, selected, onlyMine, version, chainProblem, rowChanged }: Props) {
   let rows: TreeRow[];
@@ -65,11 +82,24 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
       }
     }
   } catch (error) {
-    if (error instanceof ConfigError) return <Shell user={user} onlyMine={onlyMine}><p role="alert">Backboard is not set up yet: {error.message}</p></Shell>;
+    if (error instanceof ConfigError) {
+      return (
+        <Shell user={user} onlyMine={onlyMine}>
+          <p className="setup" role="alert">Backboard is not set up yet: {error.message}</p>
+        </Shell>
+      );
+    }
     throw error;
   }
 
+  // How he left the screen laid out. See lib/prefs.
+  const jar = await cookies();
+  const listWidth = parseListWidth(jar.get(LIST_WIDTH_COOKIE)?.value);
+  const listHidden = parseListHidden(jar.get(LIST_HIDDEN_COOKIE)?.value);
+  const choices = parseSections(jar.get(SECTIONS_COOKIE)?.value);
+
   const total = rows.length;
+  const onYou = rows.reduce((sum, row) => sum + row.onYou.length, 0);
   // Where a row sits is settled on the whole list, so the narrowed view shows it in the same section.
   let sections = sectionRows(rows);
   if (onlyMine) {
@@ -78,51 +108,50 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   }
   const query = onlyMine ? "?on=you" : "";
   const href = (id: string) => `/r/${encodeURIComponent(id)}${query}`;
+  const backHref = `/${query}`;
+
+  const list =
+    sections.length === 0 ? (
+      <p className="mu empty">
+        {total === 0
+          ? "No rows yet. A thread creates the first one through the connector."
+          : "Nothing is on you."}
+      </p>
+    ) : (
+      sections.map((section) => (
+        <SectionList
+          key={section.name}
+          section={section}
+          startsOpen={onlyMine || sectionOpen(section.name, choices, section.rows.some((row) => row.id === open?.row.id))}
+          selected={open?.row.id}
+          onlyMine={onlyMine}
+          href={href}
+        />
+      ))
+    );
 
   return (
-    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id}>
-      <div className={`cols${open || missing ? " has-open" : ""}`}>
-        <div className="list">
-          {sections.length === 0 ? (
-            <p className="mu">
-              {total === 0
-                ? "No rows yet. A thread creates the first one through the connector."
-                : "Nothing is on you."}
-            </p>
-          ) : (
-            <>
-              <div className="head" aria-hidden="true">
-                <span>Row</span>
-                <span>Status</span>
-                <span>Plan</span>
-                <span>On you</span>
-              </div>
-              {sections.map((section) => (
-                <SectionList
-                  key={section.name}
-                  section={section}
-                  startsOpen={onlyMine || section.name === "live" || section.rows.some((row) => row.id === open?.row.id)}
-                  selected={open?.row.id}
-                  onlyMine={onlyMine}
-                  href={href}
-                />
-              ))}
-            </>
-          )}
-        </div>
-
-        {missing && (
-          <div className="detail">
-            <p className="back">
-              <Link prefetch={false} href={`/${query}`}>All rows</Link>
-            </p>
-            <p role="alert">There is no row with the id “{selected}”.</p>
+    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
+      <Split width={listWidth} hidden={listHidden} list={list}>
+        {open ? (
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={backHref} onlyMine={onlyMine} rowChanged={rowChanged === true} listHidden={listHidden} />
+        ) : (
+          <div className="sheet">
+            <header className="hd">
+              {missing && (
+                <Link prefetch={false} className="btn only-m" href={backHref}>
+                  ‹ List
+                </Link>
+              )}
+              <ListToggle hidden={listHidden} />
+              {missing ? <h2 className="ttl">No such row</h2> : <span className="mu">No row is open</span>}
+            </header>
+            <div className="scroll">
+              {missing ? <p role="alert">There is no row with the id “{selected}”.</p> : total > 0 && <p className="mu">Pick a row in the list to read it here.</p>}
+            </div>
           </div>
         )}
-        {open && (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={`/${query}`} onlyMine={onlyMine} rowChanged={rowChanged === true} />
-        )}
-      </div>
+      </Split>
     </Shell>
   );
 }
@@ -148,42 +177,53 @@ function SectionList({
   const title = SECTION_TITLE[section.name];
   return (
     <details className="section" open={startsOpen}>
-      <summary>
-        {title} <span className="n">({section.rows.length})</span>
-        {section.name !== "live" && section.onYou > 0 && (
-          <span className="n">
-            {" · "}
-            <b>{section.onYou}</b> on you
-          </span>
-        )}
+      {/* In the view of what is on him every section is open, so a click there is not kept as his choice. */}
+      <summary className="sech" data-section={onlyMine ? undefined : section.name}>
+        <span className="car" aria-hidden="true" />
+        {title} <span className="n">{section.rows.length}</span>
+        {section.name !== "live" && section.onYou > 0 && <span className="n">· {section.onYou} on you</span>}
       </summary>
       <div role="list" aria-label={`${title} rows`}>
         {section.rows.map((row) => (
           <div role="listitem" key={row.id}>
-            {/* The whole row is the way in: one link around every column, with nothing inside it that looks like a link. */}
-            <Link prefetch={false} href={href(row.id)} className={`r${row.id === selected ? " sel" : ""}`} aria-current={row.id === selected ? "true" : undefined}>
-              <div className="t" style={{ paddingLeft: row.depth * 18 }}>
-                <span className="ti">{row.title}</span>
-                {onlyMine && row.onYou.length > 0 && (
-                  <ul className="mine">
-                    {row.onYou.map((line, index) => (
-                      <li key={index}>{line}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-              <div className="c">
-                {row.status}
-                {row.waitingOn && <span className="mu"> {row.waitingOn}</span>}
-              </div>
-              <div className="c">
-                {row.planTotal > 0 && (
-                  <>
-                    <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" /> {row.planDone} of {row.planTotal}
-                  </>
-                )}
-              </div>
-              <div className="c oy">{row.onYou.length > 0 && <b>{row.onYou.length}</b>}</div>
+            {/* The whole row is the way in: one link around everything, with nothing inside it that looks like a link. */}
+            <Link
+              prefetch={false}
+              href={href(row.id)}
+              className={`row${row.id === selected ? " sel" : ""}`}
+              aria-current={row.id === selected ? "true" : undefined}
+              style={{ "--in": `${row.depth * 18}px` } as React.CSSProperties}
+            >
+              <span className="row-t">{row.title}</span>
+              <span className="row-m">
+                <span className="row-s">
+                  <span className={`chip ${tone(row.status)}`}>{row.status}</span>
+                </span>
+                <span className="row-p">
+                  {row.planTotal > 0 && (
+                    <>
+                      <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" />{" "}
+                      <span className="mu">
+                        {row.planDone} of {row.planTotal}
+                      </span>
+                    </>
+                  )}
+                </span>
+              </span>
+              {row.onYou.length > 0 && (
+                <span className="oy" title="On you">
+                  {row.onYou.length}
+                  <span className="vh"> on you</span>
+                </span>
+              )}
+              {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
+              {onlyMine && row.onYou.length > 0 && (
+                <ul className="mine">
+                  {row.onYou.map((line, index) => (
+                    <li key={index}>{line}</li>
+                  ))}
+                </ul>
+              )}
             </Link>
           </div>
         ))}
@@ -209,27 +249,39 @@ function Shell({
   user,
   onlyMine,
   selected,
+  onYou = 0,
+  hasOpen = false,
   children,
 }: {
   user: string;
   onlyMine: boolean;
   selected?: string;
+  /** How many lines are on the owner across every row. */
+  onYou?: number;
+  /** Whether the right side holds a row. A phone shows one side at a time: the row when there is one, the list when not. */
+  hasOpen?: boolean;
   children: React.ReactNode;
 }) {
   const path = selected ? `/r/${encodeURIComponent(selected)}` : "/";
   return (
-    <div className="page">
+    <div className={`bb${hasOpen ? " has-open" : ""}`}>
       <header className="top">
-        <h1>
+        <h1 className="brand">
           <Link prefetch={false} href="/">Backboard</Link>
         </h1>
-        <nav className="sm" aria-label="Which rows">
-          {onlyMine ? <Link prefetch={false} href={path}>All rows</Link> : <b>All rows</b>}
-          {" · "}
-          {onlyMine ? <b>Only rows with something on you</b> : <Link prefetch={false} href={`${path}?on=you`}>Only rows with something on you</Link>}
+        <nav className="seg" aria-label="Which rows">
+          <Link prefetch={false} href={path} className={`segb${onlyMine ? "" : " on"}`} aria-current={onlyMine ? undefined : "page"}>
+            All rows
+          </Link>
+          <Link prefetch={false} href={`${path}?on=you`} className={`segb${onlyMine ? " on" : ""}`} aria-current={onlyMine ? "page" : undefined} title="Only rows with something on you">
+            On you
+            {onYou > 0 && <span className="oy">{onYou}</span>}
+          </Link>
         </nav>
-        <form className="who sm" method="post" action="/api/auth/sign-out">
-          <span className="mu">{user}</span> <button type="submit">Sign out</button>
+        <span className="grow" />
+        <form className="who" method="post" action="/api/auth/sign-out">
+          <span className="mu sm hide-m">{user}</span>
+          <button className="btn ghost" type="submit">Sign out</button>
         </form>
       </header>
       {children}
@@ -248,7 +300,7 @@ function Move({ row, move, line, seen, onlyMine, label, about }: { row: string; 
       {line !== undefined && <input type="hidden" name="line" value={line} />}
       {seen !== undefined && <input type="hidden" name="seen" value={seen} />}
       {onlyMine && <input type="hidden" name="on" value="you" />}
-      <button type="submit" name="do" value={move} aria-label={about}>
+      <button className="btn" type="submit" name="do" value={move} aria-label={about}>
         {label}
       </button>
     </form>
@@ -265,6 +317,7 @@ function Detail({
   backHref,
   onlyMine,
   rowChanged,
+  listHidden,
 }: {
   open: RowRead;
   chain: Chain | null;
@@ -275,6 +328,7 @@ function Detail({
   backHref: string;
   onlyMine: boolean;
   rowChanged: boolean;
+  listHidden: boolean;
 }) {
   const { row, doc, above } = open;
   const parts = shown ? splitDoc(shown.body) : null;
@@ -283,161 +337,195 @@ function Detail({
   const marked = markStands(row);
   // Newest first: the line he just ticked is the one he may want back.
   const ticked = [...row.ticked].reverse();
+  // The doc's sections, for the line of links above it. A doc with one section has nowhere to jump to.
+  const headings = parts?.rest ? docHeadings(parts.rest) : [];
+  const top = Math.min(...headings.map((heading) => heading.level));
+  const contents = headings.filter((heading) => heading.level === top);
+  const anchors = new Map(headings.map((heading) => [heading.line, heading.id]));
+  const versionHref = (which: number) => `${href(row.id)}${href(row.id).includes("?") ? "&" : "?"}v=${which}`;
 
   return (
-    <article className="detail" aria-label={row.title}>
-      <p className="back">
-        <Link prefetch={false} href={backHref}>All rows</Link>
-      </p>
-      <h2>{row.title}</h2>
-      {rowChanged && (
-        <p className="note" role="alert">
-          Nothing was marked: this row changed after the page you pressed on was drawn. This is the row as it is now. Mark it done if that still fits.
-        </p>
-      )}
-      <dl className="facts">
-        <dt>Status</dt>
-        <dd>
-          {row.status}
-          {row.archived && <span className="mu"> (archived)</span>}
+    <article className="sheet" aria-label={row.title}>
+      {/* The header stays put while the row scrolls under it: its title, its status and his one move on the whole row. */}
+      <header className="hd">
+        <Link prefetch={false} className="btn only-m" href={backHref}>
+          ‹ List
+        </Link>
+        <ListToggle hidden={listHidden} />
+        <h2 className="ttl">{row.title}</h2>
+        <span className={`chip ${tone(row.status)}`}>{row.status}</span>
+        {row.archived && <span className="chip t-idle">Archived</span>}
+        <span className="grow" />
+        {!row.archived && marked && <Move row={row.id} move="not-done" onlyMine={onlyMine} label="Undo" about="Undo marking this row done" />}
+        {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
+        {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} onlyMine={onlyMine} label="Mark done" />}
+      </header>
+
+      <div className="scroll">
+        {rowChanged && (
+          <p className="note" role="alert">
+            Nothing was marked: this row changed after the page you pressed on was drawn. This is the row as it is now. Mark it done if that still fits.
+          </p>
+        )}
+        <p className="meta sm">
+          <span className="mu">
+            Updated <LocalTime iso={row.updatedAt} />
+            {row.updatedBy && <> by {row.updatedBy}</>}
+          </span>
+          {row.threadUrl ? <a href={row.threadUrl} rel="noreferrer noopener">Open the thread</a> : <span className="mu">No thread linked</span>}
           {marked && mark && (
             <span className="mu">
-              {" "}
-              · marked by {mark.by}, <LocalTime iso={mark.at} />
+              Marked {mark.status} by {mark.by}, <LocalTime iso={mark.at} />
             </span>
           )}
-          {!row.archived && marked && <Move row={row.id} move="not-done" onlyMine={onlyMine} label="Undo" about="Undo marking this row done" />}
-          {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
-          {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} onlyMine={onlyMine} label="Mark done" />}
-          {mark?.overridden && markWrittenOver(row) && (
-            <span className="mu sm over">
-              {mark.by} marked this row {mark.status}, <LocalTime iso={mark.at} />. {mark.overridden.by ?? "A thread"} set it to {mark.overridden.status}, <LocalTime iso={mark.overridden.at} />.
-            </span>
-          )}
-        </dd>
-        {row.waitingOn && (
-          <>
-            <dt>Waiting</dt>
-            <dd>{row.waitingOn}</dd>
-          </>
-        )}
-        <dt>Thread</dt>
-        <dd>{row.threadUrl ? <a href={row.threadUrl} rel="noreferrer noopener">Open the thread</a> : <span className="mu">None linked</span>}</dd>
-        <dt>Updated</dt>
-        <dd>
-          <LocalTime iso={row.updatedAt} />
-          {row.updatedBy && <> by {row.updatedBy}</>}
-        </dd>
-        <dt>Reads</dt>
-        <dd>
-          Its own doc
           {above.length > 0 && (
-            <>
-              {" "}and the {above.length === 1 ? "doc" : "docs"} of{" "}
+            <span className="mu">
+              Reads its own doc and the {above.length === 1 ? "doc" : "docs"} of{" "}
               {above.map((entry, index) => (
                 <span key={entry.row.id}>
                   {index > 0 && ", "}
                   <Link prefetch={false} href={href(entry.row.id)}>{entry.row.title}</Link>
                 </span>
               ))}
-            </>
+            </span>
           )}
-        </dd>
-      </dl>
-
-      <section className="sec">
-        <h3>On you</h3>
-        {row.onYou.length > 0 ? (
-          <ul>
-            {row.onYou.map((line, index) => (
-              <li key={index}>
-                {line}
-                {/* The merge chain's own lines follow the chain, so they are not his to tick. */}
-                {!row.archived && !line.startsWith(CHAIN_ON_YOU_PREFIX) && (
-                  <Move row={row.id} move="tick" line={line} onlyMine={onlyMine} label="Tick off" about={`Tick off: ${line}`} />
-                )}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mu">Nothing.</p>
+        </p>
+        {mark?.overridden && markWrittenOver(row) && (
+          <p className="mu sm over">
+            {mark.by} marked this row {mark.status}, <LocalTime iso={mark.at} />. {mark.overridden.by ?? "A thread"} set it to {mark.overridden.status}, <LocalTime iso={mark.overridden.at} />.
+          </p>
         )}
-        {ticked.length > 0 && (
-          <details className="ticked">
-            <summary className="mu sm">Ticked off on the screen ({ticked.length})</summary>
-            <ul>
-              {ticked.map((entry) => (
-                <li key={entry.line}>
-                  <s>{entry.line}</s>{" "}
-                  <span className="mu sm">
-                    {entry.by}, <LocalTime iso={entry.at} />
-                  </span>
-                  {!row.archived && <Move row={row.id} move="untick" line={entry.line} onlyMine={onlyMine} label="Put back" about={`Put back: ${entry.line}`} />}
+        {row.waitingOn && (
+          <p className="waiting">
+            <span className="h">Waiting on</span> {row.waitingOn}
+          </p>
+        )}
+
+        <section className="blk" aria-labelledby="on-you-h">
+          <div className="blk-h">
+            <h3 className="h" id="on-you-h">
+              On you
+              {row.onYou.length > 0 && <span className="oy">{row.onYou.length}</span>}
+            </h3>
+          </div>
+          {row.onYou.length > 0 ? (
+            <ul className="box">
+              {row.onYou.map((line, index) => (
+                <li className="line" key={index}>
+                  <p className="grow">{line}</p>
+                  {/* The merge chain's own lines follow the chain, so they are not his to tick. */}
+                  {!row.archived && !line.startsWith(CHAIN_ON_YOU_PREFIX) && (
+                    <Move row={row.id} move="tick" line={line} onlyMine={onlyMine} label="Tick off" about={`Tick off: ${line}`} />
+                  )}
                 </li>
               ))}
             </ul>
-          </details>
+          ) : (
+            <p className="mu">Nothing.</p>
+          )}
+          {ticked.length > 0 && (
+            <details className="ticked">
+              <summary className="mu sm">Ticked off on the screen ({ticked.length})</summary>
+              <ul className="box">
+                {ticked.map((entry) => (
+                  <li className="line" key={entry.line}>
+                    <p className="grow">
+                      <s>{entry.line}</s>{" "}
+                      <span className="mu sm">
+                        {entry.by}, <LocalTime iso={entry.at} />
+                      </span>
+                    </p>
+                    {!row.archived && <Move row={row.id} move="untick" line={entry.line} onlyMine={onlyMine} label="Put back" about={`Put back: ${entry.line}`} />}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+
+        {chain && (
+          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} problem={chainProblem} />
         )}
-      </section>
 
-      {chain && (
-        <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} problem={chainProblem} />
-      )}
+        {old && shown && doc && (
+          <p className="note" role="status">
+            You are reading version {shown.version} of this doc. <Link prefetch={false} href={href(row.id)}>Read the newest, version {doc.version}</Link>.
+          </p>
+        )}
 
-      {old && shown && doc && (
-        <p className="note" role="status">
-          You are reading version {shown.version} of this doc. <Link prefetch={false} href={href(row.id)}>Read the newest, version {doc.version}</Link>.
-        </p>
-      )}
+        {parts?.chain != null && (
+          <section className="blk" aria-labelledby="pr-chain-h">
+            <div className="blk-h">
+              <h3 className="h" id="pr-chain-h">
+                PR chain
+              </h3>
+            </div>
+            {parts.chain ? <Markdown>{parts.chain}</Markdown> : <p className="mu">Empty.</p>}
+          </section>
+        )}
 
-      {parts?.chain != null && (
-        <section className="sec">
-          <h3>PR chain</h3>
-          {parts.chain ? <Markdown>{parts.chain}</Markdown> : <p className="mu">Empty.</p>}
-        </section>
-      )}
+        {parts?.plan != null && (
+          <section className="blk plan" aria-labelledby="plan-h">
+            <div className="blk-h">
+              <h3 className="h" id="plan-h">
+                Plan
+              </h3>
+              {parts.planTotal > 0 && (
+                <>
+                  <progress className="lg" max={parts.planTotal} value={parts.planDone} aria-label="Plan progress" />
+                  <span className="mu sm">
+                    {parts.planDone} of {parts.planTotal} done
+                  </span>
+                </>
+              )}
+            </div>
+            {parts.plan ? <Markdown>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
+          </section>
+        )}
 
-      {parts?.plan != null && (
-        <section className="sec">
-          <h3>Plan</h3>
-          {parts.planTotal > 0 && (
-            <p className="bar">
-              <progress max={parts.planTotal} value={parts.planDone} aria-label="Plan progress" />
-              <span>
-                {parts.planDone} of {parts.planTotal} done
-              </span>
+        {/* A doc that is only a plan has nothing left to show here. */}
+        {(!shown || parts?.rest) && (
+          <section className="doc" aria-label="Doc">
+            {!shown && <p className="mu">No doc yet.</p>}
+            {contents.length > 1 && (
+              <nav className="toc sm" aria-label="In this doc">
+                <span className="mu">In this doc</span>
+                {contents.map((heading) => (
+                  <a key={heading.id} href={`#${heading.id}`}>
+                    {heading.text}
+                  </a>
+                ))}
+              </nav>
+            )}
+            {parts?.rest && <Markdown anchors={anchors}>{parts.rest}</Markdown>}
+          </section>
+        )}
+
+        {shown && (
+          <div className="mu sm versions">
+            <p>
+              Doc version {shown.version}, written <LocalTime iso={shown.writtenAt} />
+              {shown.writtenBy && <> by {shown.writtenBy}</>}.
             </p>
-          )}
-          {parts.plan ? <Markdown>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
-        </section>
-      )}
-
-      <section className="doc">
-        {!shown && <p className="mu">No doc yet.</p>}
-        {parts?.rest && <Markdown>{parts.rest}</Markdown>}
-      </section>
-
-      {shown && (
-        <p className="mu sm versions">
-          Doc version {shown.version}, written <LocalTime iso={shown.writtenAt} />
-          {shown.writtenBy && <> by {shown.writtenBy}</>}.
-          {versions.length > 1 && (
-            <>
-              {" "}All versions:{" "}
-              {versions.map((entry, index) => (
-                <span key={entry.version}>
-                  {index > 0 && " "}
-                  {entry.version === shown.version ? (
-                    <b>{entry.version}</b>
-                  ) : (
-                    <Link prefetch={false} href={`${href(row.id)}${href(row.id).includes("?") ? "&" : "?"}v=${entry.version}`}>{entry.version}</Link>
+            {versions.length > 1 && (
+              <details open={old}>
+                <summary>All {versions.length} versions</summary>
+                <p>
+                  {versions.map((entry) =>
+                    entry.version === shown.version ? (
+                      <b key={entry.version}>{entry.version}</b>
+                    ) : (
+                      <Link key={entry.version} prefetch={false} href={versionHref(entry.version)}>
+                        {entry.version}
+                      </Link>
+                    ),
                   )}
-                </span>
-              ))}
-            </>
-          )}
-        </p>
-      )}
+                </p>
+              </details>
+            )}
+          </div>
+        )}
+      </div>
     </article>
   );
 }

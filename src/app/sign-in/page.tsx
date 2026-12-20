@@ -31,7 +31,9 @@ export default async function SignIn({ searchParams }: { searchParams: Promise<R
         <p>Nobody can sign in until these are set on the server: {missing.join("; ")}.</p>
       ) : (
         <p>
-          <a href="/api/auth/github">Sign in with GitHub</a>
+          <a className="btn pri" href="/api/auth/github">
+            Sign in with GitHub
+          </a>
         </p>
       )}
     </main>

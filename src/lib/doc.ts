@@ -88,3 +88,60 @@ export function splitDoc(body: string): DocParts {
     rest: rest.join("\n").trim(),
   };
 }
+
+/** A heading of a doc's free text, for the line of links above the doc. */
+export type DocHeading = {
+  /** The line the heading is on, counted from 1, in the text that was given. */
+  line: number;
+  /** 1 for `#`, 2 for `##`, and so on. */
+  level: number;
+  /** The heading as plain words, without the marks markdown puts around them. */
+  text: string;
+  /** What a link to the heading ends in. No two headings of one doc share one. */
+  id: string;
+};
+
+/** A heading's words without markdown's marks: links keep their text, and emphasis and code lose their signs. */
+function plainWords(heading: string): string {
+  return heading
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+    .replace(/(\*\*|__|~~|[*`])/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * The headings of a doc's text, in order, each with an id to link to. Only headings written with
+ * `#` at the start of a line count, and none inside a code block: those are the ones a thread
+ * means as the doc's sections. The screen puts each id on the heading on that line, so a link
+ * always lands on the heading it names.
+ */
+export function docHeadings(text: string): DocHeading[] {
+  const headings: DocHeading[] = [];
+  const used = new Map<string, number>();
+  let fence: string | null = null;
+
+  text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .forEach((line, index) => {
+      const fenceMatch = FENCE.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (fence === null) fence = marker;
+        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+        return;
+      }
+      if (fence !== null) return;
+      const heading = HEADING.exec(line);
+      if (!heading) return;
+      const words = plainWords(heading[2]);
+      if (!words) return;
+      const base = words.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "part";
+      const count = (used.get(base) ?? 0) + 1;
+      used.set(base, count);
+      headings.push({ line: index + 1, level: heading[1].length, text: words, id: `doc-${base}${count > 1 ? `-${count}` : ""}` });
+    });
+  return headings;
+}

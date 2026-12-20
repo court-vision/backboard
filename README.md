@@ -103,10 +103,22 @@ Claude cannot start a chain or merge anything: only the owner can, from the scre
 
 ## The screen
 
-One page. The rows are on the left, nested, with status, plan progress and how many things are on
-you. The open row is on the right: its fields, what is on you, its merge chain, its plan, and the
-rest of its doc. A click anywhere on a row opens it. A link at the top narrows the list to rows
-with something on you.
+One page, in two panes that each scroll on their own. The rows are on the left, nested, with
+status, plan progress and how many things are on you. The open row is on the right: a header that
+stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
+the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
+The switch in the top bar narrows the list to rows with something on you, and counts those things.
+
+The divider between the panes drags (the arrow keys move it too, and a double-click puts it back),
+and **Hide list** in the row's header gives the row the whole width. The list's width, whether it
+is hidden, and which sections you opened or closed are kept in cookies of your browser
+(`src/lib/prefs.ts`), so the server draws every page the way you left it. They are how one browser
+shows the screen, not part of the project: nothing about them is stored with the rows. On a phone
+the screen shows one pane at a time: the list, or the open row with a way back to the list.
+
+The look is plain on purpose: one type family, hairlines, and colour only where it says something.
+A status is tinted by its word (On you, Done, and the idle ones: Later, Waiting, Not started) and
+always shown as the word a thread set. Light or dark follows the device.
 
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:
@@ -116,10 +128,10 @@ with the rows under it:
 - **Done**, closed: its status is the word Done, and so is that of every row under it.
 
 A row with live work under it is always under Live, so open work is never out of sight. A closed
-section's line counts its rows and says how much inside is on you. It opens by itself when the open
-row is in it, and in the view of what is on you every section is open. The two words are the only
-thing the screen reads into a status, and the connector's instructions tell threads to use them
-exactly.
+section's line counts its rows and says how much inside is on you. A section stays open or closed
+as you last left it. It opens by itself when the open row is in it, and in the view of what is on
+you every section is open. The two words are the only thing that decides where a row sits, and the
+connector's instructions tell threads to use them exactly.
 
 ### What you can change from the screen
 
@@ -146,16 +158,18 @@ of the row cannot quietly put it back:
   a new line when something new is on you.
 - A thread can write another status over your Done, because work can start again on your word in a
   thread. It is told that your mark stands unless you asked for that, and the row keeps a note of
-  what you marked and who changed it, which the screen shows under the status.
+  what you marked and who changed it, which the screen shows under the row's header.
 
 The merge chain's own lines ("Merge chain: ...") follow the chain and cannot be ticked.
 
 ### The merge chain on the screen
 
-The merge chain shows each step with its pull request, where it stands, what it does (the opening
-paragraph of its description, or failing that its title), the plan step it belongs to, and
-what each of its checks said the last time GitHub was read. When every step belongs to the same
-plan step, that is said once above the steps. A step GitHub was never read for says so. It has three buttons:
+The merge chain shows each step with its pull request, where it stands, its title, what it does
+(the opening paragraph of its description), the plan step it belongs to, and what each of its
+checks said the last time GitHub was read. A step that is done folds to one line, which opens. When
+every step belongs to the same plan step, that is said once above the steps. A step GitHub was
+never read for says so. When every step is in one owner's repositories, a pull request is named
+without the owner (`backend#242`). It has three buttons:
 
 - **Merge chain** starts it.
 - **Stop** holds it. What is merged stays merged.
@@ -220,19 +234,22 @@ bun run build
 | --- | --- |
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
-| `src/lib/doc.ts` | Finds the Plan section in a doc. |
+| `src/lib/doc.ts` | Finds the Plan section in a doc, and the headings of the rest. |
 | `src/lib/connector.ts`, `connector-auth.ts` | The six calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
+| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, the sections he opened. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
-| `src/components/board.tsx`, `chain.tsx` | The screen. |
+| `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
+| `src/components/split.tsx` | The two panes and the divider between them: the one part of the screen that runs in the browser. |
+| `src/app/globals.css` | The whole look. |
 
 ## Not built yet
 

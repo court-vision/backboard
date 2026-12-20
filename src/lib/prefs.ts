@@ -1,0 +1,65 @@
+import { SECTION_ORDER, type SectionName } from "./sections";
+
+/**
+ * How the owner left the screen laid out: how wide the list is, whether it is hidden, and which
+ * sections he opened or closed. Each is kept in a cookie of his browser, so the server draws the
+ * page the way he left it and nothing jumps when it loads. They belong to a browser, not to the
+ * project: nothing here is stored with the rows, and a thread never sees them.
+ *
+ * A cookie can hold anything, so every reader here falls back to the screen's own start.
+ */
+
+export const LIST_WIDTH_COOKIE = "bb_list";
+export const LIST_HIDDEN_COOKIE = "bb_hide";
+export const SECTIONS_COOKIE = "bb_sections";
+
+/** The list's width in pixels: how narrow and wide the divider lets it go, and where it starts. */
+export const LIST_WIDTH = { min: 280, max: 860, start: 540 } as const;
+/** The room the open row always keeps beside the list, in pixels. */
+export const ROW_MIN = 360;
+
+/**
+ * A width the list may have. `room` is how wide the list and the row are together, when that is
+ * known: the row keeps ROW_MIN of it, and the list never goes under its least width for that.
+ */
+export function clampListWidth(width: number, room?: number): number {
+  const most = room === undefined ? LIST_WIDTH.max : Math.max(LIST_WIDTH.min, Math.min(LIST_WIDTH.max, room - ROW_MIN));
+  if (!Number.isFinite(width)) return Math.min(LIST_WIDTH.start, most);
+  return Math.round(Math.max(LIST_WIDTH.min, Math.min(most, width)));
+}
+
+export function parseListWidth(value: string | undefined): number {
+  return value !== undefined && /^\d{1,5}$/.test(value) ? clampListWidth(Number(value)) : LIST_WIDTH.start;
+}
+
+export function parseListHidden(value: string | undefined): boolean {
+  return value === "1";
+}
+
+/** The sections the owner opened (true) or closed (false) himself. A section he never touched is not in it. */
+export type SectionChoices = Partial<Record<SectionName, boolean>>;
+
+const isSection = (name: string): name is SectionName => (SECTION_ORDER as string[]).includes(name);
+
+/** The cookie's form is `later-1_done-0`: a section's name, then 1 for open or 0 for closed. */
+export function parseSections(value: string | undefined): SectionChoices {
+  const choices: SectionChoices = {};
+  for (const part of (value ?? "").split("_")) {
+    const match = /^([a-z]+)-([01])$/.exec(part);
+    if (match && isSection(match[1])) choices[match[1]] = match[2] === "1";
+  }
+  return choices;
+}
+
+export function sectionsValue(choices: SectionChoices): string {
+  return SECTION_ORDER.flatMap((name) => (choices[name] === undefined ? [] : [`${name}-${choices[name] ? 1 : 0}`])).join("_");
+}
+
+/**
+ * Whether a section of the list is drawn open. The section that holds the open row is, so the row
+ * he is reading is never out of sight in the list. Otherwise it is as he left it, and a section he
+ * never touched starts as the screen has it: Live open, Later and Done closed.
+ */
+export function sectionOpen(name: SectionName, choices: SectionChoices, holdsOpenRow: boolean): boolean {
+  return holdsOpenRow || (choices[name] ?? name === "live");
+}
