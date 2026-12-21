@@ -18,6 +18,8 @@ nothing about Court Vision.
   because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
   total. Everything else in a doc is free text: rules, lessons, design notes. (A `## PR chain`
   list in a doc written before the merge chain existed is still shown as written.)
+- A fenced code block marked `d2` in a doc is drawn as a **diagram** (see "Diagrams" under The
+  screen). Everything else in a doc is shown as the markdown a thread wrote.
 - A thread **reads** its row's doc and the doc of every row above it, so a rule written once on a
   top row reaches every thread under it.
 - A thread **writes** to its own row and to its parent.
@@ -132,6 +134,31 @@ section's line counts its rows and says how much inside is on you. A section sta
 as you last left it. It opens by itself when the open row is in it, and in the view of what is on
 you every section is open. The two words are the only thing that decides where a row sits, and the
 connector's instructions tell threads to use them exactly.
+
+### Diagrams
+
+A fenced code block marked `d2` is drawn as a diagram, from the [D2](https://d2lang.com) language,
+where it stands in the doc. It is drawn on the server by D2's own WebAssembly build (`@d2lang/d2`)
+and put on the page as an SVG picture, so nothing a thread writes runs on the page or loads
+anything, as with raw HTML in a doc.
+
+- **The look is the screen's** (`LIGHT` and `DARK` in `src/lib/d2.ts`): the Neutral palette, in
+  Geist, light or dark with the device. Options passed to D2 win over a diagram's own config, so a
+  diagram cannot change its theme. The layout engine is D2's default (dagre) unless the diagram
+  names another.
+- **Size** (`SHOWN` in `src/lib/diagrams.ts`): at most 80% of the size D2 draws it, since D2's type
+  is large beside a doc's. A diagram may be wider than the doc's lines, up to the pane's width. One
+  wider than that shrinks to fit, down to 65%, and scrolls sideways past that.
+- **A diagram that does not draw** is shown as its source with D2's errors, by line.
+- **The connector says how a doc's diagrams came out**: `write` and `edit` answer with whether each
+  drew, D2's errors on the doc's own lines, and a note when one is too wide to see without
+  scrolling. The doc is saved either way. `read` returns a diagram as its source.
+- **Cost:** D2 runs in a process of its own (`scripts/draw-d2.mjs`), started on the first new
+  diagram and let go a minute after the last, so its memory (about 230 MB while it runs) goes back
+  to the machine and the server stays at its usual size. A drawing is kept by its source, so a doc
+  already seen is not drawn again until its diagram changes or the server restarts; a page whose
+  diagrams are new waits about half a second for them. A drawing that takes longer than 15 seconds
+  is given up, and the process with it.
 
 ### What you can change from the screen
 

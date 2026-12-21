@@ -92,7 +92,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -171,6 +171,23 @@ describe("the connector", () => {
     const missing = await call("read", { row: "one-trigger-runner", version: 9 });
     expect(missing.isError).toBe(true);
   });
+
+  test("a write or an edit says how the doc's diagrams came out, and saves the doc either way", async () => {
+    const made = await call("set", { title: "Draw it" });
+    expect(made.text).toContain('Created the row "draw-it"');
+    const wrote = await call("write", { row: "draw-it", body: "How it flows:\n\n```d2\ncron -> platform -> db\n```" });
+    expect(wrote.isError).toBe(false);
+    expect(wrote.text).toBe('The doc of "draw-it" is now version 1.\nIts diagram drew.');
+
+    const broke = await call("edit", { row: "draw-it", old: "platform -> db", new: "platform -> " });
+    expect(broke.isError).toBe(false);
+    expect(broke.text).toBe(
+      'The doc of "draw-it" is now version 2.\nThe diagram that opens on line 3 did not draw, so the screen shows its source and the error instead: line 4: connection missing destination.',
+    );
+    const read = await call("read", { row: "draw-it", above: false });
+    expect(read.text).toContain("```d2\ncron -> platform -> \n```");
+    await call("set", { row: "draw-it", archived: true });
+  }, 30_000);
 
   test("setting fields changes only what was passed, and empty values clear", async () => {
     const out = await call("set", { row: "find-and-fix-loops-elsewhere", status: "Done", waiting_on: "", on_you: [] });

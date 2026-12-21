@@ -625,6 +625,8 @@ a.row.sel:hover {
   overflow: auto;
   overscroll-behavior: contain;
   padding: 18px 28px 64px;
+  /* So a diagram can measure the room the pane gives it (see figure.diagram). */
+  container-type: inline-size;
 }
 /* Lines stay short enough to read however wide the pane is dragged. */
 .scroll > * {
@@ -899,6 +901,45 @@ a.row.sel:hover {
 }
 .md img {
   max-width: 100%;
+}
+/*
+ * A d2 block, drawn (markdown.tsx). The picture sits on a plate of its own, the color it is drawn
+ * on. It may be wider than the doc's lines, up to the pane's width; past that it shrinks, then scrolls.
+ */
+.md figure.diagram {
+  --diagram-room: min(100cqw, 980px);
+  width: fit-content;
+  max-width: var(--diagram-room);
+  margin: 10px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+}
+.md figure.diagram img {
+  display: block;
+  max-width: none;
+  height: auto;
+}
+.md figure.diagram.undrawn {
+  width: auto;
+  max-width: none;
+  overflow: visible;
+  border: 0;
+  background: none;
+}
+.md figure.diagram.undrawn pre {
+  margin-bottom: 6px;
+}
+.md figure.diagram figcaption {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.md figure.diagram .why {
+  color: var(--bad);
 }
 .md hr {
   margin: 18px 0;

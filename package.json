@@ -11,7 +11,9 @@
     "test": "bun test src"
   },
   "dependencies": {
+    "@d2lang/d2": "^0.5.0",
     "@modelcontextprotocol/server": "^2",
+    "geist": "^1.10.0",
     "mcp-handler": "^2.5.0",
     "next": "^16.5.1",
     "pg": "^8.23.1",
@@ -19,12 +21,17 @@
     "react-dom": "^19.2.3",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.5",
+    "unist-util-visit": "^5.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@modelcontextprotocol/client": "^2",
     "@types/bun": "^1.4.0",
+    "@types/hast": "^3.0.5",
+    "@types/mdast": "^4.0.4",
     "@types/node": "^22",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.2.8",
