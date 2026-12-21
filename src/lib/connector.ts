@@ -5,6 +5,7 @@ import { z } from "zod";
 import { advance, chainCounts, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, type Chain } from "./chain";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
+import { diagramReport } from "./diagrams";
 import { githubFromEnv, type GitHub } from "./github";
 import {
   docAt,
@@ -54,6 +55,12 @@ The doc
 A doc is markdown and yours to shape. One section has a fixed form, because the screen draws it:
 - "## Plan" is a checklist, one step per line: "- [ ] step", and "- [x] step" once it is done. The screen shows done of total as a bar. Tick a step with edit when it is done. Add a step with edit when the work grows.
 Everything else is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
+
+Diagrams
+A fenced code block marked d2 is drawn on the screen as a diagram, from the D2 language (https://d2lang.com). Draw one where a picture says it faster than prose: how services connect, the steps of a flow, what waits on what, how a design changes what runs now.
+- The screen gives every diagram its own look, light and dark, so leave colors, themes and fonts out. It is a picture: links, tooltips and icons do not show.
+- Keep it readable at the width of a doc: a dozen or so shapes, labels in the owner's words rather than names from the code, and "direction: down" for a long chain.
+- write and edit say whether each diagram drew. One that did not is shown as its source with D2's error, so fix it with edit. read returns a diagram as its source.
 
 The merge chain
 When the work ends in pull requests, declare them with chain instead of listing them in the doc. A chain is a small graph of steps, and each step is one pull request with:
@@ -202,9 +209,17 @@ function chainBlock(chain: Chain | null): string {
   return [head, ...lines].join("\n");
 }
 
-function saved(doc: Doc): string {
+async function saved(doc: Doc): Promise<string> {
   const bar = plan(doc);
-  return `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
+  const line = `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
+  // The doc is saved whatever its diagrams do; this only tells the thread how they came out.
+  let diagrams: string | null = null;
+  try {
+    diagrams = await diagramReport(doc.body);
+  } catch (error) {
+    console.error("backboard connector: the diagram report failed", error);
+  }
+  return diagrams ? `${line}\n${diagrams}` : line;
 }
 
 const BY = z
@@ -382,7 +397,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     async ({ row, body, if_version, by }) =>
       answer("write", async () => {
         const db = await getDb();
-        return saved(await writeDoc(db, { row, body, ifVersion: if_version, by }));
+        return await saved(await writeDoc(db, { row, body, ifVersion: if_version, by }));
       }),
   );
 
@@ -406,7 +421,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     async ({ row, old, new: replacement, by }) =>
       answer("edit", async () => {
         const db = await getDb();
-        return saved(await editDoc(db, { row, old, new: replacement, by }));
+        return await saved(await editDoc(db, { row, old, new: replacement, by }));
       }),
   );
 

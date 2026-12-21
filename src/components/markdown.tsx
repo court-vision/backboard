@@ -1,5 +1,9 @@
-import ReactMarkdown, { type Components, type Options } from "react-markdown";
+import type { Element } from "hast";
+import { MarkdownAsync, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+import type { Drawing } from "@/lib/d2";
+import { DIAGRAM_INDEX, DIAGRAM_TAG, remarkDiagrams, SHOWN } from "@/lib/diagrams";
 
 // A doc's own headings sit under the screen's headings, so they start one level down.
 const COMPONENTS: Components = {
@@ -34,20 +38,65 @@ function headingIds(anchors: ReadonlyMap<number, string>) {
   };
 }
 
+/**
+ * A d2 block of the doc, drawn. The picture is an image, so nothing in it runs or loads anything,
+ * and it follows the device's light or dark like the page. It may be wider than the doc's lines, up
+ * to the width of the pane; see SHOWN for how it is sized.
+ */
+export function Diagram({ drawing, source }: { drawing: Drawing | undefined; source: string }) {
+  if (drawing?.ok) {
+    const { width, height, src } = drawing;
+    const full = Math.round(width * SHOWN.full);
+    const narrowest = Math.round(width * SHOWN.narrowest);
+    return (
+      <figure className="diagram">
+        {/* eslint-disable-next-line @next/next/no-img-element -- a data URL drawn on the server; there is nothing for next/image to optimize */}
+        <img
+          src={src}
+          alt="Diagram"
+          width={width}
+          height={height}
+          style={{ width: `clamp(${narrowest}px, var(--diagram-room) - 2px, ${full}px)` }}
+        />
+      </figure>
+    );
+  }
+  const why = drawing?.source
+    ? "This diagram did not draw, so here is its source."
+    : "This diagram could not be drawn just now. It is tried again when the page is opened.";
+  return (
+    <figure className="diagram undrawn">
+      <pre>
+        <code>{source}</code>
+      </pre>
+      <figcaption>
+        <span className="why">{why}</span>
+        {drawing?.problems.map((problem, i) => (
+          <span key={i} className="mu">
+            {problem.line === undefined ? problem.message : `Line ${problem.line}: ${problem.message}`}
+          </span>
+        ))}
+      </figcaption>
+    </figure>
+  );
+}
+
 type Props = {
   children: string;
   /** Ids for headings, by the line each heading is on in `children`, counted from 1. */
   anchors?: ReadonlyMap<number, string>;
 };
 
-/** Markdown as a thread wrote it. Raw HTML in a doc is shown as text, never run. */
-export function Markdown({ children, anchors }: Props) {
-  const plugins: Options["remarkPlugins"] = anchors?.size ? [remarkGfm, headingIds(anchors)] : [remarkGfm];
-  return (
-    <div className="md">
-      <ReactMarkdown remarkPlugins={plugins} components={COMPONENTS}>
-        {children}
-      </ReactMarkdown>
-    </div>
-  );
+/** Markdown as a thread wrote it, with its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
+export async function Markdown({ children, anchors }: Props) {
+  const drawings: Drawing[] = [];
+  const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings)];
+  if (anchors?.size) plugins.push(headingIds(anchors));
+  const components = {
+    ...COMPONENTS,
+    [DIAGRAM_TAG]: ({ node }: { node?: Element }) => (
+      <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
+    ),
+  } as Components;
+  return <div className="md">{await MarkdownAsync({ children, remarkPlugins: plugins, components })}</div>;
 }
