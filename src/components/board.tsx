@@ -11,6 +11,7 @@ import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth,
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, search, type Place, type Query, type Result, type Term } from "@/lib/search";
 import { liveMark } from "@/lib/live";
+import { ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { FOUND_ID, viewQuery, type View } from "@/lib/view";
@@ -224,6 +225,7 @@ function SectionList({
   now: number;
 }) {
   const title = SECTION_TITLE[section.name];
+  const lines = ties(section.rows);
   return (
     <details className="section" open={startsOpen}>
       {/* In the view of what is on him every section is open, so a click there is not kept as his choice. */}
@@ -233,16 +235,23 @@ function SectionList({
         {section.name !== "live" && section.onYou > 0 && <span className="n">· {section.onYou} on you</span>}
       </summary>
       <div role="list" aria-label={`${title} rows`}>
-        {section.rows.map((row) => (
-          <div role="listitem" key={row.id}>
+        {section.rows.map((row, index) => (
+          <div role="listitem" aria-level={row.depth + 1} key={row.id}>
             {/* The whole row is the way in: one link around everything, with nothing inside it that looks like a link. */}
             <Link
               prefetch={false}
               href={href(row.id)}
-              className={`row${row.id === selected ? " sel" : ""}`}
+              className={`row${row.depth > 0 ? " sub" : ""}${row.id === selected ? " sel" : ""}`}
               aria-current={row.id === selected ? "true" : undefined}
-              style={{ "--in": `${row.depth * 18}px` } as React.CSSProperties}
+              style={{ "--depth": row.depth } as React.CSSProperties}
             >
+              {row.depth > 0 && (
+                <span className="ties" aria-hidden="true">
+                  {lines[index].map((tie, level) => (
+                    <i key={level} className={tie} />
+                  ))}
+                </span>
+              )}
               <span className="row-t">{row.title}</span>
               <span className="row-m">
                 <span className="row-s">
@@ -272,8 +281,8 @@ function SectionList({
               {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
               {onlyMine && row.onYou.length > 0 && (
                 <ul className="mine">
-                  {row.onYou.map((line, index) => (
-                    <li key={index}>{line}</li>
+                  {row.onYou.map((line, at) => (
+                    <li key={at}>{line}</li>
                   ))}
                 </ul>
               )}

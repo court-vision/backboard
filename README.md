@@ -132,7 +132,9 @@ so both find the same rows in the same order.
 
 One page, in two panes that each scroll on their own. The rows are on the left, nested, with
 status, plan progress, how long ago each changed and how many things are on you. A row whose merge
-chain is not finished has a small drawing of it and says where it stands. The open row is on the right: a header that
+chain is not chain is not finished has a small drawing of it and says where it stands. The rows under a row stand
+on a shade of their own with a lighter title, and a line ties them to it (`src/lib/nesting.ts`), so
+a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
 The switch in the top bar narrows the list to rows with something on you, and counts those things.
@@ -349,6 +351,7 @@ bun run build
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
+| `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
 | `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |

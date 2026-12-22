@@ -32,6 +32,10 @@
   --lnk: #141517;
   --fill: #45474c;
   --track: #dddddb;
+  --well: #f7f7f5;
+  --well-line: #e6e6e3;
+  --well-idle: #eaeae7;
+  --tie: #bdbebb;
   --lift: 2px 2px 0 #d4d5d3;
   --lift-pri: 2px 2px 0 #6e7177;
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -65,6 +69,10 @@
     --lnk: #eeeeec;
     --fill: #b6b9be;
     --track: #44464c;
+    --well: #1c1d20;
+    --well-line: #131416;
+    --well-idle: #2b2c31;
+    --tie: #666a71;
     --mark: #5f511f;
     --lift: 2px 2px 0 #0b0c0e;
     --lift-pri: 2px 2px 0 #6e7177;
@@ -628,16 +636,47 @@ details[open] > summary .car {
  * list 500px wide or more the same things sit in columns on one line.
  */
 .row {
+  /* How far a row under another one stands in, for each step of depth. */
+  --step: 22px;
+  --in: calc(var(--depth, 0) * var(--step));
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px 10px;
   align-items: center;
   padding: 9px 14px;
-  border-bottom: 1px solid var(--hair);
   color: inherit;
   text-decoration: none;
   /* Brought into view, a row stops below the two lines that stay at the top. */
   scroll-margin-top: calc(var(--find) + 38px);
+}
+/* The line over a row. The first one has the section's line over it, and the last one the list's under it. */
+.section [role="list"] {
+  border-bottom: 1px solid var(--hair);
+}
+.section [role="listitem"]:first-child > .row::before {
+  display: none;
+}
+.row::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  border-top: 1px solid var(--hair);
+  content: "";
+}
+/*
+ * A row under another one hangs from it, in three ways that say the same: it stands on a shade of
+ * its own, a line comes down from the row above it and turns in to it, and its title is lighter.
+ * The line over it starts where the row does, so a line from edge to edge starts another family.
+ */
+.row.sub {
+  --idle: var(--well-idle);
+  background: var(--well);
+}
+.row.sub::before {
+  left: calc(14px + var(--in));
+  border-color: var(--well-line);
 }
 a.row:hover {
   background: var(--idle);
@@ -656,11 +695,17 @@ a.row.sel:hover {
   grid-row: 1;
   min-width: 0;
   padding-left: var(--in, 0px);
-  font-weight: 500;
+  font-weight: 600;
   overflow-wrap: anywhere;
+}
+.row.sub .row-t {
+  font-weight: 400;
 }
 .row.sel .row-t {
   font-weight: 700;
+}
+.row.sub.sel .row-t {
+  font-weight: 600;
 }
 .row > .oy {
   grid-column: 2;
@@ -690,6 +735,43 @@ a.row.sel:hover {
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+/* The lines from a row to the rows under it (lib/nesting), one column for each step of depth. */
+.ties {
+  position: absolute;
+  inset: 0 auto 0 14px;
+  display: flex;
+  pointer-events: none;
+}
+.ties i {
+  position: relative;
+  width: var(--step);
+}
+.ties i::before,
+.ties i::after {
+  position: absolute;
+  left: 5px;
+  content: "";
+}
+.ties .past::before,
+.ties .branch::before {
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid var(--tie);
+}
+.ties .end::before {
+  top: 0;
+  height: 14px;
+  border-left: 1.5px solid var(--tie);
+}
+.ties .branch::after,
+.ties .end::after {
+  top: 13px;
+  width: 10px;
+  height: 7px;
+  border-bottom: 1.5px solid var(--tie);
+  border-left: 1.5px solid var(--tie);
+  border-bottom-left-radius: 5px;
 }
 /* Where the row's merge chain stands: the chain drawn small, then its status in words. */
 .rowc {
