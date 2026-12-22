@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { docHeadings, splitDoc } from "../doc";
+import { docBlocks, docHeadings, splitDoc } from "../doc";
 
 describe("splitDoc", () => {
   test("a doc with no fixed parts is all free text", () => {
@@ -112,5 +112,53 @@ describe("docHeadings", () => {
 
   test("a doc without headings has none", () => {
     expect(docHeadings("Just words.\n\n- a list")).toEqual([]);
+  });
+});
+
+describe("docBlocks", () => {
+  test("gives each piece with its line, the heading it is under, and its plain words", () => {
+    const blocks = docBlocks(
+      [
+        "A paragraph over",
+        "two **lines**.",
+        "",
+        "## Rules",
+        "- one [link](https://example.com)",
+        "  still one",
+        "- [x] ticked",
+        "- [ ] open",
+        "",
+        "| Name | Why |",
+        "| --- | --- |",
+        "| `D2` | drawn |",
+        "",
+        "> quoted",
+        "",
+        "---",
+        "```ts",
+        "## not a heading",
+        "",
+        "- not an item",
+        "```",
+      ].join("\n"),
+    );
+    expect(blocks.map(({ line, section, ticked, text }) => [line, section, ticked, text])).toEqual([
+      [1, null, null, "A paragraph over two lines."],
+      [4, "Rules", null, "Rules"],
+      [5, "Rules", null, "one link still one"],
+      [7, "Rules", true, "ticked"],
+      [8, "Rules", false, "open"],
+      [10, "Rules", null, "Name · Why"],
+      [12, "Rules", null, "D2 · drawn"],
+      [14, "Rules", null, "quoted"],
+      [17, "Rules", null, "## not a heading - not an item"],
+    ]);
+    expect(blocks.filter((block) => block.heading).map((block) => block.line)).toEqual([4]);
+    expect(blocks[2].source).toBe("- one [link](https://example.com) still one");
+  });
+
+  test("a code block that is never closed runs to the end, and an empty doc has no pieces", () => {
+    expect(docBlocks("words\n~~~\ncode\n\nmore").map((block) => block.text)).toEqual(["words", "code more"]);
+    expect(docBlocks("\n\n")).toEqual([]);
   });
 });

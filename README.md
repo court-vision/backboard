@@ -89,11 +89,12 @@ What it cannot see:
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with six calls:
+The connector is an MCP server at `/api/mcp` with seven calls:
 
 | Call | What it does |
 | --- | --- |
 | `tree` | Lists the rows, each parent followed by the rows under it. |
+| `search` | Finds rows by the words in them, best first, each with the places that match. See "Search" below. |
 | `read` | One row: its fields, its merge chain, its doc, and the doc of every row above it. |
 | `set` | Creates a row, or changes the fields passed: status, what it waits on, what is on the owner, its place. |
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
@@ -103,6 +104,30 @@ The connector is an MCP server at `/api/mcp` with six calls:
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
 
+Claude Code hands a session only the first 4,096 characters of a connector's instructions (measured
+2026-12-22), and `INSTRUCTIONS` is longer than that. The descriptions of the calls arrive whole. So
+what every thread has to know goes near the top of the instructions or on the call it is about.
+
+## Search
+
+One search (`src/lib/search.ts`) serves the owner's search field and the connector's `search` call,
+so both find the same rows in the same order.
+
+- **Where it looks:** a row's title and id, what it waits on, what is on the owner (the lines he
+  ticked off too), the newest version of its doc, and the pull requests of its merge chain. Archived
+  rows are found too, last, and marked as archived.
+- **What it matches:** words, not meaning. A word is found from the start of a word, with its other
+  endings (`merge` finds merged and merging), and part of a name counts (`alert user` finds
+  `OPS_ALERT_USER_IDS`). Words in double quotes are found side by side. Common words (the, what,
+  did) are left out.
+- **The order:** rows with the most of the words in one place first (one paragraph, list item, table
+  row or line on the owner, with the row's title and the heading above it counting too), then those
+  with them side by side, then those with them in the title. A row that lacks some of the words is
+  listed only when it has more of them together than any other, or when no row has them all, and it
+  says what it lacks.
+- **The cost:** a search reads every row and its newest doc and looks through them in the server. 46
+  rows with 620 KB of docs take about 50 milliseconds (measured 2026-12-22). There is no index to keep.
+
 ## The screen
 
 One page, in two panes that each scroll on their own. The rows are on the left, nested, with
@@ -110,6 +135,11 @@ status, plan progress and how many things are on you. The open row is on the rig
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
 The switch in the top bar narrows the list to rows with something on you, and counts those things.
+
+The field above the list searches as you type (see "Search" above). What it finds takes the list's
+place, with the lines that match, and a click opens the row at the best of them with the words
+marked. The search is part of the page's address (`?q=`), so it is still there after you open a row,
+press a button or reload. Empty the field, or press All rows or On you, to get the list back.
 
 The divider between the panes drags (the arrow keys move it too, and a double-click puts it back),
 and **Hide list** in the row's header gives the row the whole width. The list's width, whether it
@@ -261,8 +291,10 @@ bun run build
 | --- | --- |
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
-| `src/lib/doc.ts` | Finds the Plan section in a doc, and the headings of the rest. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The six calls, the instructions Claude gets, and the token check. |
+| `src/lib/doc.ts` | Finds the Plan section in a doc, the headings of the rest, and the pieces search looks through. |
+| `src/lib/search.ts` | Search: taking the words apart, finding and ordering rows, and cutting the passages to show. |
+| `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
@@ -275,7 +307,9 @@ bun run build
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
-| `src/components/split.tsx` | The two panes and the divider between them: the one part of the screen that runs in the browser. |
+| `src/components/results.tsx` | What a search found, and the marks on its words. |
+| `src/components/split.tsx` | The two panes and the divider between them. This and the search field are all of the screen that runs in the browser. |
+| `src/components/search-box.tsx` | The search field. |
 | `src/app/globals.css` | The whole look. |
 
 ## Not built yet

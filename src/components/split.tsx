@@ -6,8 +6,8 @@ import { clampListWidth, LIST_HIDDEN_COOKIE, LIST_WIDTH, LIST_WIDTH_COOKIE, pars
 import type { SectionName } from "@/lib/sections";
 
 /**
- * The screen's two panes: the list, a divider that drags, and the open row. This is the only part
- * of the screen that runs in the browser, and all it holds is how he laid the screen out: the
+ * The screen's two panes: the list, a divider that drags, and the open row. This and the search
+ * field run in the browser, and nothing else does. All this holds is how he laid the screen out: the
  * list's width, whether the list is hidden, where he scrolled it to and which sections he opened.
  *
  * The server draws every page from the cookies these are kept in, so a page loads the way he left
@@ -86,12 +86,14 @@ type Props = {
   /** The list's width and whether it is hidden, as the cookies said when the server drew the page. */
   width: number;
   hidden: boolean;
+  /** The search the list shows the results of. Empty when it shows the rows. */
+  search: string;
   list: React.ReactNode;
   /** The open row. */
   children: React.ReactNode;
 };
 
-export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }: Props) {
+export function Split({ width: drawnWidth, hidden: drawnHidden, search, list, children }: Props) {
   const width = useSyncExternalStore(watch, widthNow, () => drawnWidth);
   const hidden = useSyncExternalStore(watch, hiddenNow, () => drawnHidden);
   const main = useRef<HTMLDivElement>(null);
@@ -106,6 +108,15 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
     el.scrollTop = scrolledTo();
     el.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
   }, [hidden]);
+
+  // Another search is another list, so it starts at its top. The first one drawn keeps where he was:
+  // he may have just opened a row from it.
+  const searched = useRef(search);
+  useLayoutEffect(() => {
+    if (searched.current === search) return;
+    searched.current = search;
+    if (pane.current) pane.current.scrollTop = 0;
+  }, [search]);
 
   /** A width the list may have in the window as it is now. */
   const fit = (wanted: number) => clampListWidth(wanted, main.current ? main.current.clientWidth - DIVIDER : undefined);

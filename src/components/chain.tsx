@@ -1,7 +1,11 @@
 import { checkLabel, type Verdict } from "@/lib/checks";
 import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
+import type { Term } from "@/lib/search";
+import { FOUND_ID, type View } from "@/lib/view";
 
 import { LocalTime } from "./local-time";
+import { Marked } from "./results";
+import { ViewFields } from "./view-fields";
 
 const STATE: Record<StepState, string> = {
   pending: "Waits for the steps before it",
@@ -47,6 +51,11 @@ type Props = {
   hasWebhook: boolean;
   /** What went wrong with the last button press, if anything. */
   problem?: string;
+  view: View;
+  /** The words of the search, to mark in what each pull request does. */
+  terms: Term[];
+  /** The step that answers the search best, by its place in the chain. */
+  found?: number;
 };
 
 type Namer = (step: Step) => string;
@@ -78,7 +87,7 @@ function standing(step: Step, chain: Chain, name: Namer): string {
 }
 
 /** A row's merge chain: where it stands, its buttons, and its steps with where each stands. */
-export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
+export function ChainSection({ chain, canRun, hasWebhook, problem, view, terms, found }: Props) {
   const total = chain.steps.length;
   const done = chain.steps.filter((step) => step.state === "done").length;
   const finished = done === total;
@@ -112,6 +121,7 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
         {canRun && !finished && (
           <form className="acts" method="post" action="/api/chain">
             <input type="hidden" name="row" value={chain.rowId} />
+            <ViewFields view={view} />
             {!started && (
               <button className="btn pri" type="submit" name="do" value="start">Merge chain</button>
             )}
@@ -136,19 +146,19 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
       )}
 
       <ol className="box steps">
-        {chain.steps.map((step) => (
-          <li key={step.key} className="step">
+        {chain.steps.map((step, index) => (
+          <li key={step.key} className="step" id={index === found ? FOUND_ID : undefined}>
             {/* A step that is done folds to one line. Any other step is open, with what its pull request does and what it waits for. */}
-            <details open={step.state !== "done"}>
+            <details open={step.state !== "done" || index === found}>
               <summary>
                 <span className="car" aria-hidden="true" />
                 <a className="mono" href={prUrl(step)} rel="noreferrer noopener" title={prName(step)}>{name(step)}</a>
                 <span className={`chip ${TONE[step.state] ?? "t-go"}`}>{standing(step, chain, name)}</span>
-                {step.title && <span className="step-t">{step.title}</span>}
+                {step.title && <span className="step-t"><Marked text={step.title} terms={terms} /></span>}
               </summary>
               <div className="step-b">
                 {/* What the pull request does, in its own words: the opening of its description. */}
-                {step.summary && <p className="summary">{step.summary}</p>}
+                {step.summary && <p className="summary"><Marked text={step.summary} terms={terms} /></p>}
                 <dl className="checks sm">
                   {step.plan && !onePlan && (
                     <>

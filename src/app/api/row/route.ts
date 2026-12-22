@@ -4,6 +4,7 @@ import { currentUser, fromAnotherSite } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { baseUrl } from "@/lib/github-oauth";
 import { ownerMove, UserError, type OwnerMove } from "@/lib/store";
+import { viewFrom, viewParams } from "@/lib/view";
 
 // The owner's moves on a row, from the screen: mark it Done or undo that, tick off a line that is
 // on him or put it back. What each does, and why these four and no others, is at ownerMove.
@@ -26,8 +27,8 @@ export async function POST(request: Request) {
 
   const form = await request.formData();
   const row = String(form.get("row") ?? "");
-  // The list stays as it was: all rows, or only those with something on the owner.
-  const query = new URLSearchParams(form.get("on") === "you" ? { on: "you" } : {});
+  // The list stays as it was: narrowed or not, and with his search.
+  const query = viewParams(viewFrom((name) => form.get(name)));
   const back = () => NextResponse.redirect(`${base}/${row ? `r/${encodeURIComponent(row)}` : ""}${query.size ? `?${query}` : ""}`, 303);
   if (!row) return back();
 

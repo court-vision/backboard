@@ -6,6 +6,7 @@ import { getDb } from "@/lib/db";
 import { githubFromEnv } from "@/lib/github";
 import { baseUrl } from "@/lib/github-oauth";
 import { UserError } from "@/lib/store";
+import { viewFrom, viewParams } from "@/lib/view";
 
 // The screen's three buttons on a row's merge chain: start it, stop it, or read GitHub again.
 // The owner's moves on the row itself are in ../row.
@@ -29,8 +30,12 @@ export async function POST(request: Request) {
   const form = await request.formData();
   const row = String(form.get("row") ?? "");
   const action = String(form.get("do") ?? "");
-  const back = (problem?: string) =>
-    NextResponse.redirect(`${base}/r/${encodeURIComponent(row)}${problem ? `?chain=${problem}` : ""}`, 303);
+  const back = (problem?: string) => {
+    // The list stays as it was: narrowed or not, and with his search.
+    const query = viewParams(viewFrom((name) => form.get(name)));
+    if (problem) query.set("chain", problem);
+    return NextResponse.redirect(`${base}/r/${encodeURIComponent(row)}${query.size ? `?${query}` : ""}`, 303);
+  };
   if (!row) return NextResponse.redirect(`${base}/`, 303);
 
   const db = await getDb();

@@ -78,17 +78,21 @@ describe("the token check", () => {
 });
 
 describe("the connector", () => {
-  test("hands Claude the instructions and exactly six calls", async () => {
+  test("hands Claude the instructions and exactly seven calls", async () => {
     expect(client.getServerVersion()?.name).toBe("backboard");
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "read", "set", "tree", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "read", "search", "set", "tree", "write"]);
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.tree.annotations?.readOnlyHint).toBe(true);
     expect(byName.read.annotations?.readOnlyHint).toBe(true);
     expect(byName.set.annotations?.readOnlyHint).toBe(false);
     expect((byName.set.inputSchema.properties as Record<string, unknown>).on_you).toBeDefined();
     expect(byName.read.inputSchema.required).toEqual(["row"]);
+    expect(byName.search.annotations?.readOnlyHint).toBe(true);
+    expect(byName.search.inputSchema.required).toEqual(["query"]);
+    // A session of Claude Code is handed only the first 4,096 characters of the text, so what sends a thread to search has to be in them.
+    expect(INSTRUCTIONS.slice(0, 4096)).toContain("Search before you ask the owner");
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
@@ -126,6 +130,19 @@ describe("the connector", () => {
       body: "Rules the owner set go here.\n\n## Plan\n\n- [x] The bus\n- [ ] Timed events\n- [ ] Loops elsewhere\n\n## Rules\n\nNo no-op calls.",
     });
     expect(wrote.text).toBe('The doc of "one-trigger-runner" is now version 1 (plan 1 of 3).');
+
+    const found = await call("search", { query: "no-op calls" });
+    expect(found.isError).toBe(false);
+    expect(found.text).toContain("1 row. Each shows");
+    expect(found.text).toContain("- one-trigger-runner: One trigger runner [In progress]\n    Rules: No no-op calls.");
+    expect((await call("search", { query: "flush loops" })).text).toContain(
+      "- find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting; under one-trigger-runner]\n    On you: Rule on the two flush loops",
+    );
+    const closest = await call("search", { query: "flush loops zebra" });
+    expect(closest.text).toContain("No row has all of the words");
+    expect(closest.text).toContain("    does not have: zebra");
+    expect((await call("search", { query: "zebra" })).text).toContain("No row has any of these words: zebra.");
+    expect((await call("search", { query: "x" })).isError).toBe(true);
 
     await call("write", { row: "find-and-fix-loops-elsewhere", body: "## PR chain\n\n1. court-vision/backend#1 the thing (draft)" });
 

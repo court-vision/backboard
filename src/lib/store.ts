@@ -233,6 +233,12 @@ async function latestDoc(db: Sql, rowId: string): Promise<Doc | null> {
   return record ? toDoc(record) : null;
 }
 
+/** The newest doc of every row that has one, by the row's id. */
+export async function latestDocs(db: Sql): Promise<Map<string, Doc>> {
+  const records = await db.query<DocRecord>(LATEST_DOCS);
+  return new Map(records.map((record) => [record.row_id, toDoc(record)]));
+}
+
 /** One stored version of a row's doc, or null when there is no such version. */
 export async function docAt(db: Sql, rowId: string, version: number): Promise<Doc | null> {
   const [record] = await db.query<DocRecord>(`select * from docs where row_id = $1 and version = $2`, [
