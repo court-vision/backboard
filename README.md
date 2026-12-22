@@ -125,14 +125,29 @@ so both find the same rows in the same order.
   with them side by side, then those with them in the title. A row that lacks some of the words is
   listed only when it has more of them together than any other, or when no row has them all, and it
   says what it lacks.
-- **The cost:** a search reads every row and its newest doc and looks through them in the server. 46
-  rows with 620 KB of docs take about 50 milliseconds (measured 2026-12-22). There is no index to keep.
+
+**On the screen it runs in the browser**, so that every key is answered at once. An open tab keeps a
+copy of everything above (`src/lib/text-copy.ts`), taken from `/api/text`, and looks words up in an
+index made from it. When a row or a doc is written, the server says so over the connection that
+follows a chain (see "The merge chain"), and the tab asks for the rows that changed. Until the copy is
+there, and in a browser that cannot get it, the server searches, about half a second after a pause.
+Threads always search on the server (`src/lib/search-text.ts`), in the rows as they are at that moment.
+
+Measured 2026-12-22 in Chromium, on a copy of the project's 46 rows with 620 KB of docs:
+
+| | The rows as they are | Ten times the text |
+| --- | --- | --- |
+| From the key to the results on the screen, median and slowest | 8 and 25 ms | 11 and 40 ms |
+| The copy, as it is sent when a tab opens | 0.28 MB | about 2.8 MB |
+
+The size of the copy is what this way costs, and what to look at first when the rows grow many times
+over. Nothing about search is stored: the copy and the index live in memory and are made again.
 
 ## The screen
 
 One page, in two panes that each scroll on their own. The rows are on the left, nested, with
 status, plan progress, how long ago each changed and how many things are on you. A row whose merge
-chain is not chain is not finished has a small drawing of it and says where it stands. The rows under a row stand
+chain is not finished has a small drawing of it and says where it stands. The rows under a row stand
 on a shade of their own with a lighter title, and a line ties them to it (`src/lib/nesting.ts`), so
 a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
@@ -141,8 +156,8 @@ The switch in the top bar narrows the list to rows with something on you, and co
 
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
-marked. The search is part of the page's address (`?q=`), so it is still there after you open a row,
-press a button or reload. Empty the field, or press All rows or On you, to get the list back.
+marked. A moment after you stop typing, the search is part of the page's address (`?q=`), so it is
+still there after you open a row, press a button or reload. Empty the field, or press All rows or On you, to get the list back.
 
 Beside the field is the order of the rows (`src/lib/sort.ts`): the order threads put them in, last
 updated, longest untouched, newest, oldest, by title either way, or most on you. A row always stays
@@ -338,7 +353,9 @@ bun run build
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
 | `src/lib/doc.ts` | Finds the Plan section in a doc, the headings of the rest, and the pieces search looks through. |
-| `src/lib/search.ts` | Search: taking the words apart, finding and ordering rows, and cutting the passages to show. |
+| `src/lib/search.ts` | Search: taking the words apart, the index, finding and ordering rows, and cutting the passages to show. It runs in the browser and on the server. |
+| `src/lib/search-text.ts`, `src/app/api/text` | The text a search looks in, read from the database, and sending a tab the part it does not have. |
+| `src/lib/text-copy.ts` | A tab's copy of that text, and its index. |
 | `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
 | `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
@@ -347,7 +364,7 @@ bun run build
 | `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in. |
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
-| `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved. |
+| `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
@@ -360,8 +377,8 @@ bun run build
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
-| `src/components/results.tsx` | What a search found, and the marks on its words. |
-| `src/components/split.tsx`, `search-box.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What runs in the browser: the two panes and the divider between them, the search field, the order of the list, the links from the graph to a step, and following a chain that moves. |
+| `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
+| `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |
 | `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
 | `src/app/globals.css` | The whole look. |
 

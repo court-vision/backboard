@@ -5,12 +5,17 @@
  * it says so here and each open screen (see app/api/live) draws itself again.
  * Nothing polls.
  *
+ * It also tells them that a row or its doc was written, so that the copy of
+ * the text a screen searches in (see lib/text-copy) is brought up to date.
+ *
  * It reaches the screens this process holds, which is all of them: Backboard
  * runs as one process. A screen that lost its connection, as on a deploy,
  * connects again by itself and draws once if it missed something.
  */
 
-type Listener = (rowId: string) => void;
+/** What happened to a row: its merge chain moved, or what it says was written. A chain's move changes what it says too. */
+export type Change = "chain" | "text";
+type Listener = (rowId: string, change: Change) => void;
 
 // Next.js bundles each route on its own, so a variable of this module could exist more than once
 // in the process. The one on globalThis does not.
@@ -19,6 +24,8 @@ type Shared = {
   /** This process, and how many moves it has told of. Together they are the mark. */
   process: string;
   moves: number;
+  /** How many times what a row says changed: the moves, and every write of a row or a doc. */
+  writes: number;
   /** The connections that are open, each as the function that ends it. */
   open: Set<() => void>;
   /** The host asked this process to stop. */
@@ -28,7 +35,7 @@ type Shared = {
 function shared(): Shared {
   const holder = globalThis as typeof globalThis & { __backboardLive?: Shared };
   if (!holder.__backboardLive) {
-    const made: Shared = { listeners: new Set(), process: Date.now().toString(36), moves: 0, open: new Set(), stopping: false };
+    const made: Shared = { listeners: new Set(), process: Date.now().toString(36), moves: 0, writes: 0, open: new Set(), stopping: false };
     holder.__backboardLive = made;
     process.once("SIGTERM", () => {
       made.stopping = true;
@@ -64,20 +71,36 @@ export function liveMark(): string {
   return `${process}-${moves}`;
 }
 
-/** A row's chain moved. Called once the move can be read. */
-export function announce(rowId: string): void {
-  shared().moves += 1;
+/** The same for the text of the rows, by which a screen knows whether its copy is the newest. */
+export function textMark(): string {
+  const { process, writes } = shared();
+  return `${process}-${writes}`;
+}
+
+function tell(rowId: string, change: Change): void {
+  shared().writes += 1;
   for (const listener of shared().listeners) {
     // One screen whose connection broke must not stop the chain that is moving, nor the other screens.
     try {
-      listener(rowId);
+      listener(rowId, change);
     } catch (error) {
-      console.error("backboard: a screen could not be told that a chain moved", error);
+      console.error("backboard: a screen could not be told of a change", error);
     }
   }
 }
 
-/** Calls `listener` for every chain that moves, until the returned function is called. */
+/** A row's chain moved. Called once the move can be read. */
+export function announce(rowId: string): void {
+  shared().moves += 1;
+  tell(rowId, "chain");
+}
+
+/** A row or its doc was written. Called once what was written can be read. */
+export function announceText(rowId: string): void {
+  tell(rowId, "text");
+}
+
+/** Calls `listener` for every change, until the returned function is called. */
 export function follow(listener: Listener): () => void {
   const { listeners } = shared();
   listeners.add(listener);

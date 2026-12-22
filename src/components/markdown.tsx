@@ -1,12 +1,11 @@
-import type { Element, ElementContent, Root as HtmlRoot } from "hast";
+import type { Element } from "hast";
 import type { Root, RootContent, Text } from "mdast";
 import { MarkdownAsync, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { EXIT, SKIP, visit } from "unist-util-visit";
+import { EXIT, visit } from "unist-util-visit";
 
 import type { Drawing } from "@/lib/d2";
 import { DIAGRAM_INDEX, DIAGRAM_TAG, remarkDiagrams, SHOWN } from "@/lib/diagrams";
-import { stretches, type Term } from "@/lib/search";
 import { FOUND_ID } from "@/lib/view";
 
 // A doc's own headings sit under the screen's headings, so they start one level down.
@@ -61,24 +60,6 @@ function foundHere(line: number) {
   };
 }
 
-/** Marks the words of a search wherever the doc shows them. */
-function marked(terms: Term[]) {
-  return () => (tree: HtmlRoot) => {
-    visit(tree, "text", (node, index, parent) => {
-      if (!parent || index === undefined) return;
-      const parts = stretches(node.value, terms);
-      if (!parts.some((part) => part.hit)) return;
-      const made: ElementContent[] = parts.map((part) =>
-        part.hit
-          ? { type: "element", tagName: "mark", properties: {}, children: [{ type: "text", value: part.text }] }
-          : { type: "text", value: part.text },
-      );
-      parent.children.splice(index, 1, ...made);
-      return [SKIP, index + made.length];
-    });
-  };
-}
-
 /**
  * A d2 block of the doc, drawn. The picture is an image, so nothing in it runs or loads anything,
  * and it follows the device's light or dark like the page. It may be wider than the doc's lines, up
@@ -126,14 +107,12 @@ type Props = {
   children: string;
   /** Ids for headings, by the line each heading is on in `children`, counted from 1. */
   anchors?: ReadonlyMap<number, string>;
-  /** The words of a search, to mark in it. */
-  terms?: Term[];
   /** The line of the piece that answers the search best, counted from 1. */
   found?: number;
 };
 
 /** Markdown as a thread wrote it, with its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
-export async function Markdown({ children, anchors, terms = [], found }: Props) {
+export async function Markdown({ children, anchors, found }: Props) {
   const drawings: Drawing[] = [];
   const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings)];
   if (anchors?.size) plugins.push(headingIds(anchors));
@@ -144,5 +123,5 @@ export async function Markdown({ children, anchors, terms = [], found }: Props) 
       <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
     ),
   } as Components;
-  return <div className="md">{await MarkdownAsync({ children, remarkPlugins: plugins, rehypePlugins: terms.length ? [marked(terms)] : [], components })}</div>;
+  return <div className="md" data-words>{await MarkdownAsync({ children, remarkPlugins: plugins, components })}</div>;
 }

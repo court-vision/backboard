@@ -83,7 +83,7 @@ function rememberScroll(top: number): void {
   }
 }
 
-/** A list in a new order is read from its top, not from where the old one was scrolled to. */
+/** A list in a new order, or of another search, is read from its top, not from where the old one was scrolled to. */
 export function listToTop(): void {
   document.getElementById(LIST_ID)?.scrollTo({ top: 0 });
 }
@@ -92,14 +92,12 @@ type Props = {
   /** The list's width and whether it is hidden, as the cookies said when the server drew the page. */
   width: number;
   hidden: boolean;
-  /** The search the list shows the results of. Empty when it shows the rows. */
-  search: string;
   list: React.ReactNode;
   /** The open row. */
   children: React.ReactNode;
 };
 
-export function Split({ width: drawnWidth, hidden: drawnHidden, search, list, children }: Props) {
+export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }: Props) {
   const width = useSyncExternalStore(watch, widthNow, () => drawnWidth);
   const hidden = useSyncExternalStore(watch, hiddenNow, () => drawnHidden);
   const main = useRef<HTMLDivElement>(null);
@@ -112,17 +110,9 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, search, list, ch
     const el = pane.current;
     if (!el || hidden || el.clientHeight === 0) return;
     el.scrollTop = scrolledTo();
-    el.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+    // While he searches, the list is still in the page behind what was found, with the open row in it.
+    el.querySelector('[aria-current="true"]:not([hidden] *)')?.scrollIntoView({ block: "nearest" });
   }, [hidden]);
-
-  // Another search is another list, so it starts at its top. The first one drawn keeps where he was:
-  // he may have just opened a row from it.
-  const searched = useRef(search);
-  useLayoutEffect(() => {
-    if (searched.current === search) return;
-    searched.current = search;
-    if (pane.current) pane.current.scrollTop = 0;
-  }, [search]);
 
   /** A width the list may have in the window as it is now. */
   const fit = (wanted: number) => clampListWidth(wanted, main.current ? main.current.clientWidth - DIVIDER : undefined);

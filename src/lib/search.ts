@@ -1,20 +1,14 @@
-import { allSteps, prName, type Step } from "./chain";
-import type { Sql } from "./db";
-import { docBlocks, splitDoc } from "./doc";
-import { latestDocs, listRows, type Doc, type TreeRow } from "./store";
 import { MAX_QUERY } from "./view";
 
 /**
- * Finding rows by the words in them. The screen's search box and the connector's search call both
- * go through here, so the owner and a thread find the same rows in the same order.
+ * Finding rows by the words in them. The screen searches here, in the browser, over a copy of the
+ * text (lib/text-copy), and the connector's search call searches here, on the server, over the same
+ * text (lib/search-text). So the owner and a thread find the same rows in the same order, and
+ * nothing in this file may need a server or a page.
  *
- * It looks in everything a row says: its title, what it waits on, what is on the owner (the lines
- * he ticked off too), the newest version of its doc, and the pull requests of its merge chain. It
- * reads words and not meaning: a row is found by what is written in it.
- *
- * Every search reads all rows and their docs and looks through them here. That is the simplest
- * thing that can find part of a name (`backend#226`, `OPS_ALERT_USER_IDS`) as well as a word, and a
- * project's rows are small enough for it.
+ * It reads words and not meaning: a row is found by what is written in it. A search takes about a
+ * millisecond, because the text is looked through once, when it is added, and each search only looks
+ * at the places its words are in.
  */
 
 /** One word or quoted phrase of a search. */
@@ -25,6 +19,10 @@ export type Term = {
   find: RegExp;
   /** Finds it only as it was typed, as whole words. */
   exact: RegExp;
+  /** Every place that has the term has a word that starts with this: its longest run of letters and digits, in lower case. */
+  key: string;
+  /** Whether the reverse is true as well, so that the index alone says where the term is. Not for a phrase, a name such as backend#226, or a number. */
+  plain: boolean;
 };
 
 export type Query = {
@@ -50,12 +48,36 @@ export type Passage = {
   place: Place;
 };
 
-export type Result = {
-  row: TreeRow;
+/** One piece of a row's text: a paragraph, a list item, a table row, a line on the owner. */
+export type Piece = Passage & {
+  /** What the search looks in besides the text, where the row holds more than it shows, such as where a link goes. */
+  source?: string;
+  /** The heading it is under. Words there count for it, because the reader sees it beside the piece. */
+  under: string;
+};
+
+/** What a search shows of a row. */
+export type FoundRow = {
+  id: string;
+  title: string;
+  status: string;
+  /** How many lines are on the owner. */
+  onYou: number;
+  updatedAt: string;
+};
+
+/** Everything one row says, ready to be searched. */
+export type RowText = {
+  row: FoundRow;
   /** The rows above it, top first. */
-  above: TreeRow[];
+  above: { id: string; title: string }[];
   /** Off the list, itself or with a row above it. */
   archived: boolean;
+  /** Everything it says besides its title, in the order the screen shows it. */
+  pieces: Piece[];
+};
+
+export type Result = Omit<RowText, "pieces"> & {
   /** The pieces that answer the search best, best first. Empty when only the title does. */
   passages: Passage[];
   /** The words of the search the row does not have, as they were typed. */
@@ -74,6 +96,9 @@ const COMMON = new Set(
 );
 
 const LETTER = "[\\p{L}\\p{N}]";
+const WORDS = new RegExp(`${LETTER}+`, "gu");
+/** The words of a text, in lower case. */
+const wordsOf = (text: string): string[] => text.toLowerCase().match(WORDS) ?? [];
 
 /**
  * A word without its ending, so that "pricing" also finds "price" and "queries" finds "query". It is
@@ -103,8 +128,11 @@ function term(words: string, phrase: boolean): Term {
   const wordEnd = new RegExp(`${LETTER}$`, "u");
   // A number is never the start of a longer number: #24 does not find #244.
   const rest = wordEnd.test(looked) ? `${/\d$/.test(looked) ? "(?!\\d)" : ""}${LETTER}*` : "";
+  const runs = wordsOf(looked);
   return {
     words,
+    key: runs.reduce((longest, run) => (run.length > longest.length ? run : longest), ""),
+    plain: [looked, words].every((each) => wordsOf(each)[0] === each.toLowerCase()) && !/\d$/.test(looked),
     find: new RegExp(`${start}${pattern(looked)}${rest}`, "giu"),
     exact: new RegExp(`${start}${pattern(words)}${wordEnd.test(words) ? `(?!${LETTER})` : ""}`, "iu"),
   };
@@ -153,42 +181,10 @@ function count(bits: number): number {
 }
 
 /** The label of a passage that is a heading of the doc. */
-const SECTION = "Section";
+export const SECTION = "Section";
 
-type Piece = Passage & {
-  /** What the search looks in. More than the text where the row holds more than it shows, such as where a link goes. */
-  source: string;
-  /** The heading it is under. Words there count for it, because the reader sees it beside the piece. */
-  under: string;
-};
-
-/** Everything a row says besides its title, in the order the screen shows it. */
-function pieces(row: TreeRow, doc: Doc | undefined, steps: Step[]): Piece[] {
-  const plain = (part: Place["part"], label: string, texts: string[]): Piece[] =>
-    texts.map((text, at) => ({ label, text, source: text, under: "", place: { part, at } }));
-  const out = [
-    ...plain("waiting", "Waiting on", row.waitingOn ? [row.waitingOn] : []),
-    ...plain("on-you", "On you", row.onYou),
-    ...plain("ticked", "Ticked off", row.ticked.map((entry) => entry.line)),
-    ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary].filter(Boolean).join(" · "))),
-  ];
-  const parts = doc ? splitDoc(doc.body) : null;
-  for (const [part, heading] of [["chain", "PR chain"], ["plan", "Plan"], ["doc", null]] as const) {
-    const text = part === "doc" ? parts?.rest : parts?.[part];
-    for (const block of text ? docBlocks(text) : []) {
-      const section = heading ?? block.section;
-      const state = block.ticked === null ? "" : block.ticked ? ", done" : ", not done";
-      out.push({
-        label: block.heading ? SECTION : `${section ?? "Doc"}${state}`,
-        text: block.text,
-        source: block.source,
-        under: section ?? "",
-        place: { part, at: block.line },
-      });
-    }
-  }
-  return out;
-}
+/** A piece that has words of the search, with which of them, as bits. */
+type Hit = { piece: Piece; own: number; exact: number };
 
 type Scored = Omit<Result, "missing"> & {
   /** Every term the row has, wherever it is. */
@@ -199,24 +195,18 @@ type Scored = Omit<Result, "missing"> & {
   rank: number[];
 };
 
-function score(row: TreeRow, all: Piece[], { terms, together: phrase }: Query): Omit<Scored, "above" | "archived"> | null {
-  const named = [row.title, row.id];
-  const title = hits(named, terms);
-  let has = title;
-  let exact = hits(named, terms, "exact");
-  const beside = (text: string) => (phrase && text.search(phrase) !== -1 ? 1 : 0);
-  const found: { piece: Piece; own: number; exact: number; together: number; beside: number }[] = [];
-  for (const piece of all) {
-    const texts = piece.source === piece.text ? [piece.text] : [piece.text, piece.source];
-    const own = hits(texts, terms);
-    if (own === 0) continue;
-    const typed = hits(texts, terms, "exact");
+/** `title` is what the row's title and id have, `hit` the pieces that have something, and `under` says which terms a heading has. */
+function score({ row, above, archived }: RowText, title: Omit<Hit, "piece">, hit: Hit[], under: (heading: string) => number, { terms, together: phrase }: Query): Scored {
+  const every = (1 << terms.length) - 1;
+  const beside = (text: string, own: number) => (phrase && own === every && text.search(phrase) !== -1 ? 1 : 0);
+  let has = title.own;
+  let exact = title.exact;
+  const found = hit.map(({ piece, own, exact: typed }) => {
     has |= own;
     exact |= typed;
     // What the reader sees with a piece counts for it: the row's title, and the heading it is under.
-    found.push({ piece, own, exact: count(typed), together: count(own | title | hits([piece.under], terms)), beside: beside(piece.text) });
-  }
-  if (has === 0) return null;
+    return { piece, own, exact: count(typed), together: count(own | title.own | under(piece.under)), beside: beside(piece.text, own) };
+  });
   const isHeading = ({ piece }: (typeof found)[number]) => (piece.label === SECTION ? 1 : 0);
   // Equals keep their order, which is the order the screen shows the pieces in. A heading goes after what is under it.
   found.sort(
@@ -235,22 +225,24 @@ function score(row: TreeRow, all: Piece[], { terms, together: phrase }: Query): 
     shown.push(each);
     covered |= each.own;
   }
-  const together = best ? best.together : count(title);
+  const together = best ? best.together : count(title.own);
   return {
     row,
+    above,
+    archived,
     has,
     together,
     passages: shown.map(({ piece: { label, text, source, place } }) => ({
       label,
       // The words may be only in what the screen leaves out. Then the passage is shown as it was written.
-      text: hits([text], terms) === 0 ? source : text,
+      text: source !== undefined && hits([text], terms) === 0 ? source : text,
       place,
     })),
     rank: [
       together,
-      Math.max(count(title), best ? count(best.own) : 0),
-      Math.max(beside(row.title), best ? best.beside : 0),
-      count(title),
+      Math.max(count(title.own), best ? count(best.own) : 0),
+      Math.max(beside(row.title, title.own), best ? best.beside : 0),
+      count(title.own),
       count(exact),
       best ? found.filter((each) => each.together === best.together).length : 0,
       Date.parse(row.updatedAt),
@@ -265,38 +257,113 @@ function byRank(a: Scored, b: Scored): number {
 }
 
 /**
- * The rows that answer a search, best first: those with the most words in one place, and of those
- * the ones that have them side by side, then the ones that have them in the title. Archived rows
- * come last.
- *
- * A row answers when it has every word, or when it has several together and no row has more. The
- * second is for a search of many words, where the right row says it in one line but lacks a word
- * that some long doc happens to have. When no row has every word, those with the most stand in.
+ * The text of the rows, and for each word in it the pieces it is in. Rows are added in the order of
+ * the list, which is the order rows that answer a search equally well are found in.
  */
-export async function search(db: Sql, query: Query): Promise<Result[]> {
-  const [rows, docs, steps] = await Promise.all([listRows(db, { includeArchived: true }), latestDocs(db), allSteps(db)]);
-  const { terms } = query;
-  const scored: Scored[] = [];
-  // The list is depth first, so the rows above one are the last ones seen at each lesser depth.
-  const path: TreeRow[] = [];
-  for (const row of rows) {
-    path.length = row.depth;
-    const result = score(row, pieces(row, docs.get(row.id), steps.get(row.id) ?? []), query);
-    if (result) scored.push({ ...result, above: [...path], archived: row.archived || path.some((other) => other.archived) });
-    path.push(row);
+export class SearchIndex {
+  /** Every piece of every row, and before each row's own pieces one for its title and id, which has no `piece`. */
+  private readonly places: { of: RowText; piece?: Piece }[] = [];
+  /** The places each word is in, by their number, in order. */
+  private readonly at = new Map<string, number[]>();
+  /** The words in alphabetical order, so those with the same start are side by side. Made at the first search after a row was added. */
+  private words: string[] | null = null;
+
+  add(of: RowText): void {
+    this.words = null;
+    this.place({ of }, [of.row.title, of.row.id]);
+    for (const piece of of.pieces) this.place({ of, piece }, [piece.text, piece.source ?? ""]);
   }
-  const most = Math.max(0, ...scored.map((each) => count(each.has)));
-  const together = Math.max(0, ...scored.map((each) => each.together));
-  return scored
-    .filter((each) => count(each.has) === most || (together > 1 && each.together === together))
-    .sort(byRank)
-    .map(({ row, above, archived, passages, has }) => ({
-      row,
-      above,
-      archived,
-      passages,
-      missing: terms.filter((_, index) => (has & (1 << index)) === 0).map((each) => each.words),
-    }));
+
+  private place(place: { of: RowText; piece?: Piece }, texts: string[]): void {
+    const number = this.places.push(place) - 1;
+    for (const word of texts.flatMap(wordsOf)) {
+      const at = this.at.get(word);
+      if (!at) this.at.set(word, [number]);
+      else if (at[at.length - 1] !== number) at.push(number);
+    }
+  }
+
+  private startingWith(start: string): string[] {
+    const words = (this.words ??= [...this.at.keys()].sort());
+    let from = 0;
+    for (let to = words.length; from < to; ) {
+      const middle = (from + to) >> 1;
+      if (words[middle] < start) from = middle + 1;
+      else to = middle;
+    }
+    let end = from;
+    while (end < words.length && words[end].startsWith(start)) end += 1;
+    return words.slice(from, end);
+  }
+
+  /** The places that have a term of the search, by their number, each with which terms it has. */
+  private find(terms: Term[]): Map<number, Omit<Hit, "piece">> {
+    const found = new Map<number, Omit<Hit, "piece">>();
+    const note = (number: number, own: number, exact: number) => {
+      const hit = found.get(number);
+      if (!hit) found.set(number, { own, exact });
+      else {
+        hit.own |= own;
+        hit.exact |= exact;
+      }
+    };
+    terms.forEach((term, index) => {
+      const bit = 1 << index;
+      const words = this.startingWith(term.key);
+      if (term.plain) {
+        const typed = term.words.toLowerCase();
+        for (const word of words) for (const number of this.at.get(word)!) note(number, bit, word === typed ? bit : 0);
+        return;
+      }
+      // The index only says where the term may be. What is written there settles it.
+      for (const number of new Set(words.flatMap((word) => this.at.get(word)!))) {
+        const { of, piece } = this.places[number];
+        const texts = piece ? [piece.text, piece.source ?? ""] : [of.row.title, of.row.id];
+        if (hits(texts, [term])) note(number, bit, hits(texts, [term], "exact") ? bit : 0);
+      }
+    });
+    return found;
+  }
+
+  /**
+   * The rows that answer a search, best first: those with the most words in one place, and of those
+   * the ones that have them side by side, then the ones that have them in the title. Archived rows
+   * come last.
+   *
+   * A row answers when it has every word, or when it has several together and no row has more. The
+   * second is for a search of many words, where the right row says it in one line but lacks a word
+   * that some long doc happens to have. When no row has every word, those with the most stand in.
+   */
+  search(query: Query): Result[] {
+    const { terms } = query;
+    const byRow = new Map<RowText, { title: Omit<Hit, "piece">; hit: Hit[] }>();
+    for (const [number, bits] of [...this.find(terms)].sort(([a], [b]) => a - b)) {
+      const { of, piece } = this.places[number];
+      const row = byRow.get(of) ?? { title: { own: 0, exact: 0 }, hit: [] };
+      if (piece) row.hit.push({ piece, ...bits });
+      else row.title = bits;
+      byRow.set(of, row);
+    }
+    // Many pieces are under the same heading, so each heading is looked in once.
+    const headings = new Map<string, number>();
+    const under = (heading: string) => {
+      if (!headings.has(heading)) headings.set(heading, hits([heading], terms));
+      return headings.get(heading)!;
+    };
+    const scored = [...byRow].map(([of, { title, hit }]) => score(of, title, hit, under, query));
+    const most = scored.reduce((max, each) => Math.max(max, count(each.has)), 0);
+    const together = scored.reduce((max, each) => Math.max(max, each.together), 0);
+    return scored
+      .filter((each) => count(each.has) === most || (together > 1 && each.together === together))
+      .sort(byRank)
+      .map(({ row, above, archived, passages, has }) => ({
+        row,
+        above,
+        archived,
+        passages,
+        missing: terms.filter((_, index) => (has & (1 << index)) === 0).map((each) => each.words),
+      }));
+  }
 }
 
 /** A stretch of a text, and whether it is one of the words of the search. */
