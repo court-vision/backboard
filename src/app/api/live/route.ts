@@ -1,8 +1,9 @@
 import { currentUser } from "@/lib/auth";
-import { follow, holdOpen, liveMark } from "@/lib/live";
+import { follow, holdOpen, liveMark, textMark } from "@/lib/live";
 
-// Tells an open screen when a merge chain moved (server-sent events). It carries only the row's id:
-// the screen asks for its page again, so there is one place that says what a chain looks like.
+// Tells an open screen when a merge chain moved or a row was written (server-sent events). It carries
+// nothing of what changed: the screen asks for its page again, or for the text it does not have
+// (api/text), so there is one place that says what each looks like.
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +18,11 @@ export async function GET(request: Request) {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (text: string) => controller.enqueue(encoder.encode(text));
-      const unfollow = follow((rowId) => send(`event: chain\ndata: ${rowId}\n\n`));
+      const sendTextMark = () => send(`event: text\ndata: ${textMark()}\n\n`);
+      const unfollow = follow((rowId, change) => {
+        if (change === "chain") send(`event: chain\ndata: ${rowId}\n\n`);
+        sendTextMark();
+      });
       const beat = setInterval(() => send(": still here\n\n"), STILL_HERE_MS);
       const letGo = holdOpen(() => end());
       end = () => {
@@ -31,6 +36,7 @@ export async function GET(request: Request) {
       };
       request.signal.addEventListener("abort", end);
       send(`event: mark\ndata: ${liveMark()}\n\n`);
+      sendTextMark();
     },
     cancel() {
       end();

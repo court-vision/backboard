@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { announce, follow, holdOpen, liveMark } from "../live";
+import { announce, announceText, follow, holdOpen, liveMark, textMark } from "../live";
 
 test("every follower is told, one that breaks stops nobody, and one that left hears nothing", () => {
   const quiet = spyOn(console, "error").mockImplementation(() => {});
@@ -30,6 +30,21 @@ test("the mark changes with every move, and with nothing else", () => {
   expect(after).not.toBe(before);
   follow(() => {})();
   expect(liveMark()).toBe(after);
+});
+
+test("a write of a row is told as such, and moves only the mark of the text; a chain's move moves both", () => {
+  const heard: string[] = [];
+  const stop = follow((row, change) => heard.push(`${change} ${row}`));
+  const [moves, writes] = [liveMark(), textMark()];
+  announceText("work");
+  expect(liveMark()).toBe(moves);
+  expect(textMark()).not.toBe(writes);
+  const written = textMark();
+  announce("work");
+  stop();
+  expect(liveMark()).not.toBe(moves);
+  expect(textMark()).not.toBe(written);
+  expect(heard).toEqual(["text work", "chain work"]);
 });
 
 test("an open connection is ended when the process is asked to stop, one already closed is not, and one that comes after is ended at once", async () => {

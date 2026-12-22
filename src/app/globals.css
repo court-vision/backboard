@@ -152,11 +152,15 @@ pre code {
 .mono {
   font: 500 13px var(--mono);
 }
-/* A word of the search, wherever the screen shows it. */
+/* A word of the search, in what the search found. */
 mark {
   border-radius: 2px;
   background: var(--mark);
   color: inherit;
+}
+/* The same in the open row, where the words are marked without touching the text (components/results.tsx). */
+::highlight(found) {
+  background-color: var(--mark);
 }
 /* Words for a screen reader only. */
 .vh {

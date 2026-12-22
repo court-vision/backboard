@@ -8,7 +8,8 @@ import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { diagramReport } from "./diagrams";
 import { githubFromEnv, type GitHub } from "./github";
-import { excerpt, parseQuery, search, type Query, type Result } from "./search";
+import { excerpt, parseQuery, type Query, type Result } from "./search";
+import { search } from "./search-text";
 import {
   docAt,
   editDoc,

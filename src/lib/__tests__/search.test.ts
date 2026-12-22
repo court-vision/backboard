@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 
 import { declareChain } from "../chain";
 import type { Db } from "../db";
-import { excerpt, parseQuery, search, stretches, type Query } from "../search";
+import { excerpt, parseQuery, stretches, type Query } from "../search";
+import { search } from "../search-text";
 import { ownerMove, setRow, writeDoc } from "../store";
 import { testDb } from "./pglite";
 

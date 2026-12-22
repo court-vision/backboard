@@ -1,5 +1,6 @@
 import type { Db, Sql } from "./db";
 import { splitDoc } from "./doc";
+import { announceText } from "./live";
 
 /**
  * Reading and writing rows and docs. The connector's row and doc calls and the screen
@@ -233,10 +234,16 @@ async function latestDoc(db: Sql, rowId: string): Promise<Doc | null> {
   return record ? toDoc(record) : null;
 }
 
-/** The newest doc of every row that has one, by the row's id. */
-export async function latestDocs(db: Sql): Promise<Map<string, Doc>> {
-  const records = await db.query<DocRecord>(LATEST_DOCS);
-  return new Map(records.map((record) => [record.row_id, toDoc(record)]));
+/** The text of the given versions of docs. */
+export async function docBodies(db: Sql, wanted: { rowId: string; version: number }[]): Promise<{ rowId: string; version: number; body: string }[]> {
+  if (wanted.length === 0) return [];
+  const records = await db.query<Pick<DocRecord, "row_id" | "version" | "body">>(
+    `select d.row_id, d.version, d.body
+       from docs d
+       join jsonb_to_recordset($1::jsonb) as want("rowId" text, version integer) on want."rowId" = d.row_id and want.version = d.version`,
+    [JSON.stringify(wanted)],
+  );
+  return records.map((record) => ({ rowId: record.row_id, version: record.version, body: record.body }));
 }
 
 /** One stored version of a row's doc, or null when there is no such version. */
@@ -425,7 +432,7 @@ export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> 
     .filter((line) => line !== "" && !line.startsWith(CHAIN_ON_YOU_PREFIX));
   const by = emptyToNull(input.by) ?? null;
 
-  return db.tx(async (sql) => {
+  const written = await db.tx(async (sql): Promise<SetRowResult> => {
     await lockTree(sql);
     if (input.row === undefined) {
       if (title === undefined) throw new UserError("A new row needs a title.");
@@ -533,6 +540,8 @@ export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> 
     );
     return { row: toRow(record), created: false, leftOut, overrode };
   });
+  announceText(written.row.id);
+  return written;
 }
 
 export type OwnerMove =
@@ -563,7 +572,7 @@ export async function ownerMove(
   db: Db,
   input: OwnerMove & { row: string; by: string },
 ): Promise<{ row: Row; changed: boolean; stale: boolean }> {
-  return db.tx(async (sql) => {
+  const made = await db.tx(async (sql) => {
     const current = toRow(await lockRow(sql, input.row));
     const at = new Date().toISOString();
     const by = input.by;
@@ -649,6 +658,8 @@ export async function ownerMove(
     );
     return { row: toRow(record), changed: true, stale: false };
   });
+  if (made.changed) announceText(input.row);
+  return made;
 }
 
 async function saveDoc(sql: Sql, rowId: string, version: number, body: string, by: string | null): Promise<Doc> {
@@ -679,7 +690,7 @@ export async function writeDoc(
   db: Db,
   input: { row: string; body: string; ifVersion?: number; by?: string | null },
 ): Promise<Doc> {
-  return db.tx(async (sql) => {
+  const doc = await db.tx(async (sql) => {
     const current = await lockedDoc(sql, input.row);
     const version = current?.version ?? 0;
     if (input.ifVersion !== undefined && input.ifVersion !== version) {
@@ -689,6 +700,8 @@ export async function writeDoc(
     }
     return saveDoc(sql, input.row, version + 1, input.body, emptyToNull(input.by) ?? null);
   });
+  announceText(input.row);
+  return doc;
 }
 
 function countOf(haystack: string, needle: string): number {
@@ -706,7 +719,7 @@ export async function editDoc(
   db: Db,
   input: { row: string; old?: string; new: string; by?: string | null },
 ): Promise<Doc> {
-  return db.tx(async (sql) => {
+  const doc = await db.tx(async (sql) => {
     const current = await lockedDoc(sql, input.row);
     const body = current?.body ?? "";
     let next: string;
@@ -730,4 +743,6 @@ export async function editDoc(
     }
     return saveDoc(sql, input.row, (current?.version ?? 0) + 1, next, emptyToNull(input.by) ?? null);
   });
+  announceText(input.row);
+  return doc;
 }
