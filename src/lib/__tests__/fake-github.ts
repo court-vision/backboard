@@ -1,5 +1,5 @@
 import type { CiFacts, Deployment, Review } from "../checks";
-import type { PullAbout, Thread } from "../facts";
+import type { PullAbout, Reaction, Thread } from "../facts";
 import { GitHubError, type GitHub, type MergeResult, type Pull } from "../github";
 
 /** One pull request as the stand-in GitHub holds it. Tests change these fields to say what happened. */
@@ -11,12 +11,14 @@ export type FakePull = {
   headSha: string;
   mergeSha: string | null;
   /** The tests that only care whether CI passed leave out the list of its checks. */
-  ci: Omit<CiFacts, "checks"> & Partial<Pick<CiFacts, "checks">>;
+  ci: Omit<CiFacts, "checks" | "busyApps"> & Partial<CiFacts>;
   reviews: Review[];
   commenters: string[];
+  reactions: Reaction[];
   threads: Thread[];
   about: PullAbout;
   asked: string[];
+  askedBots: string[];
   /** The deployments of the merge commit. Empty until a test says a deploy started. */
   deployments: Deployment[];
   /** When set, GitHub refuses the merge with this message. */
@@ -52,7 +54,7 @@ export class FakeGitHub implements GitHub {
   /** How many times a merge was asked for, whether or not it landed. */
   mergeAttempts = 0;
   /** How many times each kind of fact was read. */
-  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, threads: 0, deployments: 0 };
+  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
   down = false;
   /** The kinds of fact that cannot be read while the rest can. */
@@ -72,9 +74,11 @@ export class FakeGitHub implements GitHub {
       ci: { ...GREEN },
       reviews: [],
       commenters: [],
+      reactions: [],
       threads: [],
       about: { ...ABOUT },
       asked: [],
+      askedBots: [],
       deployments: [],
       title: `The title of ${name}`,
       body: "",
@@ -116,13 +120,14 @@ export class FakeGitHub implements GitHub {
       body: pull.body,
       about: pull.about,
       asked: pull.asked,
+      askedBots: pull.askedBots,
     };
   }
 
   async ci(repo: string, sha: string): Promise<CiFacts> {
     this.check("ci");
     this.reads.ci += 1;
-    return { checks: [], ...(this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] }) };
+    return { checks: [], busyApps: [], ...(this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] }) };
   }
 
   async reviews(repo: string, pr: number): Promise<Review[]> {
@@ -135,6 +140,12 @@ export class FakeGitHub implements GitHub {
     this.check("commenters");
     this.reads.commenters += 1;
     return this.get(repo, pr)?.commenters ?? [];
+  }
+
+  async reactions(repo: string, pr: number): Promise<Reaction[]> {
+    this.check("reactions");
+    this.reads.reactions += 1;
+    return this.get(repo, pr)?.reactions ?? [];
   }
 
   async threads(repo: string, pr: number): Promise<Thread[]> {

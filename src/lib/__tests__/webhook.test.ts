@@ -119,6 +119,34 @@ describe("a report from GitHub", () => {
     expect((await readChain(db, "work"))?.steps.map((s) => s.state)).toEqual(["done", "done"]);
   });
 
+  test("a bot's comment is looked at once more, since GitHub never reports the emoji that comes after it", async () => {
+    const looks: { about: string; look: () => Promise<void> }[] = [];
+    const later = (about: string, look: () => Promise<void>) => void looks.push({ about, look });
+    const comment = (login: string) => ({
+      repository: { full_name: "court-vision/backend" },
+      issue: { number: 226, pull_request: {} },
+      comment: { user: { login } },
+    });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.reactions = [{ login: "reviewer-a[bot]", content: "eyes", at: new Date().toISOString() }];
+    await startChain(db, "work", "jlkendrick");
+
+    await send("issue_comment", comment("jlkendrick"), { later });
+    expect(looks).toEqual([]);
+    await send("issue_comment", comment("reviewer-a[bot]"), { later });
+    expect(looks.map((one) => one.about)).toEqual(["court-vision/backend#226"]);
+    expect((await readChain(db, "work"))?.steps[0]).toMatchObject({ state: "waiting" });
+
+    // The thumb goes up a few seconds after the comment, and no report comes with it.
+    pull.reactions.push({ login: "reviewer-a[bot]", content: "+1", at: new Date(Date.now() + 3_000).toISOString() });
+    await looks[0].look();
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+
+    // A pull request no chain has is not looked at again.
+    await send("issue_comment", { ...comment("reviewer-a[bot]"), issue: { number: 1, pull_request: {} } }, { later });
+    expect(looks).toHaveLength(1);
+  });
+
   test("an edited description reaches its step, also one that is done", async () => {
     const pull = gh.add("court-vision/docs#14", { state: "closed", merged: true, mergeSha: "m14", body: "The tracking rule." });
     await declareChain(db, { row: "work", steps: [{ key: "rule", pr: "court-vision/docs#14", done: [] }] });

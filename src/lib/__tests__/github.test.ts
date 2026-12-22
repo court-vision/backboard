@@ -71,7 +71,7 @@ describe("the GitHub client", () => {
           deletions: 38,
           changed_files: 9,
           commits: 3,
-          requested_reviewers: [{ login: "coderabbitai[bot]" }],
+          requested_reviewers: [{ login: "Reviewer", type: "Bot" }, { login: "pat", type: "User" }],
           requested_teams: [{ name: "Owners" }],
         },
       },
@@ -88,7 +88,8 @@ describe("the GitHub client", () => {
       files: 9,
       commits: 3,
     });
-    expect(read?.asked).toEqual(["coderabbitai[bot]", "Owners"]);
+    expect(read?.asked).toEqual(["Reviewer", "pat", "Owners"]);
+    expect(read?.askedBots).toEqual(["Reviewer"]);
   });
 
   const CI = (sha: string) => ({
@@ -139,7 +140,26 @@ describe("the GitHub client", () => {
         { name: "CodeRabbit", state: "running", url: null },
         { name: "old-ci", state: "failed", url: null },
       ],
+      busyApps: [],
     });
+  });
+
+  test("names the apps with a check run still going, apart from GitHub Actions", async () => {
+    const { github } = stub({
+      [CI("h6").runs]: {
+        body: {
+          check_runs: [
+            { name: "tests", status: "in_progress", conclusion: null, app: { slug: "github-actions" } },
+            { name: "Review", status: "queued", conclusion: null, app: { slug: "reviewer-a" } },
+            { name: "Summary", status: "in_progress", conclusion: null, app: { slug: "reviewer-a" } },
+            { name: "Another review", status: "completed", conclusion: "neutral", app: { slug: "reviewer-b" } },
+          ],
+        },
+      },
+      [CI("h6").statuses]: { body: { statuses: [] } },
+      [CI("h6").suites]: { body: { check_suites: [] } },
+    });
+    expect((await github.ci("court-vision/backend", "h6")).busyApps).toEqual(["reviewer-a"]);
   });
 
   test("a workflow with jobs still to come is still running, even when every job so far passed", async () => {
@@ -181,19 +201,23 @@ describe("the GitHub client", () => {
     const { github } = stub({
       [`GET ${R}/pulls/226/reviews?per_page=100&page=1`]: {
         body: [
-          { user: { login: "coderabbitai[bot]" }, state: "COMMENTED" },
+          { user: { login: "coderabbitai[bot]" }, state: "COMMENTED", submitted_at: "2026-12-14T07:01:00Z" },
           { user: { login: "jlkendrick" }, state: "PENDING" },
           { user: null, state: "APPROVED" },
         ],
       },
       [`GET ${R}/issues/226/comments?per_page=100&page=1`]: { body: [{ user: { login: "a" } }, { user: { login: "a" } }, { user: null }, { user: { login: "b" } }] },
+      [`GET ${R}/issues/226/reactions?per_page=100&page=1`]: {
+        body: [{ user: { login: "reviewer-a[bot]", type: "User" }, content: "eyes", created_at: "2026-12-14T07:00:10Z" }, { user: null, content: "+1" }],
+      },
       [`GET ${R}/deployments?sha=m1&per_page=100&page=1`]: {
         body: [{ id: 7, environment: "court-vision / production", created_at: "2026-12-14T07:03:40Z" }, { id: 8, environment: "Preview" }],
       },
       [`GET ${R}/deployments/7/statuses?per_page=1`]: { body: [{ state: "success" }] },
       [`GET ${R}/deployments/8/statuses?per_page=1`]: { body: [] },
     });
-    expect(await github.reviews("court-vision/backend", 226)).toEqual([{ login: "coderabbitai[bot]", state: "COMMENTED" }]);
+    expect(await github.reviews("court-vision/backend", 226)).toEqual([{ login: "coderabbitai[bot]", state: "COMMENTED", at: "2026-12-14T07:01:00Z" }]);
+    expect(await github.reactions("court-vision/backend", 226)).toEqual([{ login: "reviewer-a[bot]", content: "eyes", at: "2026-12-14T07:00:10Z" }]);
     expect(await github.commenters("court-vision/backend", 226)).toEqual(["a", "b"]);
     expect(await github.deployments("court-vision/backend", "m1")).toEqual([
       { environment: "court-vision / production", state: "success", at: "2026-12-14T07:03:40Z" },

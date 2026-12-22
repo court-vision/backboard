@@ -48,7 +48,7 @@ owner should care, with no file paths, names from the code, lists or code.
 | Check | On | Passes when |
 | --- | --- | --- |
 | `ci` | ready | Every check run and commit status on the head commit passed, and no workflow has jobs still to come. A commit nothing has reported on keeps waiting, so leave `ci` out for a repository that runs no checks. |
-| `threads` | ready | No review thread is left open. |
+| `threads` | ready | No review thread is left open, and no review bot is still at work on the pull request. |
 | `reviewed:<login>` | ready | That login has left a review or a comment, and its last review that took a side does not ask for changes. |
 | `deployed` | done | For the merge commit, the newest deployment GitHub records in every environment succeeded. |
 | `deployed:<environment>` | done | The same, counting only that environment. |
@@ -75,7 +75,26 @@ happened (a webhook), Backboard reads the facts for the steps that report is abo
 became ready, and writes where each step stands in Postgres. A restart loses nothing. The
 **Check again** button does the same read by hand, for a report that never arrived.
 
+A review bot that is still at work can open a thread any moment, so `threads` waits for it, in yellow,
+and is red only for threads that are open. No bot is named in the code or set up anywhere: one counts
+by what it shows on GitHub (`reviewingBots` in `src/lib/facts.ts`), so bots can be added and dropped
+freely. A bot is at work when it
+
+- was asked for a review and has not given one,
+- put 👀 on the pull request, and has not reviewed or reacted since, or
+- takes part in the pull request (it commented or reviewed), and a check run of its own has not finished.
+
+A bot that finished with nothing to say, or gave up at a limit of its own, has answered. GitHub reports
+no emoji, and a bot often puts its 👀 or its 👍 there a few seconds after its comment. So a bot's
+comment is read twice: at once, and once more ten seconds later (`src/lib/later.ts`).
+
 What it cannot see:
+
+- A review bot is unknown until it has shown something, which takes it some seconds after a pull
+  request opens. Until then `threads` says "none open".
+- A bot that stops for good with its 👀 still up counts as at work for 30 minutes. After that the step
+  moves with the next report or read. The second look at a bot's comment is lost if Backboard restarts
+  in those ten seconds, and is made up for in the same way.
 
 - A merge that deploys nothing reports nothing, so a step with `deployed` waits until someone looks.
   Declare `done: []` for such a repository.
@@ -252,7 +271,8 @@ At the top is the status of the chain as a whole (`src/lib/chain-status.ts`), re
 | --- | --- |
 | Not read yet | GitHub has not been read for every step. |
 | Blocked | Someone has to act: a check says no, or a merge or a deploy failed. |
-| Waiting on checks | Not started, and a check is still running or a review has not come. |
+| Waiting on checks | Not started, and a check is still running. |
+| Waiting for reviews | The same, when reviews are all it waits for. |
 | Ready to merge | Not started, and every step would go through as things stand, the later ones too. |
 | Running | Started, and nothing is in its way. |
 | Done | Every step is done. |
@@ -269,16 +289,16 @@ paragraph of its description), and what GitHub says of it (`src/lib/facts.ts`):
 - **Size:** lines added and removed, and files. The chain's total is above the steps.
 - **CI:** each check on its last commit, linked to its page.
 - **Reviews:** who reviewed it, the last side each took (approved, asked for changes), and how many
-  of the review threads they opened are open and resolved. Then who was asked and has not
-  answered, and who only commented.
+  of the review threads they opened are open and resolved. A bot still at work says "reviewing now",
+  in yellow. Then who was asked and has not answered, and who only commented.
 - **Opened and merged:** when, by whom, from which branch, in how many commits.
 
-These are read every time GitHub is read for the step, and kept with it. They only inform: whether
-a step may merge is up to its checks, which are listed under them as "Ready when" and "Done when".
-A part GitHub could not give holds nothing up unless a check needs it. A step that is done folds to
-one line, which opens. When every step belongs to the same plan step, that is said once above the
-steps. When every step is in one owner's repositories, a pull request is named without the owner
-(`backend#242`).
+These are read every time GitHub is read for the step, and kept with it. By themselves they only
+inform: whether a step may merge is up to its checks, which are listed under them as "Ready when"
+and "Done when". A part GitHub could not give holds nothing up unless a check needs it. A step that
+is done folds to one line, which opens. When every step belongs to the same plan step, that is said
+once above the steps. When every step is in one owner's repositories, a pull request is named without
+the owner (`backend#242`).
 
 An open screen follows a chain by itself. The write that moves a chain tells the screens that are
 open (`src/lib/live.ts`), over a connection each of them holds (`/api/live`, server-sent events), and
@@ -371,6 +391,7 @@ bun run build
 | `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
 | `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
+| `src/lib/later.ts` | The second look at a pull request, a moment after a bot commented on it. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |

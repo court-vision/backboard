@@ -1,4 +1,4 @@
-import { CHECK_AFTER, type Verdict } from "./checks";
+import { CHECK_AFTER, parseCheck, type Verdict } from "./checks";
 import { type Chain, type Step, type StepState } from "./chain";
 
 /**
@@ -40,6 +40,12 @@ const STUCK: StepState[] = ["blocked", "failed"];
 const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER);
 const said = (verdicts: Verdict[]) => verdicts.map((verdict) => `${verdict.label}: ${verdict.note}`).join("; ");
 
+/** True when all these checks wait for is someone's review, a bot's or a person's. */
+const onReviews = (waiting: Verdict[]) => waiting.length > 0 && waiting.every((verdict) => ["threads", "reviewed"].includes(parseCheck(verdict.check).name));
+const FOR_REVIEWS = "Waiting for reviews";
+/** What a step whose turn has come is waiting for, before its merge. */
+export const waitsFor = (step: Step) => (onReviews(against(step, "waiting")) ? FOR_REVIEWS : "Waiting on its checks");
+
 /**
  * `name` is how the caller names a step's pull request.
  *
@@ -62,7 +68,10 @@ export function chainStatus(chain: Chain, name: (step: Step) => string): ChainSt
     const no = left.filter((step) => STUCK.includes(step.state) || against(step, "failed").length > 0);
     if (no.length) return make("blocked", no.map((step) => `${name(step)}: ${said(against(step, "failed")) || step.note || "failed"}`));
     const waits = left.filter((step) => against(step, "waiting").length > 0);
-    if (waits.length) return make("checking", waits.map((step) => `${name(step)}: ${said(against(step, "waiting"))}`));
+    if (waits.length) {
+      const status = make("checking", waits.map((step) => `${name(step)}: ${said(against(step, "waiting"))}`));
+      return waits.every((step) => onReviews(against(step, "waiting"))) ? { ...status, label: FOR_REVIEWS } : status;
+    }
     return make("ready");
   }
 
@@ -78,6 +87,9 @@ function doing(step: Step, name: string): string {
   if (step.state === "ready") return `${name}: ready, merging next`;
   return `${name}: ${step.note ?? "waiting"}`;
 }
+
+/** The word for a step whose checks have not all answered. */
+const checking = (step: Step) => (onReviews(against(step, "waiting")) ? "In review" : "Checks running");
 
 /** How one step stands, for a drawing: which look it gets, a word for it, and how much of it is behind it (0 to 1). */
 export type StepLook = { look: "idle" | "checking" | "ready" | "live" | "done" | "bad"; word: string; filled: number };
@@ -96,14 +108,14 @@ export function stepLook(step: Step): StepLook {
     case "blocked":
       return { look: "bad", word: "Blocked", filled: 0 };
     case "waiting":
-      return { look: "checking", word: "Checks running", filled: 0 };
+      return { look: "checking", word: checking(step), filled: 0 };
     case "ready":
       return { look: "ready", word: "Ready", filled: 0 };
     default:
       if (step.checkedAt === null) return { look: "idle", word: "Not read yet", filled: 0 };
       // Waiting for its turn, and it says already whether it would be held up when that comes.
       if (against(step, "failed").length) return { look: "bad", word: "Blocked", filled: 0 };
-      if (against(step, "waiting").length) return { look: "checking", word: "Checks running", filled: 0 };
+      if (against(step, "waiting").length) return { look: "checking", word: checking(step), filled: 0 };
       return { look: "idle", word: "Waits its turn", filled: 0 };
   }
 }

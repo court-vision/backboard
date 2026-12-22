@@ -1,6 +1,6 @@
 import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
-import { chainStatus, type ChainState } from "@/lib/chain-status";
+import { chainStatus, waitsFor, type ChainState } from "@/lib/chain-status";
 import { FOUND_ID } from "@/lib/view";
 
 import { ChainGraph, stepId } from "./chain-graph";
@@ -9,9 +9,8 @@ import { Ago, LocalTime } from "./local-time";
 import { FactLines, Lines, Size } from "./pull-facts";
 import { ViewFields } from "./searching";
 
-const STATE: Record<StepState, string> = {
+const STATE: Record<Exclude<StepState, "waiting">, string> = {
   pending: "Waits for the steps before it",
-  waiting: "Waiting on its checks",
   blocked: "Blocked",
   ready: "Ready to merge",
   merging: "Merging",
@@ -23,7 +22,7 @@ const STATE: Record<StepState, string> = {
 /** How a step's state is tinted. The words beside it say the state: the tint only helps the eye find it. */
 const TONE: Record<StepState, string> = {
   pending: "t-idle",
-  waiting: "t-go",
+  waiting: "t-wait",
   blocked: "t-bad",
   ready: "t-you",
   merging: "t-live",
@@ -36,7 +35,7 @@ const TONE: Record<StepState, string> = {
 export const CHAIN_TONE: Record<ChainState, string> = {
   unread: "t-idle",
   blocked: "t-bad",
-  checking: "t-go",
+  checking: "t-wait",
   ready: "t-you",
   running: "t-live",
   done: "t-done",
@@ -87,14 +86,15 @@ function namer(chain: Chain): Namer {
  * is open, ready or long merged. A step that waits names what it waits for.
  */
 function standing(step: Step, chain: Chain, name: Namer): string {
+  if (step.state === "waiting") return waitsFor(step);
   if (step.state !== "pending") return STATE[step.state] ?? step.state;
   if (step.checkedAt === null) return "Not read from GitHub yet";
   const byKey = new Map(chain.steps.map((other) => [other.key, other]));
-  const waitsFor = step.after.flatMap((key) => {
+  const before = step.after.flatMap((key) => {
     const other = byKey.get(key);
     return other && other.state !== "done" ? [name(other)] : [];
   });
-  return waitsFor.length ? `Waits for ${waitsFor.join(", ")}` : STATE.pending;
+  return before.length ? `Waits for ${before.join(", ")}` : STATE.pending;
 }
 
 /** A row's merge chain: its status, its graph, its buttons, and its steps with what GitHub says of each pull request. */
@@ -142,7 +142,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
       <ChainGraph chain={chain} name={name} />
 
       {why.length > 0 && (
-        <ul className={`why sm${state === "blocked" ? " bad" : ""}`}>
+        <ul className={`why sm${state === "blocked" ? " bad" : state === "checking" ? " wait" : ""}`}>
           {why.map((line) => (
             <li key={line}>{line}</li>
           ))}
@@ -254,7 +254,8 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
   );
 }
 
-const CHECK_MARK: Record<CheckState, Mark> = { met: "yes", waiting: "empty", failed: "no" };
+const CHECK_MARK: Record<CheckState, Mark> = { met: "yes", waiting: "running", failed: "no" };
+const CHECK_CLASS: Record<CheckState, string> = { met: "c-passed", waiting: "c-running", failed: "c-failed" };
 
 /** The declared checks of one list with what each said last, plus the built-in ones that had something to say. */
 function Checks({ step, declared, extra, unread }: { step: Step; declared: string[]; extra: string[]; unread: string }) {
@@ -272,9 +273,9 @@ function Checks({ step, declared, extra, unread }: { step: Step; declared: strin
   return (
     <ul className="marks">
       {shown.map(({ label, verdict }, index) => (
-        <li key={index} className={verdict?.state === "failed" ? "c-failed" : verdict?.state === "met" ? "c-passed" : undefined}>
+        <li key={index} className={verdict && CHECK_CLASS[verdict.state]}>
           <Glyph mark={verdict ? CHECK_MARK[verdict.state] : "empty"} />
-          {label}: {verdict?.state === "failed" ? <b>{verdict.note}</b> : verdict?.state === "met" ? verdict.note : <span className="mu">{verdict ? verdict.note : unread}</span>}
+          {label}: {!verdict ? <span className="mu">{unread}</span> : verdict.state === "met" ? verdict.note : <b>{verdict.note}</b>}
         </li>
       ))}
     </ul>
