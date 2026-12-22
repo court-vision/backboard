@@ -106,4 +106,14 @@ export const MIGRATIONS: Migration[] = [
       `alter table rows add column owner_ticked jsonb not null default '[]'::jsonb`,
     ],
   },
+  {
+    name: "0005_pull_facts",
+    statements: [
+      // What the screen says of a step's pull request beside its checks: its
+      // size, each check on its last commit, and who reviewed it with how
+      // many of their threads are open. GitHub's, like its title and summary,
+      // and read with them. Null until GitHub has been read since this column.
+      `alter table chain_steps add column facts jsonb`,
+    ],
+  },
 ];

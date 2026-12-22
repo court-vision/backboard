@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { clampListWidth, LIST_WIDTH, parseListHidden, parseListWidth, parseSections, ROW_MIN, sectionOpen, sectionsValue } from "../prefs";
+import { clampListWidth, LIST_WIDTH, parseListHidden, parseListWidth, parseSections, parseSort, ROW_MIN, sectionOpen, sectionsValue } from "../prefs";
 
 describe("the list's width", () => {
   test("a missing or odd cookie gives the width the screen starts with", () => {
@@ -27,6 +27,14 @@ describe("the list's width", () => {
   test("the list is hidden only when the cookie says so", () => {
     expect(parseListHidden("1")).toBe(true);
     for (const value of [undefined, "", "0", "true"]) expect(parseListHidden(value)).toBe(false);
+  });
+});
+
+describe("the order of the list", () => {
+  test("a missing or odd cookie gives the order the threads put the rows in", () => {
+    expect(parseSort("updated")).toBe("updated");
+    expect(parseSort("title-z")).toBe("title-z");
+    for (const value of [undefined, "", "Updated", "constructor", "title;x"]) expect(parseSort(value)).toBe("placed");
   });
 });
 

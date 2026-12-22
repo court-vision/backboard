@@ -2,7 +2,8 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
-import { advance, chainCounts, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, type Chain } from "./chain";
+import { advance, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain } from "./chain";
+import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { diagramReport } from "./diagrams";
@@ -107,14 +108,18 @@ function plan(row: { planDone: number; planTotal: number }): string | null {
   return row.planTotal > 0 ? `plan ${row.planDone} of ${row.planTotal}` : null;
 }
 
-type ChainCounts = Awaited<ReturnType<typeof chainCounts>>;
+/** Where a chain stands, for a row's line in the tree: "chain 1 of 3, running". */
+function chainFact(chain: Chain): string {
+  const { state, label, done, total } = chainStatus(chain, prName);
+  return `chain ${done} of ${total}${state === "done" ? "" : `, ${label.toLowerCase()}`}`;
+}
 
-function treeLine(row: TreeRow, baseDepth: number, chains?: ChainCounts): string {
+function treeLine(row: TreeRow, baseDepth: number, chains?: Map<string, Chain>): string {
   const chain = chains?.get(row.id);
   const facts = [
     row.status + (row.waitingOn ? ` (${row.waitingOn})` : ""),
     plan(row),
-    chain ? `chain ${chain.done} of ${chain.total}` : null,
+    chain ? chainFact(chain) : null,
     row.onYou.length ? `${row.onYou.length} on the owner` : null,
     markStands(row) ? `marked ${row.ownerMark!.status} by the owner` : null,
     row.docVersion ? `doc v${row.docVersion}` : "no doc",
@@ -267,7 +272,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     {
       title: "List rows",
       description:
-        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, merge chain progress, how many things are on the owner, and whether it has a doc. Start here to find your row.",
+        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, how far its merge chain is and where it stands, how many things are on the owner, and whether it has a doc. Start here to find your row.",
       inputSchema: z.object({
         under: z.string().optional().describe("List only this row and the rows under it."),
         include_archived: z.boolean().optional().describe("Also list archived rows. Default false."),
@@ -288,7 +293,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
           rows = rows.slice(start, end);
         }
         if (rows.length === 0) return "There are no rows yet. Create the first one with set.";
-        const chains = await chainCounts(db);
+        const chains = await readChains(db);
         return rows.map((row) => treeLine(row, baseDepth, chains)).join("\n");
       }),
   );
@@ -593,7 +598,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
-    serverInfo: { name: "backboard", version: "0.6.0" },
+    serverInfo: { name: "backboard", version: "0.8.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

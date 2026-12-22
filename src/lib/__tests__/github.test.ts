@@ -43,10 +43,52 @@ describe("the GitHub client", () => {
       [`GET ${R}/pulls/226`]: { body: open },
       [`GET ${R}/pulls/227`]: { body: { ...open, state: "closed", merged: true, draft: false, mergeable: true, merge_commit_sha: "m1" } },
     });
-    expect(await github.pull("court-vision/backend", 226)).toEqual({ state: "open", merged: false, draft: true, mergeable: null, headSha: "h1", mergeSha: null, title: "Add the route", body: "Adds the route." });
+    const read = await github.pull("court-vision/backend", 226);
+    expect(read).toMatchObject({ state: "open", merged: false, draft: true, mergeable: null, headSha: "h1", mergeSha: null, title: "Add the route", body: "Adds the route." });
+    // GitHub left out everything else, which reads as unknown and never as a failure.
+    expect(read?.about).toEqual({ author: null, branch: null, base: null, openedAt: null, mergedAt: null, additions: 0, deletions: 0, files: 0, commits: 0 });
+    expect(read?.asked).toEqual([]);
     expect(await github.pull("court-vision/backend", 227)).toMatchObject({ state: "closed", merged: true, mergeSha: "m1" });
     expect(await github.pull("court-vision/backend", 1)).toBeNull();
     expect(calls[0].auth).toBe("Bearer a-token");
+  });
+
+  test("reads a pull request's size, its branches, who opened it and who was asked for a review", async () => {
+    const { github } = stub({
+      [`GET ${R}/pulls/226`]: {
+        body: {
+          state: "closed",
+          merged: true,
+          head: { sha: "h1", ref: "claude/work" },
+          base: { ref: "main" },
+          merge_commit_sha: "m1",
+          title: "Add the route",
+          body: null,
+          user: { login: "jlkendrick" },
+          created_at: "2026-12-14T03:00:00Z",
+          merged_at: "2026-12-14T07:02:11Z",
+          additions: 412,
+          deletions: 38,
+          changed_files: 9,
+          commits: 3,
+          requested_reviewers: [{ login: "coderabbitai[bot]" }],
+          requested_teams: [{ name: "Owners" }],
+        },
+      },
+    });
+    const read = await github.pull("court-vision/backend", 226);
+    expect(read?.about).toEqual({
+      author: "jlkendrick",
+      branch: "claude/work",
+      base: "main",
+      openedAt: "2026-12-14T03:00:00Z",
+      mergedAt: "2026-12-14T07:02:11Z",
+      additions: 412,
+      deletions: 38,
+      files: 9,
+      commits: 3,
+    });
+    expect(read?.asked).toEqual(["coderabbitai[bot]", "Owners"]);
   });
 
   const CI = (sha: string) => ({
@@ -62,15 +104,15 @@ describe("the GitHub client", () => {
       [CI("h1").runs]: {
         body: {
           check_runs: [
-            { name: "build", status: "completed", conclusion: "success", check_suite: { id: 1 } },
+            { name: "build", status: "completed", conclusion: "success", html_url: "https://github.com/court-vision/backend/runs/1", check_suite: { id: 1 } },
             { name: "lint", status: "completed", conclusion: "skipped", check_suite: { id: 1 } },
             { name: "tests", status: "in_progress", conclusion: null, check_suite: { id: 1 } },
-            { name: "deploy preview", status: "completed", conclusion: "failure", check_suite: { id: 2 } },
+            { name: "deploy preview", status: "completed", conclusion: "failure", html_url: "javascript:alert(1)", check_suite: { id: 2 } },
           ],
         },
       },
       [CI("h1").statuses]: {
-        body: { statuses: [{ context: "Vercel", state: "success" }, { context: "CodeRabbit", state: "pending" }, { context: "old-ci", state: "error" }] },
+        body: { statuses: [{ context: "Vercel", state: "success", target_url: "https://vercel.com/x" }, { context: "CodeRabbit", state: "pending" }, { context: "old-ci", state: "error" }] },
       },
       [CI("h1").suites]: {
         body: {
@@ -83,7 +125,21 @@ describe("the GitHub client", () => {
       },
     });
     // The running suite is already counted through its run "tests", and the idle one is nobody's.
-    expect(await github.ci("court-vision/backend", "h1")).toEqual({ total: 7, pending: ["tests", "CodeRabbit"], failed: ["deploy preview", "old-ci"] });
+    expect(await github.ci("court-vision/backend", "h1")).toEqual({
+      total: 7,
+      pending: ["tests", "CodeRabbit"],
+      failed: ["deploy preview", "old-ci"],
+      checks: [
+        { name: "build", state: "passed", url: "https://github.com/court-vision/backend/runs/1" },
+        { name: "lint", state: "skipped", url: null },
+        { name: "tests", state: "running", url: null },
+        // Any app can write a check's address, and only a plain https one becomes a link.
+        { name: "deploy preview", state: "failed", url: null },
+        { name: "Vercel", state: "passed", url: "https://vercel.com/x" },
+        { name: "CodeRabbit", state: "running", url: null },
+        { name: "old-ci", state: "failed", url: null },
+      ],
+    });
   });
 
   test("a workflow with jobs still to come is still running, even when every job so far passed", async () => {
@@ -115,10 +171,10 @@ describe("the GitHub client", () => {
       [CI("h5").statuses]: { body: { statuses: [] } },
       [CI("h5").suites]: { body: { check_suites: [idle("vercel"), idle("sentry")] } },
     });
-    expect(await github.ci("court-vision/backend", "h2")).toEqual({ total: 2, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
-    expect(await github.ci("court-vision/backend", "h3")).toEqual({ total: 1, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
-    expect(await github.ci("court-vision/backend", "h4")).toEqual({ total: 1, pending: [], failed: ["GitHub Actions (startup_failure)"] });
-    expect(await github.ci("court-vision/backend", "h5")).toEqual({ total: 0, pending: [], failed: [] });
+    expect(await github.ci("court-vision/backend", "h2")).toMatchObject({ total: 2, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
+    expect(await github.ci("court-vision/backend", "h3")).toMatchObject({ total: 1, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
+    expect(await github.ci("court-vision/backend", "h4")).toMatchObject({ total: 1, pending: [], failed: ["GitHub Actions (startup_failure)"] });
+    expect(await github.ci("court-vision/backend", "h5")).toMatchObject({ total: 0, pending: [], failed: [] });
   });
 
   test("lists reviews, commenters and a commit's deployments with their newest status", async () => {
@@ -156,18 +212,23 @@ describe("the GitHub client", () => {
     expect(calls).toHaveLength(3);
   });
 
-  test("counts open review threads over every page", async () => {
+  test("reads every page of review threads, with who opened each", async () => {
+    const by = (login: string) => ({ nodes: [{ author: { login } }] });
     const { github, calls } = stub({
       "POST /graphql": (call) => {
         const cursor = (call.body as { variables: { cursor: string | null } }).variables.cursor;
         const threads =
           cursor === null
-            ? { nodes: [{ isResolved: true }, { isResolved: false }], pageInfo: { hasNextPage: true, endCursor: "c1" } }
-            : { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false, endCursor: null } };
+            ? { nodes: [{ isResolved: true, comments: by("coderabbitai") }, { isResolved: false, comments: by("jlkendrick") }], pageInfo: { hasNextPage: true, endCursor: "c1" } }
+            : { nodes: [{ isResolved: false, comments: { nodes: [{ author: null }] } }], pageInfo: { hasNextPage: false, endCursor: null } };
         return { body: { data: { repository: { pullRequest: { reviewThreads: threads } } } } };
       },
     });
-    expect(await github.openThreads("court-vision/backend", 226)).toBe(2);
+    expect(await github.threads("court-vision/backend", 226)).toEqual([
+      { by: "coderabbitai", resolved: true },
+      { by: "jlkendrick", resolved: false },
+      { by: null, resolved: false }, // the account was deleted
+    ]);
     expect(calls).toHaveLength(2);
     expect((calls[0].body as { variables: unknown }).variables).toEqual({ owner: "court-vision", name: "backend", number: 226, cursor: null });
   });
@@ -188,7 +249,7 @@ describe("the GitHub client", () => {
         body: { data: { repository: { pullRequest: { reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: true, endCursor: "next" } } } } } },
       }),
     });
-    await expect(github.openThreads("court-vision/backend", 226)).rejects.toThrow(/more than 1000 review threads/);
+    await expect(github.threads("court-vision/backend", 226)).rejects.toThrow(/more than 1000 review threads/);
     expect(calls).toHaveLength(10);
   });
 
@@ -206,7 +267,7 @@ describe("the GitHub client", () => {
       },
       "https://github.example.com/api/v3",
     );
-    expect(await github.openThreads("court-vision/backend", 226)).toBe(1);
+    expect(await github.threads("court-vision/backend", 226)).toEqual([{ by: null, resolved: false }]);
     expect(await github.reviews("court-vision/backend", 226)).toEqual([]);
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "POST /api/graphql",
@@ -250,7 +311,7 @@ describe("the GitHub client", () => {
     });
     await expect(github.pull("court-vision/backend", 226)).rejects.toThrow(/401.*Bad credentials/);
     await expect(github.merge("court-vision/backend", 226, { sha: "h", method: "merge" })).rejects.toThrow(GitHubError);
-    await expect(github.openThreads("court-vision/backend", 226)).rejects.toThrow(/Could not resolve/);
+    await expect(github.threads("court-vision/backend", 226)).rejects.toThrow(/Could not resolve/);
     const offline = githubClient("t", {
       fetchImpl: (async () => {
         throw new Error("getaddrinfo ENOTFOUND");

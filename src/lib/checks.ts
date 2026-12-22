@@ -1,3 +1,5 @@
+import type { CiCheck } from "./facts";
+
 /**
  * The checks a chain step can declare. A step has two lists:
  *
@@ -34,6 +36,9 @@ const KINDS: Record<string, Kind> = {
   threads: { on: "ready", arg: "none" },
   deployed: { on: "done", arg: "optional", argName: "an environment" },
 };
+
+/** The verdict a step carries while the steps before it are not done. It is built in, never declared. */
+export const CHECK_AFTER = "after";
 
 export const DEFAULT_READY = ["ci", "threads"];
 export const DEFAULT_DONE = ["deployed"];
@@ -85,7 +90,7 @@ export function normalizeChecks(kind: CheckKind, list: string[]): string[] {
 
 /* ---- the facts a verdict is made from --------------------------------- */
 
-export type CiFacts = { total: number; pending: string[]; failed: string[] };
+export type CiFacts = { total: number; pending: string[]; failed: string[]; checks: CiCheck[] };
 export type Review = { login: string; state: string };
 /** `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it. */
 export type Deployment = { environment: string; state: string; at?: string };

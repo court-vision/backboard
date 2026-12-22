@@ -31,6 +31,11 @@
   --prit: #ffffff;
   --lnk: #141517;
   --fill: #45474c;
+  --track: #dddddb;
+  --well: #f7f7f5;
+  --well-line: #e6e6e3;
+  --well-idle: #eaeae7;
+  --tie: #bdbebb;
   --lift: 2px 2px 0 #d4d5d3;
   --lift-pri: 2px 2px 0 #6e7177;
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.3l2.4 2.4 4.6-5.2' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -63,6 +68,11 @@
     --prit: #0b0c0e;
     --lnk: #eeeeec;
     --fill: #b6b9be;
+    --track: #44464c;
+    --well: #1c1d20;
+    --well-line: #131416;
+    --well-idle: #2b2c31;
+    --tie: #666a71;
     --mark: #5f511f;
     --lift: 2px 2px 0 #0b0c0e;
     --lift-pri: 2px 2px 0 #6e7177;
@@ -242,6 +252,11 @@ mark {
   background: var(--badbg);
   color: var(--bad);
 }
+/* At work right now: a merge or a deploy under way. */
+.t-live {
+  border-color: var(--ink);
+  color: var(--ink);
+}
 .oy {
   display: inline-flex;
   align-items: center;
@@ -281,6 +296,32 @@ progress::-webkit-progress-value {
 }
 progress::-moz-progress-bar {
   background: var(--fill);
+}
+/* The small mark that says how a check, a reviewer or a step stands (components/glyph.tsx). */
+.gly {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.gly .dot {
+  fill: currentColor;
+  stroke: none;
+}
+.g-empty {
+  stroke-width: 1.4;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .g-running {
+    animation: turn 1.6s linear infinite;
+  }
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 /* The small triangle on a line that opens and closes. */
 .car {
@@ -414,6 +455,7 @@ details[open] > summary .car {
 
 /* the list of rows */
 .pane-list {
+  position: relative;
   flex: 0 0 auto;
   min-width: 280px;
   /* The open row keeps 360px, and the divider takes 11px. */
@@ -492,6 +534,60 @@ details[open] > summary .car {
   mask: var(--cross) center / contain no-repeat;
   cursor: pointer;
 }
+/* the order the rows are in, at the end of the same line */
+.sort {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-right: 8px;
+  color: var(--mut);
+}
+.sort.on,
+.sort:hover {
+  color: var(--ink);
+}
+.sort svg {
+  display: none;
+}
+.sort select {
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--r);
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  /* As wide as the order it shows, not as the longest one, where the browser can. */
+  field-sizing: content;
+}
+/* A narrow list keeps the room for the search. The order is a sign there, with the list of orders under a click on it. */
+@container (max-width: 459px) {
+  .sort {
+    position: relative;
+    justify-content: center;
+    width: 40px;
+    height: 100%;
+    margin-right: 4px;
+  }
+  .sort svg {
+    display: block;
+  }
+  .sort select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+  }
+  .sort:has(select:focus-visible) {
+    outline: 2px solid var(--acc);
+    outline-offset: -4px;
+    border-radius: var(--r);
+  }
+}
 /* the list's sections: Live, Later, Done. The line of the section you are in stays under the search field. */
 .sech {
   position: sticky;
@@ -540,16 +636,47 @@ details[open] > summary .car {
  * list 500px wide or more the same things sit in columns on one line.
  */
 .row {
+  /* How far a row under another one stands in, for each step of depth. */
+  --step: 22px;
+  --in: calc(var(--depth, 0) * var(--step));
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px 10px;
   align-items: center;
   padding: 9px 14px;
-  border-bottom: 1px solid var(--hair);
   color: inherit;
   text-decoration: none;
   /* Brought into view, a row stops below the two lines that stay at the top. */
   scroll-margin-top: calc(var(--find) + 38px);
+}
+/* The line over a row. The first one has the section's line over it, and the last one the list's under it. */
+.section [role="list"] {
+  border-bottom: 1px solid var(--hair);
+}
+.section [role="listitem"]:first-child > .row::before {
+  display: none;
+}
+.row::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  border-top: 1px solid var(--hair);
+  content: "";
+}
+/*
+ * A row under another one hangs from it, in three ways that say the same: it stands on a shade of
+ * its own, a line comes down from the row above it and turns in to it, and its title is lighter.
+ * The line over it starts where the row does, so a line from edge to edge starts another family.
+ */
+.row.sub {
+  --idle: var(--well-idle);
+  background: var(--well);
+}
+.row.sub::before {
+  left: calc(14px + var(--in));
+  border-color: var(--well-line);
 }
 a.row:hover {
   background: var(--idle);
@@ -568,11 +695,17 @@ a.row.sel:hover {
   grid-row: 1;
   min-width: 0;
   padding-left: var(--in, 0px);
-  font-weight: 500;
+  font-weight: 600;
   overflow-wrap: anywhere;
+}
+.row.sub .row-t {
+  font-weight: 400;
 }
 .row.sel .row-t {
   font-weight: 700;
+}
+.row.sub.sel .row-t {
+  font-weight: 600;
 }
 .row > .oy {
   grid-column: 2;
@@ -597,6 +730,64 @@ a.row.sel:hover {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+.row-w {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The lines from a row to the rows under it (lib/nesting), one column for each step of depth. */
+.ties {
+  position: absolute;
+  inset: 0 auto 0 14px;
+  display: flex;
+  pointer-events: none;
+}
+.ties i {
+  position: relative;
+  width: var(--step);
+}
+.ties i::before,
+.ties i::after {
+  position: absolute;
+  left: 5px;
+  content: "";
+}
+.ties .past::before,
+.ties .branch::before {
+  top: 0;
+  bottom: 0;
+  border-left: 1.5px solid var(--tie);
+}
+.ties .end::before {
+  top: 0;
+  height: 14px;
+  border-left: 1.5px solid var(--tie);
+}
+.ties .branch::after,
+.ties .end::after {
+  top: 13px;
+  width: 10px;
+  height: 7px;
+  border-bottom: 1.5px solid var(--tie);
+  border-left: 1.5px solid var(--tie);
+  border-bottom-left-radius: 5px;
+}
+/* Where the row's merge chain stands: the chain drawn small, then its status in words. */
+.rowc {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: var(--in, 0px);
+  font-size: 12px;
+}
+.rowc b {
+  font-weight: 600;
+}
+.rowc.s-blocked b {
+  color: var(--bad);
 }
 .row .wait,
 .row .mine {
@@ -643,7 +834,7 @@ a.row.sel:hover {
 }
 @container (min-width: 500px) {
   .row {
-    grid-template-columns: minmax(0, 1fr) 112px 104px 28px;
+    grid-template-columns: minmax(0, 1fr) 100px 100px 34px 26px;
   }
   .row-m {
     display: contents;
@@ -656,8 +847,13 @@ a.row.sel:hover {
     grid-column: 3;
     grid-row: 1;
   }
-  .row > .oy {
+  .row-w {
     grid-column: 4;
+    grid-row: 1;
+    justify-self: end;
+  }
+  .row > .oy {
+    grid-column: 5;
     justify-self: end;
   }
 }
@@ -727,6 +923,8 @@ a.row.sel:hover {
   text-wrap: balance;
 }
 .scroll {
+  /* What is placed inside it scrolls with it. Without this the page itself grows past the screen, and a link to a step scrolls the top bar away. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -842,6 +1040,156 @@ a.row.sel:hover {
   gap: 8px;
   margin: 0;
 }
+/*
+ * The chain as a directed graph (components/chain-graph.tsx, which holds the same sizes): a bar for
+ * each step, and a line from it to each step that waits for it. In a chain with one lane the bars
+ * and lines make one track, which is a progress bar. Too many steps for the pane scroll sideways.
+ */
+.graph-room {
+  overflow-x: auto;
+  margin: 14px 0 4px;
+  /* Room for a focus ring, which the scroll would cut. */
+  padding: 3px;
+}
+.graph {
+  display: grid;
+}
+.gn-at {
+  min-width: 0;
+}
+.gn {
+  display: grid;
+  gap: 1px;
+  border-radius: 3px;
+  color: inherit;
+  text-decoration: none;
+}
+.gn-bar {
+  position: relative;
+  height: 10px;
+  margin-bottom: 6px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--track);
+}
+.gn-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--fill);
+}
+.gn-n {
+  overflow: hidden;
+  font: 500 12.5px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gn:hover .gn-n {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.gn-w {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mut);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.gl {
+  display: block;
+}
+.way {
+  fill: none;
+  stroke: var(--track);
+  stroke-width: 3;
+}
+.way.open {
+  stroke: var(--ok);
+}
+.gp {
+  height: 3px;
+  margin-top: 3.5px;
+  background: var(--track);
+}
+.gp.open {
+  background: var(--ok);
+}
+.k-done .gn-fill {
+  background: var(--ok);
+}
+.k-done .gly {
+  color: var(--ok);
+}
+.k-ready .gn-bar {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.k-ready .gn-w,
+.k-live .gn-w {
+  color: var(--ink);
+}
+.k-live .gn-fill {
+  background: var(--ink);
+}
+.k-bad .gn-bar {
+  background: var(--badbg);
+  box-shadow: inset 0 0 0 1.5px var(--bad);
+}
+.k-bad .gn-w {
+  color: var(--bad);
+}
+.k-bad .gn-fill {
+  background: var(--bad);
+}
+/* the same, the size of a word */
+.mini {
+  flex: none;
+}
+.mini .way {
+  stroke-width: 1.5;
+}
+.mini .bar {
+  fill: var(--track);
+}
+.mini .fill {
+  fill: var(--ink);
+}
+.mini .k-done .fill {
+  fill: var(--ok);
+}
+.mini .k-ready .bar {
+  fill: none;
+  stroke: var(--ink);
+}
+.mini .k-bad .bar,
+.mini .k-bad .fill {
+  fill: var(--bad);
+}
+.why {
+  margin: 4px 0 8px;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.why.bad {
+  color: var(--bad);
+}
+.lines {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.add {
+  color: var(--ok);
+}
+.del {
+  color: var(--bad);
+}
+.step {
+  scroll-margin-top: 14px;
+}
+.step:target {
+  box-shadow: inset 3px 0 0 var(--ink);
+}
 .step > details > summary {
   display: flex;
   flex-wrap: wrap;
@@ -860,6 +1208,10 @@ a.row.sel:hover {
 .step > details > summary .car {
   color: var(--mut);
 }
+.step > details > summary .size {
+  margin-left: auto;
+  white-space: nowrap;
+}
 .step-t {
   flex: 1 1 240px;
   min-width: 0;
@@ -868,21 +1220,22 @@ a.row.sel:hover {
 }
 /* An open step gives its title a line of its own, under the pull request's name. */
 .step > details[open] > summary .step-t {
+  order: 1;
   flex-basis: 100%;
   padding-left: 15px;
 }
 .step-b {
-  padding: 0 14px 12px 29px;
+  padding: 0 14px 14px 29px;
 }
 .summary {
   max-width: 78ch;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   overflow-wrap: anywhere;
 }
 .checks {
   display: grid;
   grid-template-columns: 88px minmax(0, 1fr);
-  gap: 1px 10px;
+  gap: 5px 10px;
 }
 .checks dt {
   color: var(--mut);
@@ -890,6 +1243,60 @@ a.row.sel:hover {
 .checks dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+/* Things that each have a mark: the checks on the last commit, or the checks a step waits for. */
+.marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 14px;
+  padding: 0;
+  list-style: none;
+}
+.marks li,
+.revs li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.c-passed > .gly {
+  color: var(--ok);
+}
+.c-failed,
+.c-failed > a {
+  color: var(--bad);
+}
+.c-skipped,
+.c-skipped > a {
+  color: var(--mut);
+}
+.checks .ci {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 16px;
+}
+.tally {
+  display: inline-flex;
+  gap: 10px;
+  font-weight: 600;
+}
+.revs {
+  padding: 0;
+  list-style: none;
+}
+.revs li {
+  display: flex;
+  flex-wrap: wrap;
+}
+.revs b {
+  font-weight: 600;
+}
+.threads {
+  margin-left: 6px;
+}
+.threads .open {
+  color: var(--bad);
+  font-weight: 600;
 }
 
 /* the doc */
@@ -1167,6 +1574,10 @@ body:has(.page.narrow) {
   .sech {
     padding: 12px 16px;
   }
+  /* 16px: a phone zooms the page in on a smaller field. */
+  .sort select {
+    font-size: 16px;
+  }
   .pane-list {
     --find: 52px;
   }
@@ -1175,8 +1586,13 @@ body:has(.page.narrow) {
   }
   /* Under 16px, an iPhone zooms the page in when the field is tapped. */
   .find-f input[type="search"] {
-    padding: 0 16px 0 42px;
+    padding: 0 12px 0 42px;
     font-size: 16px;
+  }
+  .step > details > summary .size {
+    flex-basis: 100%;
+    margin-left: 0;
+    padding-left: 15px;
   }
   .line {
     flex-direction: column;

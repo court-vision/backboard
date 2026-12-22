@@ -1,4 +1,5 @@
 import type { CiFacts, Deployment, Review } from "../checks";
+import type { PullAbout, Thread } from "../facts";
 import { GitHubError, type GitHub, type MergeResult, type Pull } from "../github";
 
 /** One pull request as the stand-in GitHub holds it. Tests change these fields to say what happened. */
@@ -9,10 +10,13 @@ export type FakePull = {
   mergeable: boolean | null;
   headSha: string;
   mergeSha: string | null;
-  ci: CiFacts;
+  /** The tests that only care whether CI passed leave out the list of its checks. */
+  ci: Omit<CiFacts, "checks"> & Partial<Pick<CiFacts, "checks">>;
   reviews: Review[];
   commenters: string[];
-  openThreads: number;
+  threads: Thread[];
+  about: PullAbout;
+  asked: string[];
   /** The deployments of the merge commit. Empty until a test says a deploy started. */
   deployments: Deployment[];
   /** When set, GitHub refuses the merge with this message. */
@@ -22,7 +26,23 @@ export type FakePull = {
   body: string;
 };
 
-const GREEN: CiFacts = { total: 3, pending: [], failed: [] };
+const GREEN = { total: 3, pending: [], failed: [] };
+
+/** What GitHub says of a pull request nothing else is known of. */
+export const ABOUT: PullAbout = {
+  author: "jlkendrick",
+  branch: "claude/work",
+  base: "main",
+  openedAt: "2026-12-14T00:00:00Z",
+  mergedAt: null,
+  additions: 40,
+  deletions: 2,
+  files: 3,
+  commits: 1,
+};
+
+/** `n` review threads that are still open. */
+export const openThreads = (n: number, by = "coderabbitai"): Thread[] => Array.from({ length: n }, () => ({ by, resolved: false }));
 
 /** A GitHub that lives in memory. Tests only. */
 export class FakeGitHub implements GitHub {
@@ -32,9 +52,11 @@ export class FakeGitHub implements GitHub {
   /** How many times a merge was asked for, whether or not it landed. */
   mergeAttempts = 0;
   /** How many times each kind of fact was read. */
-  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, openThreads: 0, deployments: 0 };
+  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, threads: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
   down = false;
+  /** The kinds of fact that cannot be read while the rest can. */
+  broken = new Set<keyof FakeGitHub["reads"]>();
   /** Runs just before a merge lands, so a test can make something happen in that moment. */
   beforeMerge: (() => Promise<void>) | null = null;
 
@@ -50,7 +72,9 @@ export class FakeGitHub implements GitHub {
       ci: { ...GREEN },
       reviews: [],
       commenters: [],
-      openThreads: 0,
+      threads: [],
+      about: { ...ABOUT },
+      asked: [],
       deployments: [],
       title: `The title of ${name}`,
       body: "",
@@ -72,12 +96,12 @@ export class FakeGitHub implements GitHub {
     return undefined;
   }
 
-  private check(): void {
-    if (this.down) throw new GitHubError("GitHub could not be reached: it is down in this test");
+  private check(kind?: keyof FakeGitHub["reads"]): void {
+    if (this.down || (kind && this.broken.has(kind))) throw new GitHubError("GitHub could not be reached: it is down in this test");
   }
 
   async pull(repo: string, pr: number): Promise<Pull | null> {
-    this.check();
+    this.check("pull");
     this.reads.pull += 1;
     const pull = this.get(repo, pr);
     if (!pull) return null;
@@ -90,35 +114,37 @@ export class FakeGitHub implements GitHub {
       mergeSha: pull.mergeSha,
       title: pull.title,
       body: pull.body,
+      about: pull.about,
+      asked: pull.asked,
     };
   }
 
   async ci(repo: string, sha: string): Promise<CiFacts> {
-    this.check();
+    this.check("ci");
     this.reads.ci += 1;
-    return this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] };
+    return { checks: [], ...(this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] }) };
   }
 
   async reviews(repo: string, pr: number): Promise<Review[]> {
-    this.check();
+    this.check("reviews");
     this.reads.reviews += 1;
     return this.get(repo, pr)?.reviews ?? [];
   }
 
   async commenters(repo: string, pr: number): Promise<string[]> {
-    this.check();
+    this.check("commenters");
     this.reads.commenters += 1;
     return this.get(repo, pr)?.commenters ?? [];
   }
 
-  async openThreads(repo: string, pr: number): Promise<number> {
-    this.check();
-    this.reads.openThreads += 1;
-    return this.get(repo, pr)?.openThreads ?? 0;
+  async threads(repo: string, pr: number): Promise<Thread[]> {
+    this.check("threads");
+    this.reads.threads += 1;
+    return this.get(repo, pr)?.threads ?? [];
   }
 
   async deployments(repo: string, sha: string): Promise<Deployment[]> {
-    this.check();
+    this.check("deployments");
     this.reads.deployments += 1;
     return this.bySha(repo, sha)?.deployments ?? [];
   }

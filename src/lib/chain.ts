@@ -1,4 +1,7 @@
+import { isDeepStrictEqual } from "node:util";
+
 import {
+  CHECK_AFTER,
   CheckError,
   ciVerdict,
   DEFAULT_DONE,
@@ -8,10 +11,14 @@ import {
   parseCheck,
   reviewedVerdict,
   threadsVerdict,
+  type CiFacts,
+  type Review,
   type Verdict,
 } from "./checks";
 import type { Db, Sql } from "./db";
+import { onlyCommented, reviewersOf, type PullFacts, type Thread } from "./facts";
 import { GitHubError, type GitHub, type Pull } from "./github";
+import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
 import { summaryOf } from "./summary";
 
@@ -64,6 +71,8 @@ export type Step = {
   note: string | null;
   /** What each check said the last time GitHub was read. */
   checks: Verdict[];
+  /** What the screen says of the pull request beside its checks. null until GitHub has been read for it. */
+  facts: PullFacts | null;
   headSha: string | null;
   mergeSha: string | null;
   checkedAt: string | null;
@@ -115,6 +124,7 @@ type StepRecord = {
   state: string;
   note: string | null;
   checks: unknown;
+  facts: unknown;
   head_sha: string | null;
   merge_sha: string | null;
   checked_at: Date | string | null;
@@ -127,6 +137,7 @@ const list = <T>(value: unknown): T[] => {
 };
 
 function toStep(r: StepRecord): Step {
+  const facts = typeof r.facts === "string" ? JSON.parse(r.facts) : r.facts;
   return {
     rowId: r.row_id,
     key: r.key,
@@ -143,6 +154,7 @@ function toStep(r: StepRecord): Step {
     state: r.state as StepState,
     note: r.note,
     checks: list<Verdict>(r.checks),
+    facts: facts && typeof facts === "object" ? (facts as PullFacts) : null,
     headSha: r.head_sha,
     mergeSha: r.merge_sha,
     checkedAt: r.checked_at === null ? null : new Date(r.checked_at).toISOString(),
@@ -271,12 +283,20 @@ export async function allSteps(db: Sql): Promise<Map<string, Step[]>> {
   return byRow;
 }
 
-/** For the list of rows: how far each chain is. */
-export async function chainCounts(db: Sql): Promise<Map<string, { done: number; total: number }>> {
-  const records = await db.query<{ row_id: string; done: number | string; total: number | string }>(
-    `select row_id, count(*) filter (where state = 'done') as done, count(*) as total from chain_steps group by row_id`,
+/** Every row's chain, by the row's id. For the list of rows, which says where each one stands. */
+export async function readChains(db: Sql): Promise<Map<string, Chain>> {
+  const byRow = await allSteps(db);
+  const starts = await db.query<StartRecord & { id: string }>(
+    `select id, chain_started_at, chain_started_by from rows where chain_started_at is not null`,
   );
-  return new Map(records.map((r) => [r.row_id, { done: Number(r.done), total: Number(r.total) }]));
+  const started = new Map(starts.map((row) => [row.id, row]));
+  return new Map(
+    [...byRow].map(([rowId, steps]) => {
+      const row = started.get(rowId);
+      const startedAt = row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null;
+      return [rowId, { rowId, startedAt, startedBy: row?.chain_started_by ?? null, steps }];
+    }),
+  );
 }
 
 async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {
@@ -305,7 +325,7 @@ export async function declareChain(
 ): Promise<{ chain: Chain | null; stopped: boolean }> {
   const declared = checkSteps(input.steps);
   const by = input.by?.trim() || null;
-  return db.tx(async (sql) => {
+  const result = await db.tx(async (sql) => {
     const row = await lockRow(sql, input.row);
     const before = new Map((await stepsOf(sql, input.row)).map((step) => [step.key, step]));
     const running = row.chain_started_at !== null && [...before.values()].some((step) => step.state !== "done");
@@ -321,8 +341,8 @@ export async function declareChain(
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
       const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
-        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18)`,
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb)`,
         [
           input.row,
           step.key,
@@ -343,6 +363,7 @@ export async function declareChain(
           // The pull request's own words stay with it; the next read brings them up to date.
           same ? old.title : null,
           same ? old.summary : null,
+          same && old.facts ? JSON.stringify(old.facts) : null,
         ],
       );
     }
@@ -355,6 +376,8 @@ export async function declareChain(
     );
     return { chain: await readChain(sql, input.row), stopped: running };
   });
+  announce(input.row);
+  return result;
 }
 
 /** The owner's press: from now on the chain merges each step as it becomes ready. */
@@ -364,6 +387,7 @@ export async function startChain(db: Db, rowId: string, by: string): Promise<voi
     if ((await stepsOf(sql, rowId)).length === 0) throw new UserError(`The row "${rowId}" has no chain to start.`);
     await sql.query(`update rows set chain_started_at = now(), chain_started_by = $2 where id = $1`, [rowId, by]);
   });
+  announce(rowId);
 }
 
 /** Stops a started chain. Nothing more is merged until it is started again. What is merged stays merged. */
@@ -376,11 +400,65 @@ export async function stopChain(db: Db, rowId: string): Promise<void> {
       JSON.stringify(kept),
     ]);
   });
+  announce(rowId);
 }
 
 /* ---- reading GitHub and moving the chain ------------------------------- */
 
 type Outcome = Pick<Step, "state" | "note" | "checks" | "headSha" | "mergeSha">;
+
+/**
+ * One read of everything GitHub has on a pull request. A part that could not
+ * be read holds the error instead: whether that matters depends on who asks.
+ */
+type Reading = {
+  ci: CiFacts | GitHubError;
+  reviews: Review[] | GitHubError;
+  commenters: string[] | GitHubError;
+  threads: Thread[] | GitHubError;
+};
+
+async function readAll(gh: GitHub, step: Step, headSha: string): Promise<Reading> {
+  const part = <T>(read: Promise<T>): Promise<T | GitHubError> =>
+    read.catch((error: unknown) => {
+      if (error instanceof GitHubError) return error;
+      throw error;
+    });
+  const [ci, reviews, commenters, threads] = await Promise.all([
+    part(gh.ci(step.repo, headSha)),
+    part(gh.reviews(step.repo, step.pr)),
+    part(gh.commenters(step.repo, step.pr)),
+    part(gh.threads(step.repo, step.pr)),
+  ]);
+  return { ci, reviews, commenters, threads };
+}
+
+/** A part a declared check is answered from. Without it the check has no answer, so the step is left where it stood. */
+function needed<T>(part: T | GitHubError): T {
+  if (part instanceof GitHubError) throw part;
+  return part;
+}
+
+/**
+ * A reading as the screen shows it. A part that could not be read holds
+ * nothing up: it stays as it was read before when the pull request is still at
+ * the same commit, and is null otherwise.
+ */
+function factsFrom(step: Step, pull: Pull, reading: Reading): PullFacts {
+  const { ci, reviews, commenters, threads } = reading;
+  const before = step.headSha === pull.headSha ? step.facts : null;
+  const reviewers =
+    reviews instanceof GitHubError || threads instanceof GitHubError
+      ? null
+      : reviewersOf({ author: pull.about.author, asked: pull.asked, reviews, threads });
+  const commented = commenters instanceof GitHubError || reviewers === null ? null : onlyCommented(pull.about.author, commenters, reviewers);
+  return {
+    ...pull.about,
+    ci: ci instanceof GitHubError ? (before?.ci ?? null) : ci.checks,
+    reviewers: reviewers ?? before?.reviewers ?? null,
+    commented: commented ?? before?.commented ?? null,
+  };
+}
 
 const notes = (verdicts: Verdict[], state: Verdict["state"]) =>
   verdicts
@@ -388,29 +466,24 @@ const notes = (verdicts: Verdict[], state: Verdict["state"]) =>
     .map((verdict) => `${verdict.label}: ${verdict.note}`)
     .join("; ");
 
-async function readyVerdicts(gh: GitHub, step: Step, pull: Pull, waitsFor: string[]): Promise<Verdict[]> {
+function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: string[]): Verdict[] {
   const verdicts: Verdict[] = [];
   if (waitsFor.length) {
-    verdicts.push({ check: "after", label: "After", state: "waiting", note: `waits for ${waitsFor.join(", ")}` });
+    verdicts.push({ check: CHECK_AFTER, label: "After", state: "waiting", note: `waits for ${waitsFor.join(", ")}` });
   }
   if (pull.draft) {
     verdicts.push({ check: "open", label: "Pull request", state: "failed", note: "still a draft" });
   } else if (pull.mergeable === false) {
     verdicts.push({ check: "open", label: "Pull request", state: "failed", note: "conflicts with its base branch" });
   }
-  // One read of the reviews answers every reviewed check on the step.
-  let reviews: Awaited<ReturnType<GitHub["reviews"]>> | null = null;
-  let commenters: string[] | null = null;
   for (const text of step.ready) {
     const check = parseCheck(text);
     if (check.name === "ci") {
-      verdicts.push(ciVerdict(await gh.ci(step.repo, pull.headSha)));
+      verdicts.push(ciVerdict(needed(reading.ci)));
     } else if (check.name === "threads") {
-      verdicts.push(threadsVerdict(await gh.openThreads(step.repo, step.pr)));
+      verdicts.push(threadsVerdict(needed(reading.threads).filter((thread) => !thread.resolved).length));
     } else if (check.name === "reviewed" && check.arg) {
-      reviews ??= await gh.reviews(step.repo, step.pr);
-      commenters ??= await gh.commenters(step.repo, step.pr);
-      verdicts.push(reviewedVerdict(text, check.arg, reviews, commenters));
+      verdicts.push(reviewedVerdict(text, check.arg, needed(reading.reviews), needed(reading.commenters)));
     }
   }
   return verdicts;
@@ -418,7 +491,7 @@ async function readyVerdicts(gh: GitHub, step: Step, pull: Pull, waitsFor: strin
 
 /** True for what a ready check said: it is kept past the merge, so the screen still shows why the step merged. */
 const saidBeforeMerge = (verdict: Verdict) =>
-  verdict.check !== "merged" && verdict.check !== "after" && parseCheck(verdict.check).name !== "deployed";
+  verdict.check !== "merged" && verdict.check !== CHECK_AFTER && parseCheck(verdict.check).name !== "deployed";
 
 async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, mergeSha: string | null, ready: Verdict[]): Promise<Outcome> {
   const verdicts: Verdict[] = [
@@ -445,17 +518,18 @@ async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, merge
   return { ...base, state: "done", note: null };
 }
 
-/** A pull request's own words, as one read of GitHub gave them. */
-type Said = Pick<Step, "title" | "summary">;
+/** A pull request's own words, and the facts beside them, as one read of GitHub gave them. */
+type Said = Pick<Step, "title" | "summary" | "facts">;
 
 /**
  * The title and the summary a pull request has right now. Each read writes
  * both over what was kept, so a description that was reworded shows as
  * reworded, and one that lost its opening paragraph shows none.
  */
-const saidBy = (pull: Pull): Said => ({
+const saidBy = (pull: Pull, facts: PullFacts): Said => ({
   title: pull.title.replace(/\s+/g, " ").trim() || null,
   summary: summaryOf(pull.body),
+  facts,
 });
 
 /**
@@ -473,6 +547,7 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
         set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(),
             title = case when $11::boolean then $12 else title end,
             summary = case when $11::boolean then $13 else summary end,
+            facts = case when $11::boolean then $14::jsonb else facts end,
             seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $8
         and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
@@ -491,9 +566,14 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
       said !== null,
       said?.title ?? null,
       said?.summary ?? null,
+      said?.facts ? JSON.stringify(said.facts) : null,
     ],
   );
-  return written.length > 0;
+  if (written.length === 0) return false;
+  // Most reports change nothing the screen shows (a check that already passed, reported twice).
+  const shown = (one: Outcome, words: Said) => [one.state, one.note, one.checks, words.title, words.summary, words.facts];
+  if (step.checkedAt === null || !isDeepStrictEqual(shown(step, step), shown(outcome, said ?? step))) announce(step.rowId);
+  return true;
 }
 
 /**
@@ -513,7 +593,9 @@ async function claim(sql: Sql, step: Step): Promise<number | null> {
       returning seq`,
     [step.rowId, step.key, step.seq, MERGE_CLAIM_SECONDS],
   );
-  return taken.length ? Number(taken[0].seq) : null;
+  if (taken.length === 0) return null;
+  announce(step.rowId);
+  return Number(taken[0].seq);
 }
 
 export type Advance = {
@@ -534,16 +616,19 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
   let said: Said | null = null; // the pull request's own words, when this call read them
   try {
     const pull = await gh.pull(step.repo, step.pr);
-    if (pull) said = saidBy(pull);
     if (!pull) {
       outcome = { state: "failed", note: "GitHub has no such pull request, or the token cannot see it", checks: [], headSha: step.headSha, mergeSha: step.mergeSha };
     } else if (pull.merged) {
       settled = true;
+      said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
       outcome = await doneOutcome(gh, step, pull.headSha, pull.mergeSha, step.checks);
     } else if (pull.state === "closed") {
+      said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
       outcome = { state: "failed", note: "closed without being merged", checks: [], headSha: pull.headSha, mergeSha: null };
     } else {
-      const verdicts = await readyVerdicts(gh, step, pull, waitsFor);
+      const reading = await readAll(gh, step, pull.headSha);
+      const verdicts = readyVerdicts(step, pull, reading, waitsFor);
+      said = saidBy(pull, factsFrom(step, pull, reading));
       const base = { checks: verdicts, headSha: pull.headSha, mergeSha: null };
       const failed = notes(verdicts, "failed");
       const waiting = notes(verdicts, "waiting");
@@ -565,6 +650,8 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
           const merge = await gh.merge(step.repo, step.pr, { sha: pull.headSha, method: step.method });
           if (merge.ok) {
             result.merged.push(prName(step));
+            // GitHub's own time for the merge comes with the next read. This one is seconds off at most.
+            if (said.facts) said.facts = { ...said.facts, mergedAt: new Date().toISOString() };
             outcome = await doneOutcome(gh, step, pull.headSha, merge.sha, verdicts).catch((error) => {
               // The merge landed. If the deploy cannot be read just now, say so and let the next report finish it.
               if (!(error instanceof GitHubError)) throw error;
@@ -589,9 +676,10 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
 }
 
 /**
- * Reads a finished step's pull request once more, for its words only. A done
- * step is never moved again, but its description can still be edited, and a
- * step that finished before Backboard kept these words has none. The write
+ * Reads a finished step's pull request once more, for its words and facts
+ * only. A done step is never moved again, but its description can still be
+ * edited and a review can land after the merge, and a step that finished
+ * before Backboard kept these has none. The write
  * holds only if the step is the one that was read: a chain declared again in
  * between has a `seq` of its own.
  */
@@ -605,13 +693,15 @@ async function rereadWords(db: Db, gh: GitHub, step: Step, result: Advance): Pro
     return;
   }
   if (!pull) return; // gone from GitHub, or out of the token's sight: what was read while it was there stays
-  const said = saidBy(pull);
-  if (said.title === step.title && said.summary === step.summary) return;
-  await db.query(
-    `update chain_steps set title = $4, summary = $5, seq = nextval('chain_step_seq')
-      where row_id = $1 and key = $2 and seq = $3 and state = 'done'`,
-    [step.rowId, step.key, step.seq, said.title, said.summary],
+  const said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
+  const shown = (words: Said) => [words.title, words.summary, words.facts];
+  if (isDeepStrictEqual(shown(said), shown(step))) return;
+  const written = await db.query(
+    `update chain_steps set title = $4, summary = $5, facts = $6::jsonb, seq = nextval('chain_step_seq')
+      where row_id = $1 and key = $2 and seq = $3 and state = 'done' returning key`,
+    [step.rowId, step.key, step.seq, said.title, said.summary, JSON.stringify(said.facts)],
   );
+  if (written.length) announce(step.rowId);
 }
 
 /** What a step that was not looked at says in `errors` when the call's time ran out. */
@@ -699,12 +789,12 @@ export async function advance(
  * are touched, so what a thread wrote stays.
  */
 async function syncOnYou(db: Db, rowId: string): Promise<void> {
-  await db.tx(async (sql) => {
+  const changed = await db.tx(async (sql) => {
     const row = await sql.query<StartRecord & { on_you: unknown }>(
       `select chain_started_at, chain_started_by, on_you from rows where id = $1 for update`,
       [rowId],
     );
-    if (row.length === 0) return;
+    if (row.length === 0) return false;
     const current = list<string>(row[0].on_you).map(String);
     const mine: string[] = [];
     if (row[0].chain_started_at !== null) {
@@ -714,12 +804,14 @@ async function syncOnYou(db: Db, rowId: string): Promise<void> {
       }
     }
     const next = [...current.filter((line) => !line.startsWith(ON_YOU_PREFIX)), ...mine];
-    if (next.length === current.length && next.every((line, index) => line === current[index])) return;
+    if (next.length === current.length && next.every((line, index) => line === current[index])) return false;
     await sql.query(`update rows set on_you = $2::jsonb, updated_at = now(), updated_by = 'Backboard' where id = $1`, [
       rowId,
       JSON.stringify(next),
     ]);
+    return true;
   });
+  if (changed) announce(rowId);
 }
 
 /* ---- finding the steps a report from GitHub is about ------------------- */
