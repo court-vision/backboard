@@ -263,6 +263,14 @@ export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
   };
 }
 
+/** The steps of every row's chain, by the row's id, each chain in its own order. */
+export async function allSteps(db: Sql): Promise<Map<string, Step[]>> {
+  const records = await db.query<StepRecord>(`select * from chain_steps order by row_id, position, key`);
+  const byRow = new Map<string, Step[]>();
+  for (const record of records) byRow.set(record.row_id, [...(byRow.get(record.row_id) ?? []), toStep(record)]);
+  return byRow;
+}
+
 /** For the list of rows: how far each chain is. */
 export async function chainCounts(db: Sql): Promise<Map<string, { done: number; total: number }>> {
   const records = await db.query<{ row_id: string; done: number | string; total: number | string }>(

@@ -7,6 +7,7 @@ import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { diagramReport } from "./diagrams";
 import { githubFromEnv, type GitHub } from "./github";
+import { excerpt, parseQuery, search, type Query, type Result } from "./search";
 import {
   docAt,
   editDoc,
@@ -23,9 +24,10 @@ import {
   type SetRowResult,
   type TreeRow,
 } from "./store";
+import { MAX_QUERY } from "./view";
 
 /**
- * What Claude gets: six calls and the text below. Backboard checks nothing a
+ * What Claude gets: seven calls and the text below. Backboard checks nothing a
  * thread writes in a row or a doc, so this text is the only thing that keeps
  * the rows and the fixed part of a doc in shape. The one thing it holds a
  * thread to is what the owner did from the screen (see ownerMove in store.ts). Change it with care: every
@@ -37,6 +39,7 @@ A row is one piece of work: a title, a status, what is on the owner, and optiona
 
 Before you work
 - Call tree and find your row. If there is none, create it with set, under the row the work belongs to.
+- Call search for what titles do not say: where something was decided, which row holds a rule or a pull request, whether work like yours already has a row. Search before you ask the owner what they may have settled already, and before you create a row.
 - Call read on your row. It returns your row's doc and the doc of every row above it. Those docs hold the plan and the rules you work under. Follow them. If your work has to depart from one, tell the owner and write down what they decide; never depart quietly.
 
 While you work, keep your row true
@@ -209,6 +212,35 @@ function chainBlock(chain: Chain | null): string {
   return [head, ...lines].join("\n");
 }
 
+// How many rows one search lists in full, and about how many characters of each passage. Enough to
+// see which row to read, and little beside what reading it costs.
+const FOUND_SHOWN = 10;
+const PASSAGE_CHARS = 320;
+
+/** One row a search found: what it is, then the places in it that have the words. */
+function foundBlock({ row, above, archived, passages, missing }: Result, query: Query): string {
+  const facts = [row.status, above.length ? `under ${above.map((other) => other.id).join(" > ")}` : null, archived ? "archived" : null].filter(Boolean);
+  return [
+    `- ${row.id}: ${row.title} [${facts.join("; ")}]`,
+    ...(missing.length ? [`    does not have: ${missing.join(", ")}`] : []),
+    ...passages.map((passage) => `    ${passage.label}: ${excerpt(passage.text, query.terms, PASSAGE_CHARS)}`),
+  ].join("\n");
+}
+
+function foundReport(results: Result[], query: Query): string {
+  if (results.length === 0) {
+    return `No row has any of these words: ${query.terms.map((term) => term.words).join(", ")}. Search reads words, not meaning, so try others the text may use, or call tree to go by the titles.`;
+  }
+  const shown = results.slice(0, FOUND_SHOWN);
+  const more = results.slice(FOUND_SHOWN);
+  const every = results.some((result) => result.missing.length === 0);
+  return [
+    `${results.length === 1 ? "1 row" : `${results.length} rows, best first`}${every ? "" : ". No row has all of the words"}. Each shows the places that fit best, cut short: read the row for the whole of it.`,
+    ...shown.map((result) => foundBlock(result, query)),
+    ...(more.length ? [`And ${more.length} more: ${more.map((result) => result.row.id).join(", ")}. Add a word to narrow it.`] : []),
+  ].join("\n");
+}
+
 async function saved(doc: Doc): Promise<string> {
   const bar = plan(doc);
   const line = `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
@@ -228,7 +260,7 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the six calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
+/** Registers the seven calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
 export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGitHub: () => GitHub | null = () => githubFromEnv()): void {
   server.registerTool(
     "tree",
@@ -258,6 +290,30 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
         if (rows.length === 0) return "There are no rows yet. Create the first one with set.";
         const chains = await chainCounts(db);
         return rows.map((row) => treeLine(row, baseDepth, chains)).join("\n");
+      }),
+  );
+
+  server.registerTool(
+    "search",
+    {
+      title: "Search rows and docs",
+      description:
+        "Find rows by the words in them: titles, docs, what is on the owner (lines ticked off too), what a row waits on, and the pull requests of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
+      inputSchema: z.object({
+        query: z
+          .string()
+          .max(MAX_QUERY)
+          .describe(
+            'The few words the text would use, not a question: "diagram library", "backend#226", "OPS_ALERT_USER_IDS". A word finds its other endings too (merge finds merged). Put words in double quotes to find them side by side.',
+          ),
+      }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ query: input }) =>
+      answer("search", async () => {
+        const query = parseQuery(input);
+        if (!query) throw new UserError("Give search at least one word, of two letters or more.");
+        return foundReport(await search(await getDb(), query), query);
       }),
   );
 
@@ -537,7 +593,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
-    serverInfo: { name: "backboard", version: "0.5.0" },
+    serverInfo: { name: "backboard", version: "0.6.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);
