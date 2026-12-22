@@ -1,8 +1,9 @@
 import { SECTION_ORDER, type SectionName } from "./sections";
+import { isSortName, type SortName } from "./sort";
 
 /**
- * How the owner left the screen laid out: how wide the list is, whether it is hidden, and which
- * sections he opened or closed. Each is kept in a cookie of his browser, so the server draws the
+ * How the owner left the screen laid out: how wide the list is, whether it is hidden, which
+ * sections he opened or closed, and the order the rows are in. Each is kept in a cookie of his browser, so the server draws the
  * page the way he left it and nothing jumps when it loads. They belong to a browser, not to the
  * project: nothing here is stored with the rows, and a thread never sees them.
  *
@@ -12,6 +13,7 @@ import { SECTION_ORDER, type SectionName } from "./sections";
 export const LIST_WIDTH_COOKIE = "bb_list";
 export const LIST_HIDDEN_COOKIE = "bb_hide";
 export const SECTIONS_COOKIE = "bb_sections";
+export const SORT_COOKIE = "bb_sort";
 
 /** The list's width in pixels: how narrow and wide the divider lets it go, and where it starts. */
 export const LIST_WIDTH = { min: 280, max: 860, start: 540 } as const;
@@ -34,6 +36,10 @@ export function parseListWidth(value: string | undefined): number {
 
 export function parseListHidden(value: string | undefined): boolean {
   return value === "1";
+}
+
+export function parseSort(value: string | undefined): SortName {
+  return isSortName(value) ? value : "placed";
 }
 
 /** The sections the owner opened (true) or closed (false) himself. A section he never touched is not in it. */

@@ -6,9 +6,9 @@ import { clampListWidth, LIST_HIDDEN_COOKIE, LIST_WIDTH, LIST_WIDTH_COOKIE, pars
 import type { SectionName } from "@/lib/sections";
 
 /**
- * The screen's two panes: the list, a divider that drags, and the open row. This is the only part
- * of the screen that runs in the browser, and all it holds is how he laid the screen out: the
- * list's width, whether the list is hidden, where he scrolled it to and which sections he opened.
+ * The screen's two panes: the list, a divider that drags, and the open row. All this holds is how
+ * he laid the screen out: the list's width, whether the list is hidden, where he scrolled it to and
+ * which sections he opened. What the rows and the chains say is drawn by the server.
  *
  * The server draws every page from the cookies these are kept in, so a page loads the way he left
  * it. Every click on a row draws the whole screen again, so nothing kept only in the page itself
@@ -23,6 +23,7 @@ const watchers = new Set<() => void>();
 
 const YEAR = 60 * 60 * 24 * 365;
 const SCROLL_KEY = "bb_list_scroll";
+const LIST_ID = "list-pane";
 /** How wide the divider is, in pixels. The stylesheet says the same. */
 const DIVIDER = 11;
 /** How far one press of an arrow key moves the divider, in pixels. */
@@ -33,7 +34,7 @@ function readCookie(name: string): string | undefined {
   return found?.slice(name.length + 1);
 }
 
-function writeCookie(name: string, value: string): void {
+export function writeCookie(name: string, value: string): void {
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
   document.cookie = `${name}=${value}; Path=/; Max-Age=${YEAR}; SameSite=Lax${secure}`;
 }
@@ -80,6 +81,11 @@ function rememberScroll(top: number): void {
   } catch {
     // Nothing to do: see above.
   }
+}
+
+/** A list in a new order is read from its top, not from where the old one was scrolled to. */
+export function listToTop(): void {
+  document.getElementById(LIST_ID)?.scrollTo({ top: 0 });
 }
 
 type Props = {
@@ -158,7 +164,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
     <div ref={main} className={`main${hidden ? " list-hidden" : ""}`}>
       <div
         ref={pane}
-        id="list-pane"
+        id={LIST_ID}
         className="pane-list"
         style={{ width }}
         onClick={clicked}
@@ -174,7 +180,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
         role="separator"
         tabIndex={0}
         aria-orientation="vertical"
-        aria-controls="list-pane"
+        aria-controls={LIST_ID}
         aria-label="Width of the list"
         aria-valuemin={LIST_WIDTH.min}
         aria-valuemax={LIST_WIDTH.max}
@@ -197,7 +203,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
 export function ListToggle({ hidden: drawnHidden }: { hidden: boolean }) {
   const hidden = useSyncExternalStore(watch, hiddenNow, () => drawnHidden);
   return (
-    <button type="button" className={`btn hide-m${hidden ? "" : " ghost"}`} aria-controls="list-pane" aria-expanded={!hidden} onClick={() => change({ hidden: !hidden }, true)}>
+    <button type="button" className={`btn hide-m${hidden ? "" : " ghost"}`} aria-controls={LIST_ID} aria-expanded={!hidden} onClick={() => change({ hidden: !hidden }, true)}>
       {hidden ? "Show list" : "Hide list"}
     </button>
   );

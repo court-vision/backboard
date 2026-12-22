@@ -2,18 +2,23 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { Logo } from "@/components/logo";
-import { readChain, type Chain } from "@/lib/chain";
+import { prName, readChain, readChains, type Chain } from "@/lib/chain";
+import { chainStatus } from "@/lib/chain-status";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
-import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, sectionOpen, SECTIONS_COOKIE } from "@/lib/prefs";
+import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
+import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { webhookSecret } from "@/lib/webhook";
 
 import { ChainSection } from "./chain";
-import { LocalTime } from "./local-time";
+import { MiniGraph } from "./chain-graph";
+import { Live } from "./live";
+import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
+import { SortPicker } from "./sort-picker";
 import { ListToggle, Split } from "./split";
 
 type Props = {
@@ -51,6 +56,9 @@ function tone(status: string): string {
  * change is small and the owner's own: a row's merge chain (start it, stop it, read GitHub again),
  * and his side of a row (mark it Done, tick off a line that is on him, and undo either).
  *
+ * The rows are in the order he picked above the list (lib/sort), and a row whose merge chain is not
+ * finished says where the chain stands. When a chain moves, the screen draws itself again (./live).
+ *
  * The list has three sections. Live starts open, Later and Done start closed, and each stays the
  * way he last left it. Two things overrule that: the section that holds the open row is open, and
  * in the view of what is on the owner every row shown is there to be seen.
@@ -59,6 +67,7 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   let rows: TreeRow[];
   let open: RowRead | null = null;
   let chain: Chain | null = null;
+  let chains: Map<string, Chain>;
   let shown: Doc | null = null;
   let versions: Versions = [];
   let missing = false;
@@ -66,6 +75,7 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   try {
     const db = await getDb();
     rows = await listRows(db);
+    chains = await readChains(db);
     if (selected !== undefined) {
       try {
         open = await readRow(db, selected);
@@ -98,11 +108,13 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   const listWidth = parseListWidth(jar.get(LIST_WIDTH_COOKIE)?.value);
   const listHidden = parseListHidden(jar.get(LIST_HIDDEN_COOKIE)?.value);
   const choices = parseSections(jar.get(SECTIONS_COOKIE)?.value);
+  const sort = parseSort(jar.get(SORT_COOKIE)?.value);
+  const now = clock();
 
   const total = rows.length;
   const onYou = rows.reduce((sum, row) => sum + row.onYou.length, 0);
   // Where a row sits is settled on the whole list, so the narrowed view shows it in the same section.
-  let sections = sectionRows(rows);
+  let sections = sectionRows(sortRows(rows, sort));
   if (onlyMine) {
     const keep = withSomethingOnOwner(rows);
     sections = sections.map((section) => ({ ...section, rows: section.rows.filter((row) => keep.has(row.id)) })).filter((section) => section.rows.length > 0);
@@ -111,7 +123,7 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   const href = (id: string) => `/r/${encodeURIComponent(id)}${query}`;
   const backHref = `/${query}`;
 
-  const list =
+  const found =
     sections.length === 0 ? (
       <p className="mu empty">
         {total === 0
@@ -127,15 +139,27 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
           selected={open?.row.id}
           onlyMine={onlyMine}
           href={href}
+          chains={chains}
+          sort={sort}
+          now={now}
         />
       ))
     );
+  const list = (
+    <>
+      <div className="tools">
+        <SortPicker sort={sort} />
+      </div>
+      {found}
+    </>
+  );
 
   return (
     <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
+      <Live />
       <Split width={listWidth} hidden={listHidden} list={list}>
         {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={backHref} onlyMine={onlyMine} rowChanged={rowChanged === true} listHidden={listHidden} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={backHref} onlyMine={onlyMine} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -157,6 +181,9 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
   );
 }
 
+/** The time this page is drawn at. Every page is drawn per request, so each has its own. */
+const clock = () => Date.now();
+
 /**
  * One section of the list, under a line that opens and closes it. The line counts the section's
  * rows, and on a section that starts closed it also says how much inside is on the owner, so an ask
@@ -168,12 +195,18 @@ function SectionList({
   selected,
   onlyMine,
   href,
+  chains,
+  sort,
+  now,
 }: {
   section: Section;
   startsOpen: boolean;
   selected?: string;
   onlyMine: boolean;
   href: (id: string) => string;
+  chains: Map<string, Chain>;
+  sort: SortName;
+  now: number;
 }) {
   const title = SECTION_TITLE[section.name];
   return (
@@ -210,6 +243,9 @@ function SectionList({
                     </>
                   )}
                 </span>
+                <span className="row-w mu">
+                  <Ago iso={timeShown(row, sort)} now={now} what={timeShown(row, sort) === row.createdAt ? "Made" : "Updated"} />
+                </span>
               </span>
               {row.onYou.length > 0 && (
                 <span className="oy" title="On you">
@@ -217,6 +253,7 @@ function SectionList({
                   <span className="vh"> on you</span>
                 </span>
               )}
+              {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} />}
               {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
               {onlyMine && row.onYou.length > 0 && (
                 <ul className="mine">
@@ -230,6 +267,20 @@ function SectionList({
         ))}
       </div>
     </details>
+  );
+}
+
+/** Where a row's merge chain stands, under the row. A chain that is done is behind the row and says nothing here. */
+function ChainLine({ chain }: { chain: Chain }) {
+  const { state, label, why, done, total } = chainStatus(chain, prName);
+  if (state === "done") return null;
+  return (
+    <span className={`rowc s-${state}`} title={why.join("\n") || undefined}>
+      <MiniGraph chain={chain} />
+      <span>
+        <span className="mu">Merge chain:</span> <b>{label}</b> <span className="mu">· {done} of {total} done</span>
+      </span>
+    </span>
   );
 }
 
@@ -321,6 +372,7 @@ function Detail({
   onlyMine,
   rowChanged,
   listHidden,
+  now,
 }: {
   open: RowRead;
   chain: Chain | null;
@@ -332,6 +384,7 @@ function Detail({
   onlyMine: boolean;
   rowChanged: boolean;
   listHidden: boolean;
+  now: number;
 }) {
   const { row, doc, above } = open;
   const parts = shown ? splitDoc(shown.body) : null;
@@ -447,7 +500,7 @@ function Detail({
         </section>
 
         {chain && (
-          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} problem={chainProblem} />
+          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} />
         )}
 
         {old && shown && doc && (

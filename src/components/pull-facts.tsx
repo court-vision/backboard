@@ -1,0 +1,141 @@
+import type { CiCheck, CiState, PullFacts, Reviewer, ReviewerSaid } from "@/lib/facts";
+
+import { Glyph, type Mark } from "./glyph";
+import { LocalTime } from "./local-time";
+
+/**
+ * What GitHub says of a step's pull request beside the checks the chain runs on: its size, each
+ * check on its last commit, and who reviewed it. They are lines of the step's list (dt and dd).
+ */
+
+const number = new Intl.NumberFormat("en-US");
+const some = (n: number, one: string) => `${number.format(n)} ${n === 1 ? one : `${one}s`}`;
+
+/** Lines added and removed. */
+export function Lines({ added, removed }: { added: number; removed: number }) {
+  return (
+    <span className="lines">
+      <span className="add">+{number.format(added)}</span> <span className="del">−{number.format(removed)}</span>
+      <span className="vh"> lines</span>
+    </span>
+  );
+}
+
+const NOT_READ = <span className="mu">could not be read from GitHub</span>;
+
+/** How big a pull request is, on a step's first line. */
+export function Size({ facts }: { facts: PullFacts }) {
+  return (
+    <span className="size sm">
+      <Lines added={facts.additions} removed={facts.deletions} /> <span className="mu">{some(facts.files, "file")}</span>
+    </span>
+  );
+}
+
+export function FactLines({ facts }: { facts: PullFacts }) {
+  return (
+    <>
+      <dt>CI</dt>
+      <dd className="ci">{facts.ci === null ? NOT_READ : <Ci checks={facts.ci} />}</dd>
+      <dt>Reviews</dt>
+      <dd>{facts.reviewers === null ? NOT_READ : <Reviews reviewers={facts.reviewers} commented={facts.commented ?? []} />}</dd>
+      {facts.openedAt && (
+        <>
+          <dt>Opened</dt>
+          <dd>
+            <LocalTime iso={facts.openedAt} />
+            {facts.author && <> by {facts.author}</>}, {some(facts.commits, "commit")}
+            {facts.branch && (
+              <>
+                {" "}
+                on <span className="mono">{facts.branch}</span>
+              </>
+            )}
+            {/* Only a base that is not the usual one says something. */}
+            {facts.base && facts.base !== "main" && facts.base !== "master" && (
+              <>
+                {" "}
+                into <span className="mono">{facts.base}</span>
+              </>
+            )}
+            {facts.mergedAt && (
+              <>
+                , merged <LocalTime iso={facts.mergedAt} />
+              </>
+            )}
+          </dd>
+        </>
+      )}
+    </>
+  );
+}
+
+const CI_MARK: Record<CiState, Mark> = { passed: "yes", failed: "no", running: "running", skipped: "skipped" };
+const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", running: "running", skipped: "skipped" };
+/** What needs a look comes first. */
+const CI_ORDER: CiState[] = ["failed", "running", "passed", "skipped"];
+
+function Ci({ checks }: { checks: CiCheck[] }) {
+  if (checks.length === 0) return <span className="mu">no checks on the last commit</span>;
+  const of = (state: CiState) => checks.filter((check) => check.state === state);
+  return (
+    <>
+      <span className="tally">
+        {CI_ORDER.filter((state) => of(state).length > 0).map((state) => (
+          <span key={state} className={`c-${state}`}>
+            {of(state).length} {CI_WORD[state]}
+          </span>
+        ))}
+      </span>
+      <ul className="marks">
+        {CI_ORDER.flatMap(of).map((check, index) => (
+          <li key={index} className={`c-${check.state}`}>
+            <Glyph mark={CI_MARK[check.state]} />
+            {check.url ? (
+              <a href={check.url} rel="noreferrer noopener">
+                {check.name}
+              </a>
+            ) : (
+              check.name
+            )}
+            <span className="vh"> {CI_WORD[check.state]}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+const SAID_MARK: Record<ReviewerSaid, Mark> = { approved: "yes", changes: "no", dismissed: "skipped", reviewed: "yes", asked: "empty" };
+const SAID_WORD: Record<ReviewerSaid, string> = {
+  approved: "approved",
+  changes: "asked for changes",
+  dismissed: "review dismissed",
+  reviewed: "reviewed",
+  asked: "asked, no review yet",
+};
+
+function Reviews({ reviewers, commented }: { reviewers: Reviewer[]; commented: string[] }) {
+  return (
+    <>
+      {reviewers.length === 0 ? (
+        <span className="mu">nobody has reviewed yet</span>
+      ) : (
+        <ul className="revs">
+          {reviewers.map((one) => (
+            <li key={one.login} className={one.said === "changes" ? "c-failed" : one.said === "approved" ? "c-passed" : undefined}>
+              <Glyph mark={SAID_MARK[one.said]} />
+              <b>{one.login}</b> <span className="mu">{SAID_WORD[one.said]}</span>
+              {one.open + one.resolved > 0 && (
+                <span className="threads">
+                  <span className={one.open > 0 ? "open" : "mu"}>{one.open} open</span> <span className="mu">· {one.resolved} resolved</span>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {commented.length > 0 && <p className="mu">Only commented: {commented.join(", ")}</p>}
+    </>
+  );
+}

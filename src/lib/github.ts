@@ -1,4 +1,5 @@
 import type { CiFacts, Deployment, Review } from "./checks";
+import type { CiCheck, PullAbout, Thread } from "./facts";
 
 /**
  * What the merge chain asks of GitHub: the facts its checks are answered
@@ -18,6 +19,10 @@ export type Pull = {
   title: string;
   /** The pull request's description, as the markdown its author wrote. Empty when it has none. */
   body: string;
+  /** Its size, its branch, who opened it and when. */
+  about: PullAbout;
+  /** The logins and teams asked for a review that have not given one. GitHub drops a name once it reviews. */
+  asked: string[];
 };
 
 export type MergeResult = { ok: true; sha: string } | { ok: false; message: string };
@@ -30,8 +35,8 @@ export interface GitHub {
   reviews(repo: string, pr: number): Promise<Review[]>;
   /** The logins that commented on the pull request's conversation. */
   commenters(repo: string, pr: number): Promise<string[]>;
-  /** How many review threads are not resolved. */
-  openThreads(repo: string, pr: number): Promise<number>;
+  /** Every review thread, with who opened it and whether it is resolved. */
+  threads(repo: string, pr: number): Promise<Thread[]>;
   /** The deployments recorded for a commit, each with its newest status. */
   deployments(repo: string, sha: string): Promise<Deployment[]>;
   merge(repo: string, pr: number, input: { sha: string; method: string }): Promise<MergeResult>;
@@ -58,7 +63,14 @@ const SUITE_FAILED = new Set(["failure", "startup_failure", "timed_out"]);
 // How long to wait before the one second try of a merge GitHub refused because the base branch had just moved.
 const BASE_MOVED_WAIT_MS = 2_000;
 
-type CheckRun = { name: string; status: string; conclusion: string | null; check_suite?: { id?: number } | null };
+type CheckRun = {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  html_url?: string | null;
+  details_url?: string | null;
+  check_suite?: { id?: number } | null;
+};
 type CheckSuite = {
   id: number;
   status: string | null;
@@ -66,7 +78,15 @@ type CheckSuite = {
   latest_check_runs_count?: number;
   app?: { slug?: string; name?: string } | null;
 };
-type Status = { context: string; state: string };
+type Status = { context: string; state: string; target_url?: string | null };
+
+const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+/** A check names its own page, and any app can write one. Only a plain https address is kept. */
+const link = (...values: unknown[]): string | null => {
+  for (const value of values) if (typeof value === "string" && /^https:\/\/[^\s]+$/i.test(value)) return value;
+  return null;
+};
 
 /**
  * Where GraphQL is, given where REST is. On github.com and GHE.com it is
@@ -145,10 +165,20 @@ export function githubClient(
         merged?: boolean;
         draft?: boolean;
         mergeable?: boolean | null;
-        head: { sha: string };
+        head: { sha: string; ref?: string };
         merge_commit_sha?: string | null;
         title?: string | null;
         body?: string | null;
+        user?: { login?: string } | null;
+        base?: { ref?: string } | null;
+        created_at?: string | null;
+        merged_at?: string | null;
+        additions?: number;
+        deletions?: number;
+        changed_files?: number;
+        commits?: number;
+        requested_reviewers?: { login?: string }[] | null;
+        requested_teams?: { name?: string }[] | null;
       };
       const merged = body.merged === true;
       return {
@@ -161,6 +191,20 @@ export function githubClient(
         mergeSha: merged ? (body.merge_commit_sha ?? null) : null,
         title: typeof body.title === "string" ? body.title : "",
         body: typeof body.body === "string" ? body.body : "",
+        about: {
+          author: text(body.user?.login),
+          branch: text(body.head.ref),
+          base: text(body.base?.ref),
+          openedAt: text(body.created_at),
+          mergedAt: text(body.merged_at),
+          additions: count(body.additions),
+          deletions: count(body.deletions),
+          files: count(body.changed_files),
+          commits: count(body.commits),
+        },
+        asked: [...(body.requested_reviewers ?? []).map((user) => text(user.login)), ...(body.requested_teams ?? []).map((team) => text(team.name))].filter(
+          (name) => name !== null,
+        ),
       };
     },
 
@@ -171,39 +215,38 @@ export function githubClient(
         all<Status>(`${repoPath(repo)}/commits/${ref}/status`, (body) => (body as { statuses: Status[] }).statuses),
         all<CheckSuite>(`${repoPath(repo)}/commits/${ref}/check-suites`, (body) => (body as { check_suites: CheckSuite[] }).check_suites),
       ]);
-      const pending: string[] = [];
-      const failed: string[] = [];
+      const checks: CiCheck[] = [];
       const running = new Set<number>(); // suites with a check run that has not finished
       for (const run of runs) {
+        const url = link(run.html_url, run.details_url);
         if (run.status !== "completed") {
-          pending.push(run.name);
+          checks.push({ name: run.name, state: "running", url });
           if (run.check_suite?.id !== undefined) running.add(run.check_suite.id);
-        } else if (!PASSED.has(run.conclusion ?? "")) failed.push(run.name);
+        } else if (!PASSED.has(run.conclusion ?? "")) checks.push({ name: run.name, state: "failed", url });
+        else checks.push({ name: run.name, state: run.conclusion === "skipped" ? "skipped" : "passed", url });
       }
       for (const status of combined) {
-        if (status.state === "pending") pending.push(status.context);
-        else if (status.state !== "success") failed.push(status.context);
+        const state = status.state === "pending" ? "running" : status.state === "success" ? "passed" : "failed";
+        checks.push({ name: status.context, state, url: link(status.target_url) });
       }
       // A workflow makes a job's check run only when the job's turn comes, so for a moment every run
       // there is can have passed while more are still to come. The suite knows: it is not completed.
-      let more = 0;
       for (const suite of suites) {
-        const count = suite.latest_check_runs_count ?? 0;
+        const ran = suite.latest_check_runs_count ?? 0;
         const app = suite.app?.name || suite.app?.slug || "a check suite";
         if (suite.status !== "completed") {
           // GitHub opens an empty suite on every commit for every installed app, and most never use it.
           // Only a suite that has begun counts, or one of GitHub Actions, which exists only when a workflow runs.
-          const begun = count > 0 || suite.app?.slug === "github-actions";
+          const begun = ran > 0 || suite.app?.slug === "github-actions";
           if (begun && !running.has(suite.id)) {
-            pending.push(`${app} (more jobs to come)`);
-            more += 1;
+            checks.push({ name: `${app} (more jobs to come)`, state: "running", url: null });
           }
-        } else if (count === 0 && SUITE_FAILED.has(suite.conclusion ?? "")) {
-          failed.push(`${app} (${suite.conclusion})`);
-          more += 1;
+        } else if (ran === 0 && SUITE_FAILED.has(suite.conclusion ?? "")) {
+          checks.push({ name: `${app} (${suite.conclusion})`, state: "failed", url: null });
         }
       }
-      return { total: runs.length + combined.length + more, pending, failed };
+      const named = (state: CiCheck["state"]) => checks.filter((check) => check.state === state).map((check) => check.name);
+      return { total: checks.length, pending: named("running"), failed: named("failed"), checks };
     },
 
     async reviews(repo, pr) {
@@ -218,10 +261,10 @@ export function githubClient(
       return [...new Set(list.flatMap((comment) => (comment.user ? [comment.user.login] : [])))];
     },
 
-    async openThreads(repo, pr) {
+    async threads(repo, pr) {
       // Whether a thread is resolved is only in GitHub's GraphQL API.
       const [owner, name] = repo.split("/");
-      let open = 0;
+      const found: Thread[] = [];
       let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page += 1) {
         const response = await send(graphql, {
@@ -231,7 +274,7 @@ export function githubClient(
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $cursor) {
-                    nodes { isResolved }
+                    nodes { isResolved comments(first: 1) { nodes { author { login } } } }
                     pageInfo { hasNextPage endCursor }
                   }
                 }
@@ -246,7 +289,10 @@ export function githubClient(
           data?: {
             repository: {
               pullRequest: {
-                reviewThreads: { nodes: { isResolved: boolean }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+                reviewThreads: {
+                  nodes: { isResolved: boolean; comments?: { nodes: { author: { login: string } | null }[] } }[];
+                  pageInfo: { hasNextPage: boolean; endCursor: string | null };
+                };
               } | null;
             } | null;
           };
@@ -255,11 +301,12 @@ export function githubClient(
         if (!threads) {
           throw new GitHubError(`GitHub could not list the review threads of ${repo}#${pr}: ${body.errors?.[0]?.message ?? "no data"}`);
         }
-        open += threads.nodes.filter((thread) => !thread.isResolved).length;
-        if (!threads.pageInfo.hasNextPage) return open;
+        // A thread belongs to whoever wrote its first comment. A deleted account has no login.
+        found.push(...threads.nodes.map((thread) => ({ by: thread.comments?.nodes[0]?.author?.login ?? null, resolved: thread.isResolved })));
+        if (!threads.pageInfo.hasNextPage) return found;
         cursor = threads.pageInfo.endCursor;
       }
-      // The threads not read could be open ones, so a count cut short is not an answer.
+      // The threads not read could be open ones, so a list cut short is not an answer.
       throw new GitHubError(`${repo}#${pr} has more than ${MAX_PAGES * PAGE} review threads, more than Backboard reads`);
     },
 

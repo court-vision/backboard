@@ -1,0 +1,109 @@
+import { CHECK_AFTER, type Verdict } from "./checks";
+import { type Chain, type Step, type StepState } from "./chain";
+
+/**
+ * Where a merge chain stands as a whole, in a word: the status the screen
+ * shows beside the chain and on its row in the list. It is read off the steps
+ * each time, so it cannot say something else than they do.
+ */
+
+export type ChainState =
+  | "unread" // GitHub has not been read for every step yet
+  | "blocked" // someone has to act: a check says no, or a merge or a deploy failed
+  | "checking" // not started, and a check has not passed yet but will by itself
+  | "ready" // not started, and nothing stands in the way
+  | "running"
+  | "done";
+
+export type ChainStatus = {
+  state: ChainState;
+  /** The state in a word or two. */
+  label: string;
+  /** What it comes down to right now, one line for each step that says something. */
+  why: string[];
+  done: number;
+  total: number;
+};
+
+const LABEL: Record<ChainState, string> = {
+  unread: "Not read yet",
+  blocked: "Blocked",
+  checking: "Waiting on checks",
+  ready: "Ready to merge",
+  running: "Running",
+  done: "Done",
+};
+
+const STUCK: StepState[] = ["blocked", "failed"];
+
+/** What a step's checks say against merging it, apart from waiting for its turn. */
+const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER);
+const said = (verdicts: Verdict[]) => verdicts.map((verdict) => `${verdict.label}: ${verdict.note}`).join("; ");
+
+/**
+ * `name` is how the caller names a step's pull request.
+ *
+ * Before the start, the whole chain is judged, the steps still waiting for
+ * their turn too: a chain is ready when pressing the button would carry it
+ * through as things stand. While it runs, only the steps whose turn has come
+ * count, since the others can still change before theirs.
+ */
+export function chainStatus(chain: Chain, name: (step: Step) => string): ChainStatus {
+  const total = chain.steps.length;
+  const done = chain.steps.filter((step) => step.state === "done").length;
+  const make = (state: ChainState, why: string[] = []): ChainStatus => ({ state, label: LABEL[state], why, done, total });
+  const left = chain.steps.filter((step) => step.state !== "done");
+  if (left.length === 0) return make("done");
+
+  if (chain.startedAt === null) {
+    const unread = left.filter((step) => step.checkedAt === null);
+    if (unread.length) return make("unread");
+    // A step can be merged and not done before a start: someone merged it by hand.
+    const no = left.filter((step) => STUCK.includes(step.state) || against(step, "failed").length > 0);
+    if (no.length) return make("blocked", no.map((step) => `${name(step)}: ${said(against(step, "failed")) || step.note || "failed"}`));
+    const waits = left.filter((step) => against(step, "waiting").length > 0);
+    if (waits.length) return make("checking", waits.map((step) => `${name(step)}: ${said(against(step, "waiting"))}`));
+    return make("ready");
+  }
+
+  const stuck = left.filter((step) => STUCK.includes(step.state));
+  if (stuck.length) return make("blocked", stuck.map((step) => `${name(step)}: ${step.note ?? "failed"}`));
+  return make("running", left.filter((step) => step.state !== "pending").map((step) => doing(step, name(step))));
+}
+
+/** What a started chain is doing at a step whose turn has come. */
+function doing(step: Step, name: string): string {
+  if (step.state === "merging") return `${name}: merging`;
+  if (step.state === "merged") return `${name}: merged. ${step.note ?? ""}`.trim();
+  if (step.state === "ready") return `${name}: ready, merging next`;
+  return `${name}: ${step.note ?? "waiting"}`;
+}
+
+/** How one step stands, for a drawing: which look it gets, a word for it, and how much of it is behind it (0 to 1). */
+export type StepLook = { look: "idle" | "checking" | "ready" | "live" | "done" | "bad"; word: string; filled: number };
+
+export function stepLook(step: Step): StepLook {
+  switch (step.state) {
+    case "done":
+      return { look: "done", word: "Done", filled: 1 };
+    case "merging":
+      return { look: "live", word: "Merging", filled: 0.5 };
+    case "merged":
+      // The merge is behind it and the done checks are not. Today every done check is about a deploy.
+      return { look: "live", word: "Deploying", filled: 0.5 };
+    case "failed":
+      return { look: "bad", word: "Failed", filled: step.mergeSha ? 0.5 : 0 };
+    case "blocked":
+      return { look: "bad", word: "Blocked", filled: 0 };
+    case "waiting":
+      return { look: "checking", word: "Checks running", filled: 0 };
+    case "ready":
+      return { look: "ready", word: "Ready", filled: 0 };
+    default:
+      if (step.checkedAt === null) return { look: "idle", word: "Not read yet", filled: 0 };
+      // Waiting for its turn, and it says already whether it would be held up when that comes.
+      if (against(step, "failed").length) return { look: "bad", word: "Blocked", filled: 0 };
+      if (against(step, "waiting").length) return { look: "checking", word: "Checks running", filled: 0 };
+      return { look: "idle", word: "Waits its turn", filled: 0 };
+  }
+}

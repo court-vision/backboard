@@ -6,7 +6,7 @@ import { declareChain, readChain, startChain } from "../chain";
 import type { Db } from "../db";
 import { setRow } from "../store";
 import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
-import { FakeGitHub } from "./fake-github";
+import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
 
 const SECRET = "a-webhook-secret-long-enough";
@@ -103,13 +103,13 @@ describe("a report from GitHub", () => {
   test("moves a started chain: a review lands, the step merges, its deploy finishes, the next one merges", async () => {
     await startChain(db, "work", "jlkendrick");
     const backend = { full_name: "court-vision/backend" };
-    gh.get("court-vision/backend", 226)!.openThreads = 1;
+    gh.get("court-vision/backend", 226)!.threads = openThreads(1);
 
     let handled = await send("pull_request_review", { repository: backend, pull_request: { number: 226 } });
     expect(handled.status).toBe(200);
     expect((await readChain(db, "work"))?.steps.map((s) => s.state)).toEqual(["blocked", "pending"]);
 
-    gh.get("court-vision/backend", 226)!.openThreads = 0;
+    gh.get("court-vision/backend", 226)!.threads = openThreads(0);
     handled = await send("pull_request_review_thread", { repository: backend, pull_request: { number: 226 } });
     expect(handled.body).toMatchObject({ ok: true, rows: { work: { merged: ["court-vision/backend#226"] } } });
 

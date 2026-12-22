@@ -1,22 +1,25 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
   advance,
-  chainCounts,
   checkSteps,
   declareChain,
   inOrder,
   MAX_PLAN,
   parsePr,
+  prName,
   readChain,
+  readChains,
   startChain,
   stepsFor,
   stopChain,
   type StepInput,
 } from "../chain";
+import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
+import { follow } from "../live";
 import { readRow, setRow, UserError } from "../store";
-import { FakeGitHub } from "./fake-github";
+import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
 
 const PROD = "court-vision / production";
@@ -45,10 +48,25 @@ beforeEach(async () => {
 const states = async (row = "work") =>
   Object.fromEntries(((await readChain(db, row))?.steps ?? []).map((step) => [step.key, step.state]));
 const step = async (key: string, row = "work") => (await readChain(db, row))!.steps.find((s) => s.key === key)!;
+/** How far the chain on "work" is, as the list of rows counts it. */
+const counted = async () => {
+  const { done, total } = chainStatus((await readChains(db)).get("work")!, prName);
+  return { done, total };
+};
 const onYou = async (row = "work") => (await readRow(db, row)).row.onYou;
 const deploy = (name: string, state: string, environment = PROD) => {
   gh.pulls.get(name)!.deployments = [{ environment, state }];
 };
+
+/** The reads after `pulls` pull requests were each read once more, and no deploy was. */
+const readOnceMore = (before: FakeGitHub["reads"], pulls: number): FakeGitHub["reads"] => ({
+  pull: before.pull + pulls,
+  ci: before.ci + pulls,
+  reviews: before.reviews + pulls,
+  commenters: before.commenters + pulls,
+  threads: before.threads + pulls,
+  deployments: before.deployments,
+});
 
 describe("declaring a chain", () => {
   test("a pull request is named as owner/repo#n or by its URL", () => {
@@ -119,7 +137,7 @@ describe("declaring a chain", () => {
     expect(chain?.steps.map((s) => s.key)).toEqual(["api", "cron", "dp", "web"]);
     expect(chain?.steps[3]).toMatchObject({ repo: "court-vision/frontend", pr: 187, after: ["api"], done: ["deployed:Production"], state: "pending" });
     expect(chain?.startedAt).toBeNull();
-    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 4 });
+    expect(await counted()).toEqual({ done: 0, total: 4 });
     expect((await readRow(db, "work")).row.updatedBy).toBe("a thread");
   });
 
@@ -160,13 +178,13 @@ describe("running a chain", () => {
         { key: "three", pr: "court-vision/backend#226", done: [] },
       ],
     });
-    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 3 });
+    expect(await counted()).toEqual({ done: 0, total: 3 });
     // The read made when a chain is declared: the owner has pressed nothing.
     const result = await advance(db, gh, "work");
     expect(result.merged).toEqual([]);
     expect(gh.mergeAttempts).toBe(0);
     expect(await states()).toEqual({ one: "done", two: "done", three: "ready" });
-    expect((await chainCounts(db)).get("work")).toEqual({ done: 2, total: 3 });
+    expect(await counted()).toEqual({ done: 2, total: 3 });
     expect((await readChain(db, "work"))!.startedAt).toBeNull();
     expect(await onYou()).toEqual([]);
   });
@@ -231,7 +249,7 @@ describe("running a chain", () => {
     expect(await step("api")).toMatchObject({ title: null, summary: null });
   });
 
-  test("a done step stays done, and only its words are read again", async () => {
+  test("a done step stays done, and only its words and facts are read again", async () => {
     const pull = gh.add("court-vision/backend#200", { state: "closed", merged: true, mergeSha: "m200", title: "Add the route", body: "Adds the route." });
     await declareChain(db, { row: "work", steps: [{ key: "one", pr: "court-vision/backend#200", done: [] }] });
     await advance(db, gh, "work");
@@ -246,8 +264,8 @@ describe("running a chain", () => {
     const result = await advance(db, gh, "work", touched.get("work"));
     expect(result).toEqual({ merged: [], changed: [], errors: [] });
     expect(await step("one")).toMatchObject({ state: "done", summary: "Adds the route the Week desk reads the win chance from.", checkedAt: checked });
-    // One read of the pull request, and nothing else: its checks and deploys are not asked about again.
-    expect(gh.reads).toEqual({ ...before, pull: before.pull + 1 });
+    // One read of the pull request and of each fact beside it. Its deploys are not asked about again.
+    expect(gh.reads).toEqual(readOnceMore(before, 1));
 
     // Reports about commits and deploys are not for a done step.
     expect((await stepsFor(db, { kind: "head", repo: "court-vision/backend", sha: "head-court-vision/backend#200" })).size).toBe(0);
@@ -302,13 +320,13 @@ describe("running a chain", () => {
     await advance(db, gh, "work");
     expect(await states()).toEqual({ api: "done", cron: "done", dp: "done", web: "done" });
     expect(gh.merges).toHaveLength(4);
-    expect((await chainCounts(db)).get("work")).toEqual({ done: 4, total: 4 });
+    expect(await counted()).toEqual({ done: 4, total: 4 });
     expect(await onYou()).toEqual([]);
 
-    // A finished chain stays as it is. Only each pull request's own words are read again.
+    // A finished chain stays as it is. Only each pull request's own words and facts are read again.
     const before = { ...gh.reads };
     await advance(db, gh, "work");
-    expect(gh.reads).toEqual({ ...before, pull: before.pull + 4 });
+    expect(gh.reads).toEqual(readOnceMore(before, 4));
     expect(await states()).toEqual({ api: "done", cron: "done", dp: "done", web: "done" });
   });
 
@@ -384,12 +402,12 @@ describe("running a chain", () => {
 
     pull.reviews = [{ login: "coderabbitai[bot]", state: "CHANGES_REQUESTED" }];
     pull.commenters = ["chatgpt-codex-connector[bot]"];
-    pull.openThreads = 2;
+    pull.threads = openThreads(2);
     await advance(db, gh, "work");
     expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open; Reviewed by coderabbitai: asked for changes" });
 
     pull.reviews.push({ login: "coderabbitai[bot]", state: "APPROVED" });
-    pull.openThreads = 0;
+    pull.threads = openThreads(0);
     pull.draft = true;
     await advance(db, gh, "work");
     expect(await step("api")).toMatchObject({ state: "blocked", note: "Pull request: still a draft" });
@@ -612,7 +630,7 @@ describe("running a chain", () => {
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
     deploy("court-vision/backend#226", "success");
-    gh.add("court-vision/features#30", { openThreads: 1 });
+    gh.add("court-vision/features#30", { threads: openThreads(1) });
 
     // A report finds cron-runner#19 ready. Before it takes the merge, a thread puts a new step in
     // front of it and the owner starts the chain again.
@@ -656,7 +674,7 @@ describe("running a chain", () => {
     expect(api.state).toBe("merged");
     expect(api.mergeSha).toBe("merge-court-vision/backend#226");
     expect(api.note).toContain("done checks changed");
-    expect((await chainCounts(db)).get("work")).toEqual({ done: 0, total: 4 });
+    expect(await counted()).toEqual({ done: 0, total: 4 });
 
     // The next look reads the new check: nothing has deployed to staging.
     await advance(db, gh, "work");
@@ -673,7 +691,7 @@ describe("running a chain", () => {
   });
 
   test("a thread can neither drop nor write the chain's own on_you lines", async () => {
-    gh.get("court-vision/backend", 226)!.openThreads = 1;
+    gh.get("court-vision/backend", 226)!.threads = openThreads(1);
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
     const line = "Merge chain: court-vision/backend#226 is blocked. Review threads: 1 open";
@@ -693,5 +711,118 @@ describe("running a chain", () => {
     await expect(startChain(db, "empty", "jlkendrick")).rejects.toThrow(/no chain to start/);
     await expect(startChain(db, "nope", "jlkendrick")).rejects.toThrow(UserError);
     expect(await advance(db, gh, "empty")).toEqual({ merged: [], changed: [], errors: [] });
+  });
+});
+
+describe("what the screen says of a pull request", () => {
+  const one = (ready: string[] = ["ci"]) => declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready }] });
+
+  test("each read keeps its size, its checks and who reviewed it, whether or not the step declares them", async () => {
+    await one([]);
+    expect((await step("api")).facts).toBeNull(); // GitHub has not been read
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.about = { ...pull.about, additions: 412, deletions: 38, files: 9 };
+    pull.ci = { total: 1, pending: [], failed: [], checks: [{ name: "build", state: "passed", url: null }] };
+    pull.reviews = [{ login: "coderabbitai[bot]", state: "COMMENTED" }];
+    pull.commenters = ["jlkendrick", "vercel[bot]", "coderabbitai[bot]"];
+    pull.threads = [{ by: "coderabbitai", resolved: true }, ...openThreads(2)];
+    pull.asked = ["chatgpt-codex-connector[bot]"];
+    await advance(db, gh, "work");
+    expect((await step("api")).facts).toEqual({
+      ...pull.about,
+      ci: [{ name: "build", state: "passed", url: null }],
+      reviewers: [
+        { login: "coderabbitai", said: "reviewed", open: 2, resolved: 1 },
+        { login: "chatgpt-codex-connector", said: "asked", open: 0, resolved: 0 },
+      ],
+      commented: ["vercel"],
+    });
+    // Open threads the step does not declare say nothing about whether it may merge.
+    expect(await step("api")).toMatchObject({ state: "ready", checks: [] });
+  });
+
+  test("a part that cannot be read holds nothing up, and stays as it was at the same commit", async () => {
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.threads = openThreads(1);
+    pull.reviews = [{ login: "coderabbitai[bot]", state: "APPROVED" }];
+    await one(["ci"]);
+    await advance(db, gh, "work");
+    const reviewers = [{ login: "coderabbitai", said: "approved", open: 1, resolved: 0 }];
+    expect((await step("api")).facts?.reviewers).toEqual(reviewers as never);
+
+    gh.broken.add("threads");
+    pull.about = { ...pull.about, commits: 2 };
+    expect((await advance(db, gh, "work")).errors).toEqual([]);
+    expect(await step("api")).toMatchObject({ state: "ready", facts: { commits: 2, reviewers, ci: [] } });
+
+    // A push: what was read of the commit before it says nothing of this one.
+    pull.headSha = "head-2";
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "ready", facts: { commits: 2, reviewers: null, commented: null } });
+
+    // A step that declares the part cannot be judged without it, so it stays as it stood.
+    await one(["threads"]);
+    pull.about = { ...pull.about, commits: 3 };
+    expect((await advance(db, gh, "work")).errors).toHaveLength(1);
+    expect((await step("api")).facts?.commits).toBe(2);
+  });
+
+  test("they are read once after the merge, and the deploy's reports leave them as they are", async () => {
+    await one();
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect((await step("api")).facts?.mergedAt).toBeString();
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.about = { ...pull.about, mergedAt: "2026-12-14T07:02:11Z" };
+    const before = { ...gh.reads };
+    deploy("court-vision/backend#226", "in_progress");
+    await advance(db, gh, "work");
+    deploy("court-vision/backend#226", "success");
+    await advance(db, gh, "work");
+    expect(gh.reads).toEqual({ ...before, pull: before.pull + 2, deployments: before.deployments + 2 });
+    expect(await step("api")).toMatchObject({ state: "done", facts: { mergedAt: "2026-12-14T07:02:11Z", ci: [], reviewers: [] } });
+  });
+
+  test("declaring the same pull request again keeps them, and another one starts without", async () => {
+    await one();
+    await advance(db, gh, "work");
+    const { facts } = await step("api");
+    expect(facts).not.toBeNull();
+    await one(["ci", "threads"]);
+    expect((await step("api")).facts).toEqual(facts);
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/cron-runner#19" }] });
+    expect((await step("api")).facts).toBeNull();
+  });
+});
+
+describe("telling the open screens", () => {
+  let told: string[];
+  let stop: () => void;
+  beforeEach(() => {
+    told = [];
+    stop = follow((row) => told.push(row));
+  });
+  afterEach(() => stop());
+  const since = () => told.splice(0);
+
+  test("every move of a chain is told, and a read that changes nothing is not", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["ci"] }] });
+    expect(since()).toEqual(["work"]);
+    await advance(db, gh, "work");
+    expect(since()).toEqual(["work"]);
+    await advance(db, gh, "work");
+    expect(since()).toEqual([]);
+
+    // A review thread the step does not declare still shows on the screen.
+    gh.get("court-vision/backend", 226)!.threads = openThreads(1);
+    await advance(db, gh, "work");
+    expect(since()).toEqual(["work"]);
+
+    await startChain(db, "work", "jlkendrick");
+    expect(since()).toEqual(["work"]);
+    await advance(db, gh, "work");
+    expect(since()).toEqual(["work", "work"]); // merging, then merged
+    await stopChain(db, "work");
+    expect(since()).toEqual(["work"]);
   });
 });

@@ -1,7 +1,11 @@
-import { checkLabel, type Verdict } from "@/lib/checks";
+import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
+import { chainStatus, type ChainState } from "@/lib/chain-status";
 
-import { LocalTime } from "./local-time";
+import { ChainGraph, stepId } from "./chain-graph";
+import { Glyph, type Mark } from "./glyph";
+import { Ago, LocalTime } from "./local-time";
+import { FactLines, Lines, Size } from "./pull-facts";
 
 const STATE: Record<StepState, string> = {
   pending: "Waits for the steps before it",
@@ -9,7 +13,7 @@ const STATE: Record<StepState, string> = {
   blocked: "Blocked",
   ready: "Ready to merge",
   merging: "Merging",
-  merged: "Merged, not done yet",
+  merged: "Merged, deploying",
   done: "Done",
   failed: "Failed",
 };
@@ -20,10 +24,20 @@ const TONE: Record<StepState, string> = {
   waiting: "t-go",
   blocked: "t-bad",
   ready: "t-you",
-  merging: "t-go",
-  merged: "t-go",
+  merging: "t-live",
+  merged: "t-live",
   done: "t-done",
   failed: "t-bad",
+};
+
+/** The same for the chain as a whole. A chain that is ready waits for the owner's press, so it is tinted as his. */
+export const CHAIN_TONE: Record<ChainState, string> = {
+  unread: "t-idle",
+  blocked: "t-bad",
+  checking: "t-go",
+  ready: "t-you",
+  running: "t-live",
+  done: "t-done",
 };
 
 /** What a ready check says when the pull request was merged before the check was ever read. */
@@ -45,6 +59,8 @@ type Props = {
   canRun: boolean;
   /** Whether GitHub reports here, so the chain moves without a press. */
   hasWebhook: boolean;
+  /** The server's clock when it drew the page. */
+  now: number;
   /** What went wrong with the last button press, if anything. */
   problem?: string;
 };
@@ -77,18 +93,19 @@ function standing(step: Step, chain: Chain, name: Namer): string {
   return waitsFor.length ? `Waits for ${waitsFor.join(", ")}` : STATE.pending;
 }
 
-/** A row's merge chain: where it stands, its buttons, and its steps with where each stands. */
-export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
-  const total = chain.steps.length;
-  const done = chain.steps.filter((step) => step.state === "done").length;
-  const finished = done === total;
+/** A row's merge chain: its status, its graph, its buttons, and its steps with what GitHub says of each pull request. */
+export function ChainSection({ chain, canRun, hasWebhook, now, problem }: Props) {
+  const name = namer(chain);
+  const { state, label, why, done, total } = chainStatus(chain, name);
+  const finished = state === "done";
   const started = chain.startedAt !== null;
   const unread = chain.steps.filter((step) => step.checkedAt === null).length;
-  const byKey = new Map(chain.steps.map((step) => [step.key, step]));
   // When every step belongs to the same plan step, say it once for the chain, not on each step.
   const plans = new Set(chain.steps.map((step) => step.plan ?? ""));
   const onePlan = plans.size === 1 && !plans.has("") ? [...plans][0] : null;
-  const name = namer(chain);
+  const facts = chain.steps.flatMap((step) => step.facts ?? []);
+  const sum = (part: "additions" | "deletions") => facts.reduce((all, one) => all + one[part], 0);
+  const read = chain.steps.flatMap((step) => step.checkedAt ?? []).sort().at(-1);
 
   return (
     <section className="blk" aria-labelledby="chain-h">
@@ -96,33 +113,54 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
         <h3 className="h" id="chain-h">
           Merge chain
         </h3>
+        <span className={`chip ${CHAIN_TONE[state]}`}>{label}</span>
         <span className="mu sm">
-          {finished ? (
-            <>All {total} steps are done.</>
-          ) : started ? (
-            <>
-              Running: {done} of {total} done. Started <LocalTime iso={chain.startedAt!} />
-              {chain.startedBy && <> by {chain.startedBy}</>}.
-            </>
-          ) : (
-            <>Not started. {done} of {total} done.</>
-          )}
+          {done} of {total} done
         </span>
         <span className="grow" />
-        {canRun && !finished && (
+        {/* A finished chain has nothing left to merge. GitHub is only read again for one that finished before its details were kept. */}
+        {canRun && (!finished || facts.length < total) && (
           <form className="acts" method="post" action="/api/chain">
             <input type="hidden" name="row" value={chain.rowId} />
-            {!started && (
-              <button className="btn pri" type="submit" name="do" value="start">Merge chain</button>
+            {!started && !finished && (
+              <button className={`btn${state === "blocked" ? "" : " pri"}`} type="submit" name="do" value="start">Merge chain</button>
             )}
-            {started && (
+            {started && !finished && (
               <button className="btn" type="submit" name="do" value="stop">Stop</button>
             )}
-            <button className="btn" type="submit" name="do" value="check">Check again</button>
+            <button className="btn" type="submit" name="do" value="check">{finished ? "Read details" : "Check again"}</button>
           </form>
         )}
       </div>
       {problem && PROBLEMS[problem] && <p className="note" role="alert">{PROBLEMS[problem]}</p>}
+
+      <ChainGraph chain={chain} name={name} />
+
+      {why.length > 0 && (
+        <ul className={`why sm${state === "blocked" ? " bad" : ""}`}>
+          {why.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      <p className="meta mu sm">
+        {facts.length === total && (
+          <span>
+            <Lines added={sum("additions")} removed={sum("deletions")} /> in {total} pull {total === 1 ? "request" : "requests"}
+          </span>
+        )}
+        {started && (
+          <span>
+            Started <LocalTime iso={chain.startedAt!} />
+            {chain.startedBy && <> by {chain.startedBy}</>}
+          </span>
+        )}
+        {read && !finished && (
+          <span>
+            GitHub read <Ago iso={read} now={now} sentence />
+          </span>
+        )}
+      </p>
       {unread > 0 && !started && (
         <p className="sm">
           GitHub has not been read for {unread === total ? "these steps" : `${unread} of the steps`} yet, so the count may be
@@ -137,7 +175,7 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
 
       <ol className="box steps">
         {chain.steps.map((step) => (
-          <li key={step.key} className="step">
+          <li key={step.key} className="step" id={stepId(step.key)}>
             {/* A step that is done folds to one line. Any other step is open, with what its pull request does and what it waits for. */}
             <details open={step.state !== "done"}>
               <summary>
@@ -145,21 +183,24 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
                 <a className="mono" href={prUrl(step)} rel="noreferrer noopener" title={prName(step)}>{name(step)}</a>
                 <span className={`chip ${TONE[step.state] ?? "t-go"}`}>{standing(step, chain, name)}</span>
                 {step.title && <span className="step-t">{step.title}</span>}
+                {step.facts && <Size facts={step.facts} />}
               </summary>
               <div className="step-b">
                 {/* What the pull request does, in its own words: the opening of its description. */}
                 {step.summary && <p className="summary">{step.summary}</p>}
                 <dl className="checks sm">
+                  {step.facts ? (
+                    <FactLines facts={step.facts} />
+                  ) : (
+                    <>
+                      <dt>Details</dt>
+                      <dd className="mu">not read from GitHub yet</dd>
+                    </>
+                  )}
                   {step.plan && !onePlan && (
                     <>
                       <dt>Plan step</dt>
                       <dd>{step.plan}</dd>
-                    </>
-                  )}
-                  {step.after.length > 0 && (
-                    <>
-                      <dt>Merges after</dt>
-                      <dd>{step.after.map((key) => (byKey.has(key) ? name(byKey.get(key)!) : key)).join(", ")}</dd>
                     </>
                   )}
                   {step.method !== "merge" && (
@@ -177,8 +218,13 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
                       unread={step.mergeSha ? MERGED_UNREAD : "not read yet"}
                     />
                   </dd>
-                  <dt>Done when</dt>
-                  <dd><Checks step={step} declared={step.done} extra={["merged"]} unread="not read yet" /></dd>
+                  {/* With no check declared, the merge is all there is to it. */}
+                  {(step.done.length > 0 || step.mergeSha) && (
+                    <>
+                      <dt>Done when</dt>
+                      <dd><Checks step={step} declared={step.done} extra={["merged"]} unread="after the merge" /></dd>
+                    </>
+                  )}
                 </dl>
               </div>
             </details>
@@ -203,6 +249,8 @@ export function ChainSection({ chain, canRun, hasWebhook, problem }: Props) {
   );
 }
 
+const CHECK_MARK: Record<CheckState, Mark> = { met: "yes", waiting: "empty", failed: "no" };
+
 /** The declared checks of one list with what each said last, plus the built-in ones that had something to say. */
 function Checks({ step, declared, extra, unread }: { step: Step; declared: string[]; extra: string[]; unread: string }) {
   const said = new Map(step.checks.map((verdict) => [verdict.check, verdict]));
@@ -217,22 +265,13 @@ function Checks({ step, declared, extra, unread }: { step: Step; declared: strin
     return <span className="mu">merged before Backboard read it</span>;
   }
   return (
-    <>
+    <ul className="marks">
       {shown.map(({ label, verdict }, index) => (
-        <span key={index} className="check">
-          {index > 0 && " · "}
-          {label}:{" "}
-          {!verdict ? (
-            <span className="mu">{unread}</span>
-          ) : verdict.state === "met" ? (
-            verdict.note
-          ) : verdict.state === "failed" ? (
-            <b>{verdict.note}</b>
-          ) : (
-            <span className="mu">{verdict.note}</span>
-          )}
-        </span>
+        <li key={index} className={verdict?.state === "failed" ? "c-failed" : verdict?.state === "met" ? "c-passed" : undefined}>
+          <Glyph mark={verdict ? CHECK_MARK[verdict.state] : "empty"} />
+          {label}: {verdict?.state === "failed" ? <b>{verdict.note}</b> : verdict?.state === "met" ? verdict.note : <span className="mu">{verdict ? verdict.note : unread}</span>}
+        </li>
       ))}
-    </>
+    </ul>
   );
 }
