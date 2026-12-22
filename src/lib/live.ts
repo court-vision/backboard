@@ -14,12 +14,45 @@ type Listener = (rowId: string) => void;
 
 // Next.js bundles each route on its own, so a variable of this module could exist more than once
 // in the process. The one on globalThis does not.
-const shared = globalThis as typeof globalThis & { __backboardLive?: Set<Listener> };
-const listeners = (shared.__backboardLive ??= new Set<Listener>());
+type Shared = {
+  listeners: Set<Listener>;
+  /** The connections that are open, each as the function that ends it. */
+  open: Set<() => void>;
+  /** The host asked this process to stop. */
+  stopping: boolean;
+};
+
+function shared(): Shared {
+  const holder = globalThis as typeof globalThis & { __backboardLive?: Shared };
+  if (!holder.__backboardLive) {
+    const made: Shared = { listeners: new Set(), open: new Set(), stopping: false };
+    holder.__backboardLive = made;
+    process.once("SIGTERM", () => {
+      made.stopping = true;
+      for (const end of [...made.open]) end();
+    });
+  }
+  return holder.__backboardLive;
+}
+
+/**
+ * Calls `end` when the process is asked to stop, until the returned function
+ * is called. The host lets a process finish what it is answering first, and a
+ * connection that is held open would never finish. The browser at the other
+ * end connects again, to the process that took over.
+ */
+export function holdOpen(end: () => void): () => void {
+  const { open, stopping } = shared();
+  open.add(end);
+  if (stopping) queueMicrotask(end);
+  return () => {
+    open.delete(end);
+  };
+}
 
 /** A row's chain moved. */
 export function announce(rowId: string): void {
-  for (const listener of listeners) {
+  for (const listener of shared().listeners) {
     // One screen whose connection broke must not stop the chain that is moving, nor the other screens.
     try {
       listener(rowId);
@@ -31,6 +64,7 @@ export function announce(rowId: string): void {
 
 /** Calls `listener` for every chain that moves, until the returned function is called. */
 export function follow(listener: Listener): () => void {
+  const { listeners } = shared();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

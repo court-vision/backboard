@@ -265,7 +265,8 @@ steps. When every step is in one owner's repositories, a pull request is named w
 
 An open screen follows a chain by itself. The write that moves a chain tells the screens that are
 open (`src/lib/live.ts`), over a connection each of them holds (`/api/live`, server-sent events), and
-each draws itself again. Nothing polls. It works because Backboard is one process: run it as two, and
+each draws itself again. Nothing polls. A deploy ends the connections, and the screens connect to the
+process that took over and draw once. It works because Backboard is one process: run it as two, and
 a screen hears only of what its own process did.
 
 It has three buttons:
