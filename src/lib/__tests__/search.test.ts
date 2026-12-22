@@ -95,6 +95,13 @@ describe("cutting a passage short", () => {
     expect(excerpt(`${filler(60)} needle`, terms, 80).endsWith("needle")).toBe(true);
   });
 
+  // Looking at every match again for every match takes minutes here, and the server answers nothing else meanwhile.
+  test("a long passage with a word in it thousands of times is cut at once", () => {
+    const text = `${"diagram ".repeat(200_000)}library`;
+    expect(excerpt(text, query("diagram missing").terms, 100).startsWith("diagram diagram")).toBe(true);
+    expect(excerpt(text, query("diagram library").terms, 100).endsWith("diagram library")).toBe(true);
+  });
+
   test("one long word with nowhere to cut still gives something", () => {
     expect(excerpt("x".repeat(500), query("yy").terms, 80).length).toBeGreaterThan(1);
   });
@@ -122,6 +129,13 @@ describe("finding rows", () => {
     await setRow(db, { id: "parked", title: "Parked", archived: true });
     await setRow(db, { id: "under-parked", title: "A diagram of the league", parent: "parked" });
   }, 30_000);
+
+  test("a phrase is not found across the end of one text and the start of the next", async () => {
+    // The line is "Look at the third draft", and the title "Durable flows" stands beside the id "flows".
+    expect(await ids('"third draft"')).toEqual(["flows"]);
+    expect(await ids('"draft look"')).toEqual([]);
+    expect(await ids('"flows flows"')).toEqual([]);
+  });
 
   test("looks in the title, the doc, what is on the owner, what a row waits on and its pull requests", async () => {
     const place = async (typed: string): Promise<unknown[]> => {

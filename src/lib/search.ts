@@ -137,9 +137,13 @@ export function parseQuery(input: string): Query | null {
   return { text, terms: looked, together };
 }
 
-/** Which terms are in a text, as bits: the first term is 1, the second 2, the third 4. */
-function hits(text: string, terms: Term[], how: "find" | "exact" = "find"): number {
-  return terms.reduce((bits, each, index) => (text.search(each[how]) === -1 ? bits : bits | (1 << index)), 0);
+/**
+ * Which terms are in any of the texts, as bits: the first term is 1, the second 2, the third 4. Each
+ * text is looked in by itself, so that a phrase is never found across the end of one and the start
+ * of the next.
+ */
+function hits(texts: string[], terms: Term[], how: "find" | "exact" = "find"): number {
+  return terms.reduce((bits, each, index) => (texts.some((text) => text.search(each[how]) !== -1) ? bits | (1 << index) : bits), 0);
 }
 
 function count(bits: number): number {
@@ -196,20 +200,21 @@ type Scored = Omit<Result, "missing"> & {
 };
 
 function score(row: TreeRow, all: Piece[], { terms, together: phrase }: Query): Omit<Scored, "above" | "archived"> | null {
-  const named = `${row.title} ${row.id}`;
+  const named = [row.title, row.id];
   const title = hits(named, terms);
   let has = title;
   let exact = hits(named, terms, "exact");
   const beside = (text: string) => (phrase && text.search(phrase) !== -1 ? 1 : 0);
   const found: { piece: Piece; own: number; exact: number; together: number; beside: number }[] = [];
   for (const piece of all) {
-    const own = hits(`${piece.text}\n${piece.source}`, terms);
+    const texts = piece.source === piece.text ? [piece.text] : [piece.text, piece.source];
+    const own = hits(texts, terms);
     if (own === 0) continue;
-    const typed = hits(`${piece.text}\n${piece.source}`, terms, "exact");
+    const typed = hits(texts, terms, "exact");
     has |= own;
     exact |= typed;
     // What the reader sees with a piece counts for it: the row's title, and the heading it is under.
-    found.push({ piece, own, exact: count(typed), together: count(own | title | hits(piece.under, terms)), beside: beside(piece.text) });
+    found.push({ piece, own, exact: count(typed), together: count(own | title | hits([piece.under], terms)), beside: beside(piece.text) });
   }
   if (has === 0) return null;
   const isHeading = ({ piece }: (typeof found)[number]) => (piece.label === SECTION ? 1 : 0);
@@ -238,7 +243,7 @@ function score(row: TreeRow, all: Piece[], { terms, together: phrase }: Query): 
     passages: shown.map(({ piece: { label, text, source, place } }) => ({
       label,
       // The words may be only in what the screen leaves out. Then the passage is shown as it was written.
-      text: hits(text, terms) === 0 ? source : text,
+      text: hits([text], terms) === 0 ? source : text,
       place,
     })),
     rank: [
@@ -325,11 +330,16 @@ export function excerpt(text: string, terms: Term[], max: number): string {
   const all = spots(text, terms);
   let from = 0;
   let most = 0;
-  for (const { start } of all) {
-    const begin = Math.max(0, start - lead);
-    const seen = new Set(all.filter((spot) => spot.start >= start && spot.end <= begin + max).map((spot) => spot.term)).size;
-    if (seen > most) {
-      most = seen;
+  // A passage can be a whole code block with a word in it thousands of times, so each look stops at
+  // the end of its window, and the first window with every word in it is the last one looked at.
+  for (let first = 0; first < all.length && most < terms.length; first += 1) {
+    const begin = Math.max(0, all[first].start - lead);
+    const seen = new Set<number>();
+    for (let at = first; at < all.length && all[at].start < begin + max; at += 1) {
+      if (all[at].end <= begin + max) seen.add(all[at].term);
+    }
+    if (seen.size > most) {
+      most = seen.size;
       from = begin;
     }
   }
