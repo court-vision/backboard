@@ -1,11 +1,15 @@
 import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
 import { chainStatus, type ChainState } from "@/lib/chain-status";
+import type { Term } from "@/lib/search";
+import { FOUND_ID, type View } from "@/lib/view";
 
 import { ChainGraph, stepId } from "./chain-graph";
 import { Glyph, type Mark } from "./glyph";
 import { Ago, LocalTime } from "./local-time";
 import { FactLines, Lines, Size } from "./pull-facts";
+import { Marked } from "./results";
+import { ViewFields } from "./view-fields";
 
 const STATE: Record<StepState, string> = {
   pending: "Waits for the steps before it",
@@ -63,6 +67,11 @@ type Props = {
   now: number;
   /** What went wrong with the last button press, if anything. */
   problem?: string;
+  view: View;
+  /** The words of the search, to mark in what each pull request does. */
+  terms: Term[];
+  /** The step that answers the search best, by its place in the chain. */
+  found?: number;
 };
 
 type Namer = (step: Step) => string;
@@ -94,7 +103,7 @@ function standing(step: Step, chain: Chain, name: Namer): string {
 }
 
 /** A row's merge chain: its status, its graph, its buttons, and its steps with what GitHub says of each pull request. */
-export function ChainSection({ chain, canRun, hasWebhook, now, problem }: Props) {
+export function ChainSection({ chain, canRun, hasWebhook, now, problem, view, terms, found }: Props) {
   const name = namer(chain);
   const { state, label, why, done, total } = chainStatus(chain, name);
   const finished = state === "done";
@@ -122,6 +131,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem }: Props)
         {canRun && (!finished || facts.length < total) && (
           <form className="acts" method="post" action="/api/chain">
             <input type="hidden" name="row" value={chain.rowId} />
+            <ViewFields view={view} />
             {!started && !finished && (
               <button className={`btn${state === "blocked" ? "" : " pri"}`} type="submit" name="do" value="start">Merge chain</button>
             )}
@@ -174,20 +184,20 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem }: Props)
       )}
 
       <ol className="box steps">
-        {chain.steps.map((step) => (
+        {chain.steps.map((step, index) => (
           <li key={step.key} className="step" id={stepId(step.key)}>
             {/* A step that is done folds to one line. Any other step is open, with what its pull request does and what it waits for. */}
-            <details open={step.state !== "done"}>
+            <details id={index === found ? FOUND_ID : undefined} open={step.state !== "done" || index === found}>
               <summary>
                 <span className="car" aria-hidden="true" />
                 <a className="mono" href={prUrl(step)} rel="noreferrer noopener" title={prName(step)}>{name(step)}</a>
                 <span className={`chip ${TONE[step.state] ?? "t-go"}`}>{standing(step, chain, name)}</span>
-                {step.title && <span className="step-t">{step.title}</span>}
+                {step.title && <span className="step-t"><Marked text={step.title} terms={terms} /></span>}
                 {step.facts && <Size facts={step.facts} />}
               </summary>
               <div className="step-b">
                 {/* What the pull request does, in its own words: the opening of its description. */}
-                {step.summary && <p className="summary">{step.summary}</p>}
+                {step.summary && <p className="summary"><Marked text={step.summary} terms={terms} /></p>}
                 <dl className="checks sm">
                   {step.facts ? (
                     <FactLines facts={step.facts} />

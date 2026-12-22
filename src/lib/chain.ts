@@ -275,26 +275,28 @@ export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
   };
 }
 
-/** Every row's chain, by row id. For the list of rows, which says where each one stands. */
+/** The steps of every row's chain, by the row's id, each chain in its own order. */
+export async function allSteps(db: Sql): Promise<Map<string, Step[]>> {
+  const records = await db.query<StepRecord>(`select * from chain_steps order by row_id, position, key`);
+  const byRow = new Map<string, Step[]>();
+  for (const record of records) byRow.set(record.row_id, [...(byRow.get(record.row_id) ?? []), toStep(record)]);
+  return byRow;
+}
+
+/** Every row's chain, by the row's id. For the list of rows, which says where each one stands. */
 export async function readChains(db: Sql): Promise<Map<string, Chain>> {
-  const steps = (await db.query<StepRecord>(`select * from chain_steps order by row_id, position, key`)).map(toStep);
+  const byRow = await allSteps(db);
   const starts = await db.query<StartRecord & { id: string }>(
     `select id, chain_started_at, chain_started_by from rows where chain_started_at is not null`,
   );
   const started = new Map(starts.map((row) => [row.id, row]));
-  const out = new Map<string, Chain>();
-  for (const step of steps) {
-    const row = started.get(step.rowId);
-    const chain = out.get(step.rowId) ?? {
-      rowId: step.rowId,
-      startedAt: row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null,
-      startedBy: row?.chain_started_by ?? null,
-      steps: [],
-    };
-    chain.steps.push(step);
-    out.set(step.rowId, chain);
-  }
-  return out;
+  return new Map(
+    [...byRow].map(([rowId, steps]) => {
+      const row = started.get(rowId);
+      const startedAt = row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null;
+      return [rowId, { rowId, startedAt, startedBy: row?.chain_started_by ?? null, steps }];
+    }),
+  );
 }
 
 async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {

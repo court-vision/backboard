@@ -81,7 +81,7 @@ What it cannot see:
   Declare `done: []` for such a repository.
 - With `deployed` and two deployers, the step counts as done if the first has succeeded before the
   second has recorded its deployment. Name the environment to be exact.
-- Nothing notices silence. If a deploy never reports, the step stays at "Merged, not done yet" on
+- Nothing notices silence. If a deploy never reports, the step stays at "Merged, deploying" on
   the screen and nothing is put on the owner.
 - It reads at most 1,000 entries of any one list (the checks of a commit, the reviews, comments or
   review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
@@ -89,11 +89,12 @@ What it cannot see:
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with six calls:
+The connector is an MCP server at `/api/mcp` with seven calls:
 
 | Call | What it does |
 | --- | --- |
 | `tree` | Lists the rows, each parent followed by the rows under it. |
+| `search` | Finds rows by the words in them, best first, each with the places that match. See "Search" below. |
 | `read` | One row: its fields, its merge chain, its doc, and the doc of every row above it. |
 | `set` | Creates a row, or changes the fields passed: status, what it waits on, what is on the owner, its place. |
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
@@ -103,17 +104,54 @@ The connector is an MCP server at `/api/mcp` with six calls:
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
 
+Claude Code hands a session only the first 4,096 characters of a connector's instructions (measured
+2026-12-22), and `INSTRUCTIONS` is longer than that. The descriptions of the calls arrive whole. So
+what every thread has to know goes near the top of the instructions or on the call it is about.
+
+## Search
+
+One search (`src/lib/search.ts`) serves the owner's search field and the connector's `search` call,
+so both find the same rows in the same order.
+
+- **Where it looks:** a row's title and id, what it waits on, what is on the owner (the lines he
+  ticked off too), the newest version of its doc, and the pull requests of its merge chain. Archived
+  rows are found too, last, and marked as archived.
+- **What it matches:** words, not meaning. A word is found from the start of a word, with its other
+  endings (`merge` finds merged and merging), and part of a name counts (`alert user` finds
+  `OPS_ALERT_USER_IDS`). Words in double quotes are found side by side. Common words (the, what,
+  did) are left out.
+- **The order:** rows with the most of the words in one place first (one paragraph, list item, table
+  row or line on the owner, with the row's title and the heading above it counting too), then those
+  with them side by side, then those with them in the title. A row that lacks some of the words is
+  listed only when it has more of them together than any other, or when no row has them all, and it
+  says what it lacks.
+- **The cost:** a search reads every row and its newest doc and looks through them in the server. 46
+  rows with 620 KB of docs take about 50 milliseconds (measured 2026-12-22). There is no index to keep.
+
 ## The screen
 
 One page, in two panes that each scroll on their own. The rows are on the left, nested, with
-status, plan progress and how many things are on you. The open row is on the right: a header that
+status, plan progress, how long ago each changed and how many things are on you. A row whose merge
+chain is not finished has a small drawing of it and says where it stands. The open row is on the right: a header that
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
 The switch in the top bar narrows the list to rows with something on you, and counts those things.
 
+The field above the list searches as you type (see "Search" above). What it finds takes the list's
+place, with the lines that match, and a click opens the row at the best of them with the words
+marked. The search is part of the page's address (`?q=`), so it is still there after you open a row,
+press a button or reload. Empty the field, or press All rows or On you, to get the list back.
+
+Beside the field is the order of the rows (`src/lib/sort.ts`): the order threads put them in, last
+updated, longest untouched, newest, oldest, by title either way, or most on you. A row always stays
+under the row above it, so an order is between rows that sit beside each other. For last updated,
+longest untouched and most on you, a row counts with every row under it, so one with live work
+under it does not sink. Rows that tie keep the order threads put them in. In newest and oldest the
+time shown is when the row was made. What a search finds keeps its own order, the best match first.
+
 The divider between the panes drags (the arrow keys move it too, and a double-click puts it back),
 and **Hide list** in the row's header gives the row the whole width. The list's width, whether it
-is hidden, and which sections you opened or closed are kept in cookies of your browser
+is hidden, its order, and which sections you opened or closed are kept in cookies of your browser
 (`src/lib/prefs.ts`), so the server draws every page the way you left it. They are how one browser
 shows the screen, not part of the project: nothing about them is stored with the rows. On a phone
 the screen shows one pane at a time: the list, or the open row with a way back to the list.
@@ -191,16 +229,51 @@ The merge chain's own lines ("Merge chain: ...") follow the chain and cannot be 
 
 ### The merge chain on the screen
 
-The merge chain shows each step with its pull request, where it stands, its title, what it does
-(the opening paragraph of its description), the plan step it belongs to, and what each of its
-checks said the last time GitHub was read. A step that is done folds to one line, which opens. When
-every step belongs to the same plan step, that is said once above the steps. A step GitHub was
-never read for says so. When every step is in one owner's repositories, a pull request is named
-without the owner (`backend#242`). It has three buttons:
+At the top is the status of the chain as a whole (`src/lib/chain-status.ts`), read off its steps:
+
+| Status | What it means |
+| --- | --- |
+| Not read yet | GitHub has not been read for every step. |
+| Blocked | Someone has to act: a check says no, or a merge or a deploy failed. |
+| Waiting on checks | Not started, and a check is still running or a review has not come. |
+| Ready to merge | Not started, and every step would go through as things stand, the later ones too. |
+| Running | Started, and nothing is in its way. |
+| Done | Every step is done. |
+
+Under it the chain is drawn as a directed graph (`src/lib/graph.ts`), from left to right. A step
+stands one column after the last step it waits for, and steps that can merge side by side stand
+under each other. A chain in a line is one row of bars, which is a progress bar. A bar fills half
+way when its pull request is merged and all the way when the step is done, and a click on it goes to
+the step. When the chain is held up, or is running, a line under the graph says by what.
+
+Each step below has its pull request, where it stands, its title, what it does (the opening
+paragraph of its description), and what GitHub says of it (`src/lib/facts.ts`):
+
+- **Size:** lines added and removed, and files. The chain's total is above the steps.
+- **CI:** each check on its last commit, linked to its page.
+- **Reviews:** who reviewed it, the last side each took (approved, asked for changes), and how many
+  of the review threads they opened are open and resolved. Then who was asked and has not
+  answered, and who only commented.
+- **Opened and merged:** when, by whom, from which branch, in how many commits.
+
+These are read every time GitHub is read for the step, and kept with it. They only inform: whether
+a step may merge is up to its checks, which are listed under them as "Ready when" and "Done when".
+A part GitHub could not give holds nothing up unless a check needs it. A step that is done folds to
+one line, which opens. When every step belongs to the same plan step, that is said once above the
+steps. When every step is in one owner's repositories, a pull request is named without the owner
+(`backend#242`).
+
+An open screen follows a chain by itself. The write that moves a chain tells the screens that are
+open (`src/lib/live.ts`), over a connection each of them holds (`/api/live`, server-sent events), and
+each draws itself again. Nothing polls. It works because Backboard is one process: run it as two, and
+a screen hears only of what its own process did.
+
+It has three buttons:
 
 - **Merge chain** starts it.
 - **Stop** holds it. What is merged stays merged.
-- **Check again** reads GitHub again for every step.
+- **Check again** reads GitHub again for every step. On a finished chain it shows as **Read
+  details**, and only when a step finished before Backboard kept these details.
 
 Beyond these and the two moves above, the screen is read-only: threads write through the connector.
 
@@ -261,21 +334,31 @@ bun run build
 | --- | --- |
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
-| `src/lib/doc.ts` | Finds the Plan section in a doc, and the headings of the rest. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The six calls, the instructions Claude gets, and the token check. |
+| `src/lib/doc.ts` | Finds the Plan section in a doc, the headings of the rest, and the pieces search looks through. |
+| `src/lib/search.ts` | Search: taking the words apart, finding and ordering rows, and cutting the passages to show. |
+| `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
+| `src/lib/chain-status.ts` | Where a chain stands as a whole, and how each step of it is drawn. |
+| `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in. |
+| `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
+| `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
-| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, the sections he opened. |
+| `src/lib/sort.ts` | The orders the list can be in. |
+| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
-| `src/components/split.tsx` | The two panes and the divider between them: the one part of the screen that runs in the browser. |
+| `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
+| `src/components/results.tsx` | What a search found, and the marks on its words. |
+| `src/components/split.tsx`, `search-box.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What runs in the browser: the two panes and the divider between them, the search field, the order of the list, the links from the graph to a step, and following a chain that moves. |
+| `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
 | `src/app/globals.css` | The whole look. |
 
 ## Not built yet

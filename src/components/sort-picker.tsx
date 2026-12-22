@@ -17,11 +17,13 @@ export function SortPicker({ sort }: { sort: SortName }) {
   const [, start] = useTransition();
   const [picked, pick] = useOptimistic(sort);
   return (
-    <label className="sort" title="The order the rows are in">
+    <label className={`sort${picked === "placed" ? "" : " on"}`} title="The order the rows are in">
       <span className="vh">Sort the rows by</span>
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+        <path d="M4.5 13V3M2 5.5 4.5 3 7 5.5M11.5 3v10M9 10.5l2.5 2.5 2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
       <select
         value={picked}
-        className={picked === "placed" ? undefined : "on"}
         onChange={(event) => {
           const next = event.target.value as SortName;
           writeCookie(SORT_COOKIE, next);

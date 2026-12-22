@@ -22,6 +22,8 @@ export type DocParts = {
 const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const TASK = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/;
+const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+const TABLE_ROW = /^\s*\|/;
 
 type Fixed = "plan" | "chain";
 
@@ -147,4 +149,80 @@ export function docHeadings(text: string): DocHeading[] {
       headings.push({ line: index + 1, level: heading[1].length, text: words, id });
     });
   return headings;
+}
+
+/** One piece of a doc a reader takes in at once: a heading, a paragraph, a list item, a table row or a code block. */
+export type DocBlock = {
+  /** The line it starts on, counted from 1, in the text that was given. */
+  line: number;
+  /** The heading it sits under, as plain words. For a heading that is the heading itself. */
+  section: string | null;
+  heading: boolean;
+  /** For a step of a checklist, whether it is ticked. */
+  ticked: boolean | null;
+  /** As the screen shows it, on one line and without markdown's marks. */
+  text: string;
+  /** As it was written, on one line. It still has what the screen leaves out, such as where a link goes. */
+  source: string;
+};
+
+const onOneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/** The pieces of a doc's text, in order. A piece with no letter or digit in it (a rule, a table's dashes) is left out. */
+export function docBlocks(text: string): DocBlock[] {
+  const blocks: DocBlock[] = [];
+  let section: string | null = null;
+  let fence: string | null = null;
+  let open: { line: number; lines: string[]; code: boolean } | null = null;
+
+  const close = () => {
+    if (!open) return;
+    const { line, lines, code } = open;
+    open = null;
+    const [first] = lines;
+    const task = code ? null : TASK.exec(first);
+    const words = code
+      ? lines.slice(1).filter((each) => !FENCE.test(each)).join(" ")
+      : TABLE_ROW.test(first)
+        ? plainWords(first.replace(/^\s*\||\|\s*$/g, "")).replace(/\s*\|\s*/g, " · ")
+        : plainWords(lines.map((each) => each.replace(/^\s*>\s?/, "")).join(" ").replace(task ? TASK : ITEM, ""));
+    const block = { line, section, heading: false, ticked: task ? task[1] !== " " : null, text: onOneLine(words), source: onOneLine(lines.join(" ")) };
+    if (/[\p{L}\p{N}]/u.test(block.source)) blocks.push(block);
+  };
+  const add = (line: string, number: number, code = false) => {
+    if (open) open.lines.push(line);
+    else open = { line: number, lines: [line], code };
+  };
+
+  text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .forEach((line, index) => {
+      const marker = FENCE.exec(line)?.[1];
+      if (fence !== null) {
+        add(line, index + 1);
+        if (marker && marker[0] === fence[0] && marker.length >= fence.length) {
+          fence = null;
+          close();
+        }
+        return;
+      }
+      if (marker) {
+        close();
+        fence = marker;
+        add(line, index + 1, true);
+        return;
+      }
+      const heading = HEADING.exec(line);
+      if (heading || line.trim() === "" || ITEM.test(line) || TABLE_ROW.test(line)) close();
+      if (heading) {
+        const words = plainWords(heading[2]);
+        section = words || null;
+        if (words) blocks.push({ line: index + 1, section, heading: true, ticked: null, text: words, source: onOneLine(heading[2]) });
+      } else if (line.trim() !== "") {
+        add(line, index + 1);
+      }
+    });
+  close();
+  return blocks;
 }

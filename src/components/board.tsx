@@ -9,8 +9,10 @@ import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
 import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
+import { parseQuery, search, type Place, type Query, type Result, type Term } from "@/lib/search";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
+import { FOUND_ID, viewQuery, type View } from "@/lib/view";
 import { webhookSecret } from "@/lib/webhook";
 
 import { ChainSection } from "./chain";
@@ -18,15 +20,19 @@ import { MiniGraph } from "./chain-graph";
 import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
+import { Marked, Results } from "./results";
+import { SearchBox } from "./search-box";
 import { SortPicker } from "./sort-picker";
 import { ListToggle, Split } from "./split";
+import { tone } from "./tone";
+import { ViewFields } from "./view-fields";
 
 type Props = {
   user: string;
   /** The id of the row whose doc is open, if any. */
   selected?: string;
-  /** Show only rows with something on the owner, and the rows above them. */
-  onlyMine: boolean;
+  /** What the list is narrowed to, and what he is searching for. */
+  view: View;
   /** An earlier version of the open row's doc to show instead of the newest. */
   version?: number;
   /** What went wrong with the last press of a merge chain button, if anything. */
@@ -36,19 +42,6 @@ type Props = {
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
-
-/**
- * How a status is tinted, in the list and on the open row. A status is still a word a thread set,
- * and the word is always shown: the tint only helps the eye find the rows that are on the owner,
- * finished, or set aside.
- */
-function tone(status: string): string {
-  const word = status.trim().toLowerCase();
-  if (word === "on you") return "t-you";
-  if (word === "done") return "t-done";
-  if (word === "later" || word === "waiting" || word === "not started") return "t-idle";
-  return "t-go";
-}
 
 /**
  * The one screen: every row in a list on the left, the open row on the right, and a divider
@@ -62,20 +55,27 @@ function tone(status: string): string {
  * The list has three sections. Live starts open, Later and Done start closed, and each stays the
  * way he last left it. Two things overrule that: the section that holds the open row is open, and
  * in the view of what is on the owner every row shown is there to be seen.
+ *
+ * A search takes the list's place with what it found, over every row whatever the list was narrowed
+ * to, and its words are marked in the open row.
  */
-export async function Board({ user, selected, onlyMine, version, chainProblem, rowChanged }: Props) {
+export async function Board({ user, selected, view, version, chainProblem, rowChanged }: Props) {
+  const { onlyMine } = view;
+  const query = parseQuery(view.q);
   let rows: TreeRow[];
   let open: RowRead | null = null;
   let chain: Chain | null = null;
   let chains: Map<string, Chain>;
   let shown: Doc | null = null;
   let versions: Versions = [];
+  let results: Result[] = [];
   let missing = false;
 
   try {
     const db = await getDb();
     rows = await listRows(db);
     chains = await readChains(db);
+    if (query) results = await search(db, query);
     if (selected !== undefined) {
       try {
         open = await readRow(db, selected);
@@ -119,12 +119,20 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
     const keep = withSomethingOnOwner(rows);
     sections = sections.map((section) => ({ ...section, rows: section.rows.filter((row) => keep.has(row.id)) })).filter((section) => section.rows.length > 0);
   }
-  const query = onlyMine ? "?on=you" : "";
-  const href = (id: string) => `/r/${encodeURIComponent(id)}${query}`;
-  const backHref = `/${query}`;
+  const href = (id: string) => `/r/${encodeURIComponent(id)}${viewQuery(view)}`;
+  const backHref = `/${viewQuery(view)}`;
+  // The place in the open row that answers the search best. It is a place in the newest doc.
+  const found = shown === (open?.doc ?? null) ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
 
-  const found =
-    sections.length === 0 ? (
+  const list =
+    query ? (
+      <Results
+        results={results}
+        query={query}
+        selected={open?.row.id}
+        href={(result) => `${href(result.row.id)}${result.passages.length ? `#${FOUND_ID}` : ""}`}
+      />
+    ) : sections.length === 0 ? (
       <p className="mu empty">
         {total === 0
           ? "No rows yet. A thread creates the first one through the connector."
@@ -145,21 +153,26 @@ export async function Board({ user, selected, onlyMine, version, chainProblem, r
         />
       ))
     );
-  const list = (
-    <>
-      <div className="tools">
-        <SortPicker sort={sort} />
-      </div>
-      {found}
-    </>
-  );
-
   return (
-    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
+    <Shell user={user} onlyMine={onlyMine} searching={query !== null} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
       <Live />
-      <Split width={listWidth} hidden={listHidden} list={list}>
+      <Split
+        width={listWidth}
+        hidden={listHidden}
+        search={query?.text ?? ""}
+        list={
+          <>
+            <div className="find">
+              <SearchBox q={view.q} path={selected === undefined ? "/" : `/r/${encodeURIComponent(selected)}`} onlyMine={onlyMine} />
+              {/* What a search found is in its own order, the best match first. */}
+              {!query && <SortPicker sort={sort} />}
+            </div>
+            {list}
+          </>
+        }
+      >
         {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={backHref} onlyMine={onlyMine} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} href={href} backHref={backHref} view={view} query={query} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -300,6 +313,7 @@ function withSomethingOnOwner(rows: TreeRow[]): Set<string> {
 function Shell({
   user,
   onlyMine,
+  searching = false,
   selected,
   onYou = 0,
   hasOpen = false,
@@ -307,6 +321,8 @@ function Shell({
 }: {
   user: string;
   onlyMine: boolean;
+  /** Whether a search has taken the list's place. Neither view is on then, and a click on one ends the search. */
+  searching?: boolean;
   selected?: string;
   /** How many lines are on the owner across every row. */
   onYou?: number;
@@ -324,10 +340,10 @@ function Shell({
           </Link>
         </h1>
         <nav className="seg" aria-label="Which rows">
-          <Link prefetch={false} href={path} className={`segb${onlyMine ? "" : " on"}`} aria-current={onlyMine ? undefined : "page"}>
+          <Link prefetch={false} href={path} className={`segb${onlyMine || searching ? "" : " on"}`} aria-current={onlyMine || searching ? undefined : "page"}>
             All rows
           </Link>
-          <Link prefetch={false} href={`${path}?on=you`} className={`segb${onlyMine ? " on" : ""}`} aria-current={onlyMine ? "page" : undefined} title="Only rows with something on you">
+          <Link prefetch={false} href={`${path}?on=you`} className={`segb${onlyMine && !searching ? " on" : ""}`} aria-current={onlyMine && !searching ? "page" : undefined} title="Only rows with something on you">
             On you
             {onYou > 0 && <span className="oy">{onYou}</span>}
           </Link>
@@ -347,13 +363,13 @@ function Shell({
  * One of the owner's moves on the open row, as a button. It posts to /api/row, which makes the
  * move and draws the row again. `line` is the on_you line a tick or a put-back is about.
  */
-function Move({ row, move, line, seen, onlyMine, label, about }: { row: string; move: OwnerMove["move"]; line?: string; seen?: string; onlyMine: boolean; label: string; about?: string }) {
+function Move({ row, move, line, seen, view, label, about }: { row: string; move: OwnerMove["move"]; line?: string; seen?: string; view: View; label: string; about?: string }) {
   return (
     <form className="move" method="post" action="/api/row">
       <input type="hidden" name="row" value={row} />
       {line !== undefined && <input type="hidden" name="line" value={line} />}
       {seen !== undefined && <input type="hidden" name="seen" value={seen} />}
-      {onlyMine && <input type="hidden" name="on" value="you" />}
+      <ViewFields view={view} />
       <button className="btn" type="submit" name="do" value={move} aria-label={about}>
         {label}
       </button>
@@ -369,7 +385,9 @@ function Detail({
   versions,
   href,
   backHref,
-  onlyMine,
+  view,
+  query,
+  found,
   rowChanged,
   listHidden,
   now,
@@ -381,12 +399,18 @@ function Detail({
   versions: Versions;
   href: (id: string) => string;
   backHref: string;
-  onlyMine: boolean;
+  view: View;
+  query: Query | null;
+  /** The place in this row that answers the search best. It gets the id a result links to. */
+  found?: Place;
   rowChanged: boolean;
   listHidden: boolean;
   now: number;
 }) {
   const { row, doc, above } = open;
+  const terms: Term[] = query?.terms ?? [];
+  const foundAt = (part: Place["part"]) => (found?.part === part ? found.at : undefined);
+  const foundId = (part: Place["part"], at: number) => (foundAt(part) === at ? FOUND_ID : undefined);
   const parts = shown ? splitDoc(shown.body) : null;
   const old = shown !== null && doc !== null && shown.version !== doc.version;
   const mark = row.ownerMark;
@@ -412,9 +436,9 @@ function Detail({
         <span className={`chip ${tone(row.status)}`}>{row.status}</span>
         {row.archived && <span className="chip t-idle">Archived</span>}
         <span className="grow" />
-        {!row.archived && marked && <Move row={row.id} move="not-done" onlyMine={onlyMine} label="Undo" about="Undo marking this row done" />}
+        {!row.archived && marked && <Move row={row.id} move="not-done" view={view} label="Undo" about="Undo marking this row done" />}
         {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
-        {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} onlyMine={onlyMine} label="Mark done" />}
+        {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} view={view} label="Mark done" />}
       </header>
 
       <div className="scroll">
@@ -452,8 +476,8 @@ function Detail({
           </p>
         )}
         {row.waitingOn && (
-          <p className="waiting">
-            <span className="h">Waiting on</span> {row.waitingOn}
+          <p className="waiting" id={foundId("waiting", 0)}>
+            <span className="h">Waiting on</span> <Marked text={row.waitingOn} terms={terms} />
           </p>
         )}
 
@@ -467,11 +491,13 @@ function Detail({
           {row.onYou.length > 0 ? (
             <ul className="box">
               {row.onYou.map((line, index) => (
-                <li className="line" key={index}>
-                  <p className="grow">{line}</p>
+                <li className="line" key={index} id={foundId("on-you", index)}>
+                  <p className="grow">
+                    <Marked text={line} terms={terms} />
+                  </p>
                   {/* The merge chain's own lines follow the chain, so they are not his to tick. */}
                   {!row.archived && !line.startsWith(CHAIN_ON_YOU_PREFIX) && (
-                    <Move row={row.id} move="tick" line={line} onlyMine={onlyMine} label="Tick off" about={`Tick off: ${line}`} />
+                    <Move row={row.id} move="tick" line={line} view={view} label="Tick off" about={`Tick off: ${line}`} />
                   )}
                 </li>
               ))}
@@ -480,18 +506,20 @@ function Detail({
             <p className="mu">Nothing.</p>
           )}
           {ticked.length > 0 && (
-            <details className="ticked">
+            <details className="ticked" open={foundAt("ticked") !== undefined}>
               <summary className="mu sm">Ticked off on the screen ({ticked.length})</summary>
               <ul className="box">
-                {ticked.map((entry) => (
-                  <li className="line" key={entry.line}>
+                {ticked.map((entry, index) => (
+                  <li className="line" key={entry.line} id={foundId("ticked", ticked.length - 1 - index)}>
                     <p className="grow">
-                      <s>{entry.line}</s>{" "}
+                      <s>
+                        <Marked text={entry.line} terms={terms} />
+                      </s>{" "}
                       <span className="mu sm">
                         {entry.by}, <LocalTime iso={entry.at} />
                       </span>
                     </p>
-                    {!row.archived && <Move row={row.id} move="untick" line={entry.line} onlyMine={onlyMine} label="Put back" about={`Put back: ${entry.line}`} />}
+                    {!row.archived && <Move row={row.id} move="untick" line={entry.line} view={view} label="Put back" about={`Put back: ${entry.line}`} />}
                   </li>
                 ))}
               </ul>
@@ -500,7 +528,7 @@ function Detail({
         </section>
 
         {chain && (
-          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} />
+          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} view={view} terms={terms} found={foundAt("step")} />
         )}
 
         {old && shown && doc && (
@@ -516,7 +544,7 @@ function Detail({
                 PR chain
               </h3>
             </div>
-            {parts.chain ? <Markdown>{parts.chain}</Markdown> : <p className="mu">Empty.</p>}
+            {parts.chain ? <Markdown terms={terms} found={foundAt("chain")}>{parts.chain}</Markdown> : <p className="mu">Empty.</p>}
           </section>
         )}
 
@@ -535,7 +563,7 @@ function Detail({
                 </>
               )}
             </div>
-            {parts.plan ? <Markdown>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
+            {parts.plan ? <Markdown terms={terms} found={foundAt("plan")}>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
           </section>
         )}
 
@@ -553,7 +581,11 @@ function Detail({
                 ))}
               </nav>
             )}
-            {parts?.rest && <Markdown anchors={anchors}>{parts.rest}</Markdown>}
+            {parts?.rest && (
+              <Markdown anchors={anchors} terms={terms} found={foundAt("doc")}>
+                {parts.rest}
+              </Markdown>
+            )}
           </section>
         )}
 
