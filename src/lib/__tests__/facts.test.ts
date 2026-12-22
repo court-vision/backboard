@@ -78,6 +78,9 @@ describe("the review bots still at work", () => {
     expect(of({ reactions: [eyes] })).toEqual(["reviewer-a"]);
     expect(of({ reactions: [eyes, react("reviewer-a[bot]", "+1", 3)] })).toEqual([]);
     expect(of({ reactions: [eyes], reviews: [{ login: "reviewer-a", state: "COMMENTED", at: at(3) }] })).toEqual([]);
+    // GitHub's times are whole seconds, so the answer can carry the time of the eyes.
+    expect(of({ reactions: [eyes, react("reviewer-a[bot]", "+1", 1)] })).toEqual([]);
+    expect(of({ reactions: [eyes], reviews: [{ login: "reviewer-a[bot]", state: "COMMENTED", at: at(1) }] })).toEqual([]);
     // Another bot's answer is not this one's, and a review from before the eyes is the round before.
     expect(of({ reactions: [eyes, react("reviewer-b[bot]", "+1", 3)] })).toEqual(["reviewer-a"]);
     expect(of({ reactions: [eyes], reviews: [{ login: "reviewer-a[bot]", state: "COMMENTED", at: at(0) }] })).toEqual(["reviewer-a"]);

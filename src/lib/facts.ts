@@ -83,8 +83,10 @@ export function reviewingBots(input: {
   for (const eyes of input.reactions) {
     if (eyes.content !== "eyes" || !isBot(eyes.login)) continue;
     if (input.now - Date.parse(eyes.at) > EYES_HOLD_MS) continue;
-    const since = (one: { login: string; at?: string }) => sameLogin(one.login, eyes.login) && one.at !== undefined && one.at > eyes.at;
-    if (!input.reviews.some(since) && !input.reactions.some(since)) found.push(eyes.login);
+    // GitHub's times are whole seconds, so an answer can carry the same one as the eyes.
+    const since = (one: { login: string; at?: string }) => sameLogin(one.login, eyes.login) && one.at !== undefined && one.at >= eyes.at;
+    const answered = input.reviews.some(since) || input.reactions.some((one) => one.content !== "eyes" && since(one));
+    if (!answered) found.push(eyes.login);
   }
   // An app acts as "<its short name>[bot]". CI and deploys have check runs too, so only one that speaks up here counts.
   const here = [...input.commenters, ...input.reviews.map((review) => review.login)].filter(isBot);

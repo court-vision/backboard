@@ -761,6 +761,23 @@ describe("a review bot that has not answered yet", () => {
     expect(await step("api")).toMatchObject({ state: "ready" });
   });
 
+  test("matters to nobody else's review, so what it needs from GitHub does not either", async () => {
+    await declareChain(db, {
+      row: "work",
+      steps: [
+        { key: "approved", pr: "court-vision/backend#226", ready: ["reviewed:maya"] },
+        { key: "commented", pr: "court-vision/frontend#187", ready: ["reviewed:maya"] },
+        { key: "bot", pr: "court-vision/cron-runner#19", ready: ["reviewed:reviewer-a"] },
+      ],
+    });
+    gh.get("court-vision/backend", 226)!.reviews = [{ login: "maya", state: "APPROVED" }];
+    gh.get("court-vision/frontend", 187)!.commenters = ["maya", bot];
+    gh.get("court-vision/cron-runner", 19)!.commenters = [bot];
+    gh.broken.add("reactions");
+    expect((await advance(db, gh, "work")).errors).toHaveLength(1); // the bot's own step: whether it has only begun cannot be told
+    expect([(await step("approved")).state, (await step("commented")).state, (await step("bot")).state]).toEqual(["ready", "ready", "pending"]);
+  });
+
   test("is only told, not waited for, where the step does not declare its reviews", async () => {
     await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["ci"] }] });
     const pull = gh.get("court-vision/backend", 226)!;

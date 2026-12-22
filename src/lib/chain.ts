@@ -17,7 +17,7 @@ import {
   type Verdict,
 } from "./checks";
 import type { Db, Sql } from "./db";
-import { onlyCommented, reviewersOf, reviewingBots, type PullFacts, type Reaction, type Thread } from "./facts";
+import { isBot, onlyCommented, reviewersOf, reviewingBots, type PullFacts, type Reaction, type Thread } from "./facts";
 import { GitHubError, type GitHub, type Pull } from "./github";
 import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
@@ -486,6 +486,17 @@ const notes = (verdicts: Verdict[], state: Verdict["state"]) =>
     .map((verdict) => `${verdict.label}: ${verdict.note}`)
     .join("; ");
 
+/** The verdict on `reviewed:<login>`. A submitted review answers it alone, so the rest is needed only where there is none. */
+function reviewedBy(check: string, login: string, pull: Pull, reading: Reading): Verdict {
+  const reviews = needed(reading.reviews);
+  const byReview = reviewedVerdict(check, login, reviews, []);
+  if (byReview.state !== "waiting") return byReview;
+  const comments = needed(reading.commenters).filter((commenter) => sameLogin(commenter, login));
+  // Some bots comment that they have begun. That is not their review.
+  const begun = comments.some(isBot) && needed(reviewingIn(pull, reading)).some((bot) => sameLogin(bot, login));
+  return begun ? byReview : reviewedVerdict(check, login, reviews, comments);
+}
+
 function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: string[]): Verdict[] {
   const verdicts: Verdict[] = [];
   if (waitsFor.length) {
@@ -504,10 +515,7 @@ function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: strin
       const open = needed(reading.threads).filter((thread) => !thread.resolved).length;
       verdicts.push(threadsVerdict(open, open > 0 ? [] : needed(reviewingIn(pull, reading))));
     } else if (check.name === "reviewed" && check.arg) {
-      // Some bots comment that they have begun. That is not their review.
-      const reviewing = needed(reviewingIn(pull, reading));
-      const spoke = needed(reading.commenters).filter((login) => !reviewing.some((bot) => sameLogin(bot, login)));
-      verdicts.push(reviewedVerdict(text, check.arg, needed(reading.reviews), spoke));
+      verdicts.push(reviewedBy(text, check.arg, pull, reading));
     }
   }
   return verdicts;
