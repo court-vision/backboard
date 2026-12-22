@@ -1,5 +1,5 @@
 import { currentUser } from "@/lib/auth";
-import { follow, holdOpen } from "@/lib/live";
+import { follow, holdOpen, liveMark } from "@/lib/live";
 
 // Tells an open screen when a merge chain moved (server-sent events). It carries only the row's id:
 // the screen asks for its page again, so there is one place that says what a chain looks like.
@@ -30,7 +30,7 @@ export async function GET(request: Request) {
         } catch {}
       };
       request.signal.addEventListener("abort", end);
-      send(": connected\n\n");
+      send(`event: mark\ndata: ${liveMark()}\n\n`);
     },
     cancel() {
       end();

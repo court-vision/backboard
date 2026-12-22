@@ -7,7 +7,7 @@
  *
  * It reaches the screens this process holds, which is all of them: Backboard
  * runs as one process. A screen that lost its connection, as on a deploy,
- * connects again by itself and draws once when it does.
+ * connects again by itself and draws once if it missed something.
  */
 
 type Listener = (rowId: string) => void;
@@ -16,6 +16,9 @@ type Listener = (rowId: string) => void;
 // in the process. The one on globalThis does not.
 type Shared = {
   listeners: Set<Listener>;
+  /** This process, and how many moves it has told of. Together they are the mark. */
+  process: string;
+  moves: number;
   /** The connections that are open, each as the function that ends it. */
   open: Set<() => void>;
   /** The host asked this process to stop. */
@@ -25,7 +28,7 @@ type Shared = {
 function shared(): Shared {
   const holder = globalThis as typeof globalThis & { __backboardLive?: Shared };
   if (!holder.__backboardLive) {
-    const made: Shared = { listeners: new Set(), open: new Set(), stopping: false };
+    const made: Shared = { listeners: new Set(), process: Date.now().toString(36), moves: 0, open: new Set(), stopping: false };
     holder.__backboardLive = made;
     process.once("SIGTERM", () => {
       made.stopping = true;
@@ -50,8 +53,20 @@ export function holdOpen(end: () => void): () => void {
   };
 }
 
-/** A row's chain moved. */
+/**
+ * Where the telling stands. A page takes the mark before it reads the rows,
+ * and each connection is told the mark it starts from: when the two differ,
+ * something moved in between, or in a process before this one, and the page
+ * draws itself again.
+ */
+export function liveMark(): string {
+  const { process, moves } = shared();
+  return `${process}-${moves}`;
+}
+
+/** A row's chain moved. Called once the move can be read. */
 export function announce(rowId: string): void {
+  shared().moves += 1;
   for (const listener of shared().listeners) {
     // One screen whose connection broke must not stop the chain that is moving, nor the other screens.
     try {

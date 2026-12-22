@@ -607,17 +607,6 @@ export type Advance = {
   errors: string[];
 };
 
-/**
- * The facts of a pull request that is merged. What was read once since the
- * merge is kept: the reports that follow a merge are about its deploy, and
- * reading the reviews and the checks again for each would tell nothing new.
- */
-async function factsAfterMerge(gh: GitHub, step: Step, pull: Pull): Promise<PullFacts> {
-  const kept = step.facts;
-  if (kept?.mergedAt && kept.ci && kept.reviewers && kept.commented) return { ...kept, ...pull.about };
-  return factsFrom(step, pull, await readAll(gh, step, pull.headSha));
-}
-
 /** Reads GitHub for one step, merges it if its turn has come, and writes where it stands. */
 async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: Advance): Promise<{ outcome: Outcome; saved: boolean } | null> {
   let outcome: Outcome;
@@ -631,7 +620,7 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
       outcome = { state: "failed", note: "GitHub has no such pull request, or the token cannot see it", checks: [], headSha: step.headSha, mergeSha: step.mergeSha };
     } else if (pull.merged) {
       settled = true;
-      said = saidBy(pull, await factsAfterMerge(gh, step, pull));
+      said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
       outcome = await doneOutcome(gh, step, pull.headSha, pull.mergeSha, step.checks);
     } else if (pull.state === "closed") {
       said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));

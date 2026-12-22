@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 /** One move of a chain often writes twice (the step, then the line on the owner). This long after the last word, the screen draws once. */
 const SETTLE_MS = 300;
@@ -11,16 +11,22 @@ const TRY_AGAIN_MS = [3_000, 6_000, 12_000, 30_000, 60_000];
 /**
  * Draws the screen again when a merge chain moves, wherever it is: the open row shows its steps and
  * the list says where each chain stands. A tab that is out of sight waits until it is looked at.
+ *
+ * `mark` is where the telling stood when the server drew this page (lib/live). Each connection says
+ * the mark it starts from, so what moved before the first one or during a cut is not missed.
  */
-export function Live() {
+export function Live({ mark }: { mark: string }) {
   const router = useRouter();
+  const drawn = useRef(mark);
+  useEffect(() => {
+    drawn.current = mark;
+  }, [mark]);
   useEffect(() => {
     let source: EventSource;
     let settle: ReturnType<typeof setTimeout> | undefined;
     let again: ReturnType<typeof setTimeout> | undefined;
     let tries = 0;
     let missed = false;
-    let cut = false;
 
     const draw = () => {
       if (document.hidden) {
@@ -34,14 +40,11 @@ export function Live() {
       clearTimeout(again);
       source = new EventSource("/api/live");
       source.addEventListener("chain", draw);
-      source.addEventListener("open", () => {
+      source.addEventListener("mark", (event) => {
         tries = 0;
-        // What moved while the connection was cut was not heard.
-        if (cut) draw();
-        cut = false;
+        if (event.data !== drawn.current) draw();
       });
       source.addEventListener("error", () => {
-        cut = true;
         // A browser connects again by itself after a cut, but not when it gets an answer it cannot
         // use, such as the host's own error page in the middle of a deploy.
         if (source.readyState === EventSource.CLOSED && tries < TRY_AGAIN_MS.length) {

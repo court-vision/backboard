@@ -10,6 +10,7 @@ import { githubToken } from "@/lib/github";
 import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, search, type Place, type Query, type Result, type Term } from "@/lib/search";
+import { liveMark } from "@/lib/live";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { FOUND_ID, viewQuery, type View } from "@/lib/view";
@@ -70,6 +71,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   let versions: Versions = [];
   let results: Result[] = [];
   let missing = false;
+  const mark = liveMark(); // taken before the rows are read: see lib/live
 
   try {
     const db = await getDb();
@@ -155,7 +157,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     );
   return (
     <Shell user={user} onlyMine={onlyMine} searching={query !== null} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
-      <Live />
+      <Live mark={mark} />
       <Split
         width={listWidth}
         hidden={listHidden}

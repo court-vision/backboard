@@ -767,20 +767,21 @@ describe("what the screen says of a pull request", () => {
     expect((await step("api")).facts?.commits).toBe(2);
   });
 
-  test("they are read once after the merge, and the deploy's reports leave them as they are", async () => {
+  test("they are still read after the merge, so a thread resolved while the deploy runs shows as resolved", async () => {
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.threads = openThreads(1);
     await one();
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "merged", facts: { reviewers: [{ login: "coderabbitai", open: 1, resolved: 0 }] } });
     expect((await step("api")).facts?.mergedAt).toBeString();
-    const pull = gh.get("court-vision/backend", 226)!;
-    pull.about = { ...pull.about, mergedAt: "2026-12-14T07:02:11Z" };
-    const before = { ...gh.reads };
-    deploy("court-vision/backend#226", "in_progress");
+    pull.about = { ...pull.about, mergedAt: "2026-12-14T07:02:11Z" }; // GitHub's own time
+    pull.threads = [{ by: "coderabbitai", resolved: true }];
     await advance(db, gh, "work");
-    deploy("court-vision/backend#226", "success");
-    await advance(db, gh, "work");
-    expect(gh.reads).toEqual({ ...before, pull: before.pull + 2, deployments: before.deployments + 2 });
-    expect(await step("api")).toMatchObject({ state: "done", facts: { mergedAt: "2026-12-14T07:02:11Z", ci: [], reviewers: [] } });
+    expect(await step("api")).toMatchObject({
+      state: "merged",
+      facts: { mergedAt: "2026-12-14T07:02:11Z", reviewers: [{ login: "coderabbitai", open: 0, resolved: 1 }] },
+    });
   });
 
   test("declaring the same pull request again keeps them, and another one starts without", async () => {
