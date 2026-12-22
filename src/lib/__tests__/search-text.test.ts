@@ -57,6 +57,43 @@ describe("the text of the rows", () => {
   });
 });
 
+test("a text is of the version its stamp says, also when a slower reading ends in the middle of it", async () => {
+  const real = await testDb();
+  for (const id of ["a", "b"]) {
+    await setRow(real, { id, title: `Row ${id}` });
+    await writeDoc(real, { row: id, body: "The first text." });
+  }
+  // A database that holds back the docs asked of it, until each is let go.
+  let hold = true;
+  const letGo: (() => void)[] = [];
+  const slow: Db = {
+    ...real,
+    async query<T>(text: string, params?: unknown[]) {
+      const answer = await real.query<T>(text, params);
+      if (hold && text.includes("d.body")) await new Promise<void>((resolve) => letGo.push(resolve));
+      return answer;
+    },
+  };
+  const reading = async () => {
+    const waiting = letGo.length;
+    const text = searchText(slow);
+    while (letGo.length === waiting) await new Promise((resolve) => setTimeout(resolve));
+    return { text, end: letGo[waiting] };
+  };
+
+  const older = await reading();
+  await writeDoc(real, { row: "a", body: "The second text." });
+  hold = false;
+  await searchText(slow);
+  hold = true;
+  await writeDoc(real, { row: "b", body: "The second text." });
+  const newer = await reading();
+  older.end();
+  await older.text;
+  newer.end();
+  expect((await newer.text).map(({ text }) => text.pieces[0].text)).toEqual(["The second text.", "The second text."]);
+});
+
 describe("telling the screens that the text changed", () => {
   test("every write of a row or a doc is told once it can be read, and one that changed nothing is not", async () => {
     const heard: string[] = [];

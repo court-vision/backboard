@@ -70,11 +70,22 @@ function rowPieces(row: TreeRow, steps: Step[]): Piece[] {
 
 /** The text of every row in the order of the list, archived rows too. */
 export async function searchText(db: Sql): Promise<StampedText[]> {
-  const { docs } = heldFor(db);
+  const held = heldFor(db).docs;
   const [rows, steps] = await Promise.all([listRows(db, { includeArchived: true }), allSteps(db)]);
-  const fresh = rows.filter((row) => row.docVersion !== null && docs.get(row.id)?.version !== row.docVersion);
-  for (const doc of await docBodies(db, fresh.map((row) => ({ rowId: row.id, version: row.docVersion! })))) {
-    docs.set(doc.rowId, { version: doc.version, pieces: docPieces(doc.body) });
+  // The docs of the rows as they were read here. They are not looked up in what is held once the
+  // missing ones have arrived: another reading may have put a newer or an older version there.
+  const docs = new Map<string, Piece[]>();
+  const missing: { rowId: string; version: number }[] = [];
+  for (const { id, docVersion } of rows) {
+    if (docVersion === null) continue;
+    const doc = held.get(id);
+    if (doc?.version === docVersion) docs.set(id, doc.pieces);
+    else missing.push({ rowId: id, version: docVersion });
+  }
+  for (const { rowId, version, body } of await docBodies(db, missing)) {
+    const pieces = docPieces(body);
+    docs.set(rowId, pieces);
+    held.set(rowId, { version, pieces });
   }
 
   const out: StampedText[] = [];
@@ -90,7 +101,7 @@ export async function searchText(db: Sql): Promise<StampedText[]> {
     };
     // The doc is in the stamp by its version, which is as good as its text and shorter.
     const stamp = createHash("sha1").update(JSON.stringify([own, row.docVersion])).digest("base64url").slice(0, 12);
-    out.push({ stamp, text: { ...own, pieces: [...own.pieces, ...(row.docVersion === null ? [] : (docs.get(row.id)?.pieces ?? []))] } });
+    out.push({ stamp, text: { ...own, pieces: [...own.pieces, ...(docs.get(row.id) ?? [])] } });
     path.push(row);
   }
   return out;
