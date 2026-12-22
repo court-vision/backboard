@@ -12,7 +12,7 @@ import type { CiCheck } from "./facts";
  *
  *   ci                  every check run and commit status on the head commit passed, and there is at least one
  *   reviewed:<login>    that login reviewed or commented, and does not ask for changes
- *   threads             no review thread is left open
+ *   threads             no review thread is left open, and no review bot is still at work
  *   deployed            every deployment GitHub records for the merge commit succeeded
  *   deployed:<env>      the same, counting only that environment
  *
@@ -90,8 +90,15 @@ export function normalizeChecks(kind: CheckKind, list: string[]): string[] {
 
 /* ---- the facts a verdict is made from --------------------------------- */
 
-export type CiFacts = { total: number; pending: string[]; failed: string[]; checks: CiCheck[] };
-export type Review = { login: string; state: string };
+export type CiFacts = {
+  total: number;
+  pending: string[];
+  failed: string[];
+  checks: CiCheck[];
+  /** The apps with a check run that has not finished, as GitHub's short name for them. GitHub Actions is left out: its runs are CI. */
+  busyApps: string[];
+};
+export type Review = { login: string; state: string; at?: string };
 /** `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it. */
 export type Deployment = { environment: string; state: string; at?: string };
 
@@ -131,10 +138,15 @@ export function reviewedVerdict(check: string, login: string, reviews: Review[],
   return { ...base, state: "waiting", note: "no review yet" };
 }
 
-/** An open thread needs someone to act, so it blocks instead of waiting. */
-export function threadsVerdict(open: number): Verdict {
+/**
+ * An open thread needs someone to act, so it blocks. With none open, a review
+ * bot still at work (`reviewing`) can open one any moment, so that waits.
+ */
+export function threadsVerdict(open: number, reviewing: string[]): Verdict {
   const base = { check: "threads", label: "Review threads" };
-  return open === 0 ? { ...base, state: "met", note: "none open" } : { ...base, state: "failed", note: `${open} open` };
+  if (open > 0) return { ...base, state: "failed", note: `${open} open` };
+  if (reviewing.length) return { ...base, state: "waiting", note: `none yet, ${names(reviewing)} still reviewing` };
+  return { ...base, state: "met", note: "none open" };
 }
 
 export function deployedVerdict(check: string, environment: string | null, deployments: Deployment[]): Verdict {

@@ -64,6 +64,7 @@ const readOnceMore = (before: FakeGitHub["reads"], pulls: number): FakeGitHub["r
   ci: before.ci + pulls,
   reviews: before.reviews + pulls,
   commenters: before.commenters + pulls,
+  reactions: before.reactions + pulls,
   threads: before.threads + pulls,
   deployments: before.deployments,
 });
@@ -711,6 +712,83 @@ describe("running a chain", () => {
     await expect(startChain(db, "empty", "jlkendrick")).rejects.toThrow(/no chain to start/);
     await expect(startChain(db, "nope", "jlkendrick")).rejects.toThrow(UserError);
     expect(await advance(db, gh, "empty")).toEqual({ merged: [], changed: [], errors: [] });
+  });
+});
+
+describe("a review bot that has not answered yet", () => {
+  const bot = "reviewer-a[bot]";
+  const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+
+  test("holds the merge while its eyes are on the pull request, and lets it go on its thumb up", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.commenters = [bot];
+    pull.reactions = [{ login: bot, content: "eyes", at: minutesAgo(2) }];
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({
+      state: "waiting",
+      note: "Review threads: none yet, reviewer-a still reviewing",
+      facts: { reviewers: [{ login: "reviewer-a", said: "reviewing", open: 0, resolved: 0 }], commented: [] },
+    });
+    expect(await onYou()).toEqual([]); // it answers by itself, so nothing is on the owner
+
+    pull.reactions = [{ login: bot, content: "+1", at: minutesAgo(0) }];
+    await advance(db, gh, "work");
+    expect(gh.merges).toEqual(["court-vision/backend#226"]);
+    expect((await step("api")).facts).toMatchObject({ reviewers: [], commented: ["reviewer-a"] });
+  });
+
+  test("gives way to the threads it opens", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226" }] });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.reactions = [{ login: bot, content: "eyes", at: minutesAgo(2) }];
+    pull.reviews = [{ login: bot, state: "COMMENTED", at: minutesAgo(1) }];
+    pull.threads = openThreads(2, "reviewer-a");
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open", facts: { reviewers: [{ login: "reviewer-a", said: "reviewed", open: 2 }] } });
+  });
+
+  test("has not reviewed by saying that it began", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["reviewed:reviewer-a"] }] });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.commenters = [bot];
+    pull.ci = { total: 1, pending: ["Review"], failed: [], busyApps: ["reviewer-a"] };
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "Reviewed by reviewer-a: no review yet" });
+    pull.ci = { total: 1, pending: [], failed: [] };
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "ready" });
+  });
+
+  test("matters to nobody else's review, so what it needs from GitHub does not either", async () => {
+    await declareChain(db, {
+      row: "work",
+      steps: [
+        { key: "approved", pr: "court-vision/backend#226", ready: ["reviewed:maya"] },
+        { key: "commented", pr: "court-vision/frontend#187", ready: ["reviewed:maya"] },
+        { key: "bot", pr: "court-vision/cron-runner#19", ready: ["reviewed:reviewer-a"] },
+      ],
+    });
+    gh.get("court-vision/backend", 226)!.reviews = [{ login: "maya", state: "APPROVED" }];
+    gh.get("court-vision/frontend", 187)!.commenters = ["maya", bot];
+    gh.get("court-vision/cron-runner", 19)!.commenters = [bot];
+    gh.broken.add("reactions");
+    expect((await advance(db, gh, "work")).errors).toHaveLength(1); // the bot's own step: whether it has only begun cannot be told
+    expect([(await step("approved")).state, (await step("commented")).state, (await step("bot")).state]).toEqual(["ready", "ready", "pending"]);
+  });
+
+  test("is only told, not waited for, where the step does not declare its reviews", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["ci"] }] });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.askedBots = pull.asked = ["Reviewer"];
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "ready", facts: { reviewers: [{ login: "Reviewer", said: "reviewing" }] } });
+    // Reactions GitHub cannot give hold nothing up there, and leave a step that needs them where it stood.
+    gh.broken.add("reactions");
+    expect((await advance(db, gh, "work")).errors).toEqual([]);
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["threads"] }] });
+    expect((await advance(db, gh, "work")).errors).toHaveLength(1);
   });
 });
 

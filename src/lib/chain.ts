@@ -10,13 +10,14 @@ import {
   normalizeChecks,
   parseCheck,
   reviewedVerdict,
+  sameLogin,
   threadsVerdict,
   type CiFacts,
   type Review,
   type Verdict,
 } from "./checks";
 import type { Db, Sql } from "./db";
-import { onlyCommented, reviewersOf, type PullFacts, type Thread } from "./facts";
+import { isBot, onlyCommented, reviewersOf, reviewingBots, type PullFacts, type Reaction, type Thread } from "./facts";
 import { GitHubError, type GitHub, type Pull } from "./github";
 import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
@@ -415,6 +416,7 @@ type Reading = {
   ci: CiFacts | GitHubError;
   reviews: Review[] | GitHubError;
   commenters: string[] | GitHubError;
+  reactions: Reaction[] | GitHubError;
   threads: Thread[] | GitHubError;
 };
 
@@ -424,19 +426,30 @@ async function readAll(gh: GitHub, step: Step, headSha: string): Promise<Reading
       if (error instanceof GitHubError) return error;
       throw error;
     });
-  const [ci, reviews, commenters, threads] = await Promise.all([
+  const [ci, reviews, commenters, reactions, threads] = await Promise.all([
     part(gh.ci(step.repo, headSha)),
     part(gh.reviews(step.repo, step.pr)),
     part(gh.commenters(step.repo, step.pr)),
+    part(gh.reactions(step.repo, step.pr)),
     part(gh.threads(step.repo, step.pr)),
   ]);
-  return { ci, reviews, commenters, threads };
+  return { ci, reviews, commenters, reactions, threads };
 }
 
 /** A part a declared check is answered from. Without it the check has no answer, so the step is left where it stood. */
 function needed<T>(part: T | GitHubError): T {
   if (part instanceof GitHubError) throw part;
   return part;
+}
+
+/** The review bots still at work on the pull request, or why that cannot be told. Once it is merged or closed, nobody waits for one. */
+function reviewingIn(pull: Pull, { ci, reviews, commenters, reactions }: Reading): string[] | GitHubError {
+  if (pull.state !== "open") return [];
+  if (ci instanceof GitHubError) return ci;
+  if (reviews instanceof GitHubError) return reviews;
+  if (commenters instanceof GitHubError) return commenters;
+  if (reactions instanceof GitHubError) return reactions;
+  return reviewingBots({ asked: pull.askedBots, reactions, reviews, commenters, busyApps: ci.busyApps, now: Date.now() });
 }
 
 /**
@@ -447,10 +460,17 @@ function needed<T>(part: T | GitHubError): T {
 function factsFrom(step: Step, pull: Pull, reading: Reading): PullFacts {
   const { ci, reviews, commenters, threads } = reading;
   const before = step.headSha === pull.headSha ? step.facts : null;
+  const reviewing = reviewingIn(pull, reading);
   const reviewers =
     reviews instanceof GitHubError || threads instanceof GitHubError
       ? null
-      : reviewersOf({ author: pull.about.author, asked: pull.asked, reviews, threads });
+      : reviewersOf({
+          author: pull.about.author,
+          asked: pull.asked,
+          reviewing: reviewing instanceof GitHubError ? [] : reviewing,
+          reviews,
+          threads,
+        });
   const commented = commenters instanceof GitHubError || reviewers === null ? null : onlyCommented(pull.about.author, commenters, reviewers);
   return {
     ...pull.about,
@@ -465,6 +485,17 @@ const notes = (verdicts: Verdict[], state: Verdict["state"]) =>
     .filter((verdict) => verdict.state === state)
     .map((verdict) => `${verdict.label}: ${verdict.note}`)
     .join("; ");
+
+/** The verdict on `reviewed:<login>`. A submitted review answers it alone, so the rest is needed only where there is none. */
+function reviewedBy(check: string, login: string, pull: Pull, reading: Reading): Verdict {
+  const reviews = needed(reading.reviews);
+  const byReview = reviewedVerdict(check, login, reviews, []);
+  if (byReview.state !== "waiting") return byReview;
+  const comments = needed(reading.commenters).filter((commenter) => sameLogin(commenter, login));
+  // Some bots comment that they have begun. That is not their review.
+  const begun = comments.some(isBot) && needed(reviewingIn(pull, reading)).some((bot) => sameLogin(bot, login));
+  return begun ? byReview : reviewedVerdict(check, login, reviews, comments);
+}
 
 function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: string[]): Verdict[] {
   const verdicts: Verdict[] = [];
@@ -481,9 +512,10 @@ function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: strin
     if (check.name === "ci") {
       verdicts.push(ciVerdict(needed(reading.ci)));
     } else if (check.name === "threads") {
-      verdicts.push(threadsVerdict(needed(reading.threads).filter((thread) => !thread.resolved).length));
+      const open = needed(reading.threads).filter((thread) => !thread.resolved).length;
+      verdicts.push(threadsVerdict(open, open > 0 ? [] : needed(reviewingIn(pull, reading))));
     } else if (check.name === "reviewed" && check.arg) {
-      verdicts.push(reviewedVerdict(text, check.arg, needed(reading.reviews), needed(reading.commenters)));
+      verdicts.push(reviewedBy(text, check.arg, pull, reading));
     }
   }
   return verdicts;

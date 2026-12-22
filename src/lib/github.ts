@@ -1,5 +1,5 @@
 import type { CiFacts, Deployment, Review } from "./checks";
-import type { CiCheck, PullAbout, Thread } from "./facts";
+import type { CiCheck, PullAbout, Reaction, Thread } from "./facts";
 
 /**
  * What the merge chain asks of GitHub: the facts its checks are answered
@@ -23,6 +23,8 @@ export type Pull = {
   about: PullAbout;
   /** The logins and teams asked for a review that have not given one. GitHub drops a name once it reviews. */
   asked: string[];
+  /** Those of them that are bots. */
+  askedBots: string[];
 };
 
 export type MergeResult = { ok: true; sha: string } | { ok: false; message: string };
@@ -35,6 +37,8 @@ export interface GitHub {
   reviews(repo: string, pr: number): Promise<Review[]>;
   /** The logins that commented on the pull request's conversation. */
   commenters(repo: string, pr: number): Promise<string[]>;
+  /** The emoji on the pull request itself, not on its comments. */
+  reactions(repo: string, pr: number): Promise<Reaction[]>;
   /** Every review thread, with who opened it and whether it is resolved. */
   threads(repo: string, pr: number): Promise<Thread[]>;
   /** The deployments recorded for a commit, each with its newest status. */
@@ -70,6 +74,7 @@ type CheckRun = {
   html_url?: string | null;
   details_url?: string | null;
   check_suite?: { id?: number } | null;
+  app?: { slug?: string } | null;
 };
 type CheckSuite = {
   id: number;
@@ -177,7 +182,7 @@ export function githubClient(
         deletions?: number;
         changed_files?: number;
         commits?: number;
-        requested_reviewers?: { login?: string }[] | null;
+        requested_reviewers?: { login?: string; type?: string }[] | null;
         requested_teams?: { name?: string }[] | null;
       };
       const merged = body.merged === true;
@@ -205,6 +210,10 @@ export function githubClient(
         asked: [...(body.requested_reviewers ?? []).map((user) => text(user.login)), ...(body.requested_teams ?? []).map((team) => text(team.name))].filter(
           (name) => name !== null,
         ),
+        askedBots: (body.requested_reviewers ?? [])
+          .filter((user) => user.type === "Bot")
+          .map((user) => text(user.login))
+          .filter((name) => name !== null),
       };
     },
 
@@ -217,11 +226,13 @@ export function githubClient(
       ]);
       const checks: CiCheck[] = [];
       const running = new Set<number>(); // suites with a check run that has not finished
+      const busyApps = new Set<string>();
       for (const run of runs) {
         const url = link(run.html_url, run.details_url);
         if (run.status !== "completed") {
           checks.push({ name: run.name, state: "running", url });
           if (run.check_suite?.id !== undefined) running.add(run.check_suite.id);
+          if (run.app?.slug && run.app.slug !== "github-actions") busyApps.add(run.app.slug);
         } else if (!PASSED.has(run.conclusion ?? "")) checks.push({ name: run.name, state: "failed", url });
         else checks.push({ name: run.name, state: run.conclusion === "skipped" ? "skipped" : "passed", url });
       }
@@ -246,19 +257,24 @@ export function githubClient(
         }
       }
       const named = (state: CiCheck["state"]) => checks.filter((check) => check.state === state).map((check) => check.name);
-      return { total: checks.length, pending: named("running"), failed: named("failed"), checks };
+      return { total: checks.length, pending: named("running"), failed: named("failed"), checks, busyApps: [...busyApps] };
     },
 
     async reviews(repo, pr) {
-      const list = await all<{ user: { login: string } | null; state: string }>(`${repoPath(repo)}/pulls/${pr}/reviews`);
+      const list = await all<{ user: { login: string } | null; state: string; submitted_at?: string }>(`${repoPath(repo)}/pulls/${pr}/reviews`);
       return list
         .filter((review) => review.user && review.state !== "PENDING")
-        .map((review) => ({ login: review.user!.login, state: review.state }));
+        .map((review) => ({ login: review.user!.login, state: review.state, at: review.submitted_at }));
     },
 
     async commenters(repo, pr) {
       const list = await all<{ user: { login: string } | null }>(`${repoPath(repo)}/issues/${pr}/comments`);
       return [...new Set(list.flatMap((comment) => (comment.user ? [comment.user.login] : [])))];
+    },
+
+    async reactions(repo, pr) {
+      const list = await all<{ user: { login: string } | null; content: string; created_at: string }>(`${repoPath(repo)}/issues/${pr}/reactions`);
+      return list.flatMap((one) => (one.user ? [{ login: one.user.login, content: one.content, at: one.created_at }] : []));
     },
 
     async threads(repo, pr) {

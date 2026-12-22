@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { Chain, Step } from "../chain";
-import { chainStatus, stepLook } from "../chain-status";
+import { chainStatus, stepLook, waitsFor } from "../chain-status";
 import type { Verdict } from "../checks";
 
 const verdict = (check: string, state: Verdict["state"], note: string, label = check): Verdict => ({ check, label, state, note });
@@ -51,6 +51,25 @@ describe("where a chain stands before it is started", () => {
       state: "blocked",
       why: ["web: Review threads: 2 open"],
     });
+  });
+
+  test("says it waits for reviews when that is all it waits for", () => {
+    const reviewing = verdict("threads", "waiting", "none yet, reviewer-a still reviewing", "Review threads");
+    const building = verdict("ci", "waiting", "1 of 3 still running: build", "CI");
+    const api = step("api", { state: "waiting", checks: [green, reviewing] });
+    expect(of([api])).toEqual({
+      state: "checking",
+      label: "Waiting for reviews",
+      why: ["api: Review threads: none yet, reviewer-a still reviewing"],
+      done: 0,
+      total: 1,
+    });
+    expect(waitsFor(api)).toBe("Waiting for reviews");
+    expect(stepLook(api)).toMatchObject({ look: "checking", word: "In review" });
+    expect(of([api, step("web", { checks: [waits, building] })]).label).toBe("Waiting on checks");
+    const both = step("api", { state: "waiting", checks: [building, reviewing] });
+    expect(waitsFor(both)).toBe("Waiting on its checks");
+    expect(stepLook(both)).toMatchObject({ word: "Checks running" });
   });
 
   test("not read yet until GitHub has been read for every step", () => {

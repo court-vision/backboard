@@ -106,14 +106,17 @@ function Ci({ checks }: { checks: CiCheck[] }) {
   );
 }
 
-const SAID_MARK: Record<ReviewerSaid, Mark> = { approved: "yes", changes: "no", dismissed: "skipped", reviewed: "yes", asked: "empty" };
+const SAID_MARK: Record<ReviewerSaid, Mark> = { approved: "yes", changes: "no", dismissed: "skipped", reviewed: "yes", reviewing: "running", asked: "empty" };
 const SAID_WORD: Record<ReviewerSaid, string> = {
   approved: "approved",
   changes: "asked for changes",
   dismissed: "review dismissed",
   reviewed: "reviewed",
+  reviewing: "reviewing now",
   asked: "asked, no review yet",
 };
+
+const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", approved: "c-passed", reviewing: "c-running" };
 
 function Reviews({ reviewers, commented }: { reviewers: Reviewer[]; commented: string[] }) {
   return (
@@ -123,9 +126,9 @@ function Reviews({ reviewers, commented }: { reviewers: Reviewer[]; commented: s
       ) : (
         <ul className="revs">
           {reviewers.map((one) => (
-            <li key={one.login} className={one.said === "changes" ? "c-failed" : one.said === "approved" ? "c-passed" : undefined}>
+            <li key={one.login} className={SAID_CLASS[one.said]}>
               <Glyph mark={SAID_MARK[one.said]} />
-              <b>{one.login}</b> <span className="mu">{SAID_WORD[one.said]}</span>
+              <b>{one.login}</b> <span className={one.said === "reviewing" ? undefined : "mu"}>{SAID_WORD[one.said]}</span>
               {one.open + one.resolved > 0 && (
                 <span className="threads">
                   <span className={one.open > 0 ? "open" : "mu"}>{one.open} open</span> <span className="mu">· {one.resolved} resolved</span>

@@ -2,13 +2,16 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { advance, stepsFor, type Advance, type Report } from "./chain";
 import type { Db } from "./db";
+import { isBot } from "./facts";
 import type { GitHub } from "./github";
+import { later } from "./later";
 
 /**
  * GitHub tells Backboard when something a chain waits for has happened: a
  * pull request merged, a check finished, a review landed, a deploy changed
  * state. Each report is checked against the shared secret, matched to the
- * steps it is about, and those chains are looked at again. Nothing polls.
+ * steps it is about, and those chains are looked at again. Nothing polls. A
+ * bot's comment is looked at once more a moment later: see later.ts.
  */
 
 type Env = Record<string, string | undefined>;
@@ -33,6 +36,7 @@ type Payload = {
   repository?: { full_name?: unknown };
   pull_request?: { number?: unknown };
   issue?: { number?: unknown; pull_request?: unknown };
+  comment?: { user?: { login?: unknown } | null };
   check_run?: { head_sha?: unknown };
   check_suite?: { head_sha?: unknown };
   sha?: unknown;
@@ -84,7 +88,7 @@ export type Handled = { status: number; body: Record<string, unknown> };
 /** One report from GitHub, start to finish. The route file hands it the request's parts; tests call it directly. */
 export async function handleWebhook(
   input: { event: string | null; signature: string | null; body: string },
-  deps: { secret: string | null; github: GitHub | null; getDb: () => Promise<Db> },
+  deps: { secret: string | null; github: GitHub | null; getDb: () => Promise<Db>; later?: typeof later },
 ): Promise<Handled> {
   if (!deps.secret) {
     return { status: 503, body: { error: `The webhook is off: set GITHUB_WEBHOOK_SECRET to at least ${MIN_SECRET_LENGTH} characters.` } };
@@ -110,8 +114,15 @@ export async function handleWebhook(
     return { status: 503, body: { error: "A chain waits on this, but BACKBOARD_GITHUB_TOKEN is not set, so GitHub cannot be read." } };
   }
 
+  const { github } = deps;
+  if (report.kind === "pr" && input.event === "issue_comment" && isBot(text(payload.comment?.user?.login) ?? "")) {
+    (deps.later ?? later)(`${report.repo}#${report.pr}`, async () => {
+      for (const [rowId, keys] of await stepsFor(db, report)) await advance(db, github, rowId, keys);
+    });
+  }
+
   const outcome: Record<string, Advance> = {};
-  for (const [rowId, keys] of rows) outcome[rowId] = await advance(db, deps.github, rowId, keys);
+  for (const [rowId, keys] of rows) outcome[rowId] = await advance(db, github, rowId, keys);
   // If GitHub could not be read, say so with a failing status: GitHub then shows the delivery as failed and can send it again.
   const failed = Object.values(outcome).some((result) => result.errors.length > 0);
   return { status: failed ? 502 : 200, body: { ok: !failed, rows: outcome } };

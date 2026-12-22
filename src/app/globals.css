@@ -25,6 +25,9 @@
   --okbg: #e6f3ea;
   --bad: #a3261c;
   --badbg: #fbeae8;
+  --wait: #855900;
+  --waitline: #c28a00;
+  --waitbg: #fcf0c4;
   --oybg: #0b0c0e;
   --oyfg: #ffffff;
   --pri: #0b0c0e;
@@ -62,6 +65,9 @@
     --okbg: #17301f;
     --bad: #f2a199;
     --badbg: #3a1c19;
+    --wait: #ecca66;
+    --waitline: #ecca66;
+    --waitbg: #3a3015;
     --oybg: #f4f4f1;
     --oyfg: #0b0c0e;
     --pri: #f4f4f1;
@@ -255,6 +261,11 @@ mark {
 .t-bad {
   background: var(--badbg);
   color: var(--bad);
+}
+/* Held up by something that will answer by itself: a check, or a review bot. */
+.t-wait {
+  background: var(--waitbg);
+  color: var(--wait);
 }
 /* At work right now: a merge or a deploy under way. */
 .t-live {
@@ -790,6 +801,9 @@ a.row.sel:hover {
 .rowc b {
   font-weight: 600;
 }
+.rowc.s-checking b {
+  color: var(--wait);
+}
 .rowc.s-blocked b {
   color: var(--bad);
 }
@@ -1134,6 +1148,13 @@ a.row.sel:hover {
 .k-live .gn-fill {
   background: var(--ink);
 }
+.k-checking .gn-bar {
+  background: var(--waitbg);
+  box-shadow: inset 0 0 0 1.5px var(--waitline);
+}
+.k-checking .gn-w {
+  color: var(--wait);
+}
 .k-bad .gn-bar {
   background: var(--badbg);
   box-shadow: inset 0 0 0 1.5px var(--bad);
@@ -1164,6 +1185,9 @@ a.row.sel:hover {
   fill: none;
   stroke: var(--ink);
 }
+.mini .k-checking .bar {
+  fill: var(--waitline);
+}
 .mini .k-bad .bar,
 .mini .k-bad .fill {
   fill: var(--bad);
@@ -1176,6 +1200,9 @@ a.row.sel:hover {
 }
 .why.bad {
   color: var(--bad);
+}
+.why.wait {
+  color: var(--wait);
 }
 .lines {
   font-weight: 600;
@@ -1269,6 +1296,10 @@ a.row.sel:hover {
 .c-failed,
 .c-failed > a {
   color: var(--bad);
+}
+.c-running,
+.c-running > a {
+  color: var(--wait);
 }
 .c-skipped,
 .c-skipped > a {
