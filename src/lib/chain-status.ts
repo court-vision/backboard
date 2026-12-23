@@ -9,7 +9,7 @@ import { type Chain, type Step, type StepState } from "./chain";
 
 export type ChainState =
   | "unread" // GitHub has not been read for every step yet
-  | "blocked" // someone has to act: a check says no, or a merge or a deploy failed
+  | "blocked" // someone has to act: a check says no, a merge or a deploy failed, or a deploy went silent
   | "checking" // not started, and a check has not passed yet but will by itself
   | "ready" // not started, and nothing stands in the way
   | "running"
@@ -34,7 +34,8 @@ const LABEL: Record<ChainState, string> = {
   done: "Done",
 };
 
-const STUCK: StepState[] = ["blocked", "failed"];
+/** The states in which someone has to look at a step. */
+const HELD: StepState[] = ["blocked", "failed", "stuck"];
 
 /** What a step's checks say against merging it, apart from waiting for its turn. */
 const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER);
@@ -65,7 +66,7 @@ export function chainStatus(chain: Chain, name: (step: Step) => string): ChainSt
     const unread = left.filter((step) => step.checkedAt === null);
     if (unread.length) return make("unread");
     // A step can be merged and not done before a start: someone merged it by hand.
-    const no = left.filter((step) => STUCK.includes(step.state) || against(step, "failed").length > 0);
+    const no = left.filter((step) => HELD.includes(step.state) || against(step, "failed").length > 0);
     if (no.length) return make("blocked", no.map((step) => `${name(step)}: ${said(against(step, "failed")) || step.note || "failed"}`));
     const waits = left.filter((step) => against(step, "waiting").length > 0);
     if (waits.length) {
@@ -75,8 +76,8 @@ export function chainStatus(chain: Chain, name: (step: Step) => string): ChainSt
     return make("ready");
   }
 
-  const stuck = left.filter((step) => STUCK.includes(step.state));
-  if (stuck.length) return make("blocked", stuck.map((step) => `${name(step)}: ${step.note ?? "failed"}`));
+  const held = left.filter((step) => HELD.includes(step.state));
+  if (held.length) return make("blocked", held.map((step) => `${name(step)}: ${step.note ?? "failed"}`));
   return make("running", left.filter((step) => step.state !== "pending").map((step) => doing(step, name(step))));
 }
 
@@ -103,6 +104,8 @@ export function stepLook(step: Step): StepLook {
     case "merged":
       // The merge is behind it and the done checks are not. Today every done check is about a deploy.
       return { look: "live", word: "Deploying", filled: 0.5 };
+    case "stuck":
+      return { look: "bad", word: "Deploy stuck", filled: 0.5 };
     case "failed":
       return { look: "bad", word: "Failed", filled: step.mergeSha ? 0.5 : 0 };
     case "blocked":

@@ -68,7 +68,16 @@ export async function migrate(db: Db): Promise<void> {
 }
 
 // One pool per server process. `globalThis` keeps it across hot reloads in dev.
-const held = globalThis as typeof globalThis & { __backboardDb?: Promise<Db> };
+const held = globalThis as typeof globalThis & { __backboardDb?: Promise<Db>; __backboardOnDb?: (db: Db) => void };
+
+/**
+ * Runs `work` once, when the app has its database: now, or if that fails, when
+ * a later request reaches it. Call it before anything else asks for the database.
+ */
+export function onDb(work: (db: Db) => void): void {
+  held.__backboardOnDb = work;
+  getDb().catch((error) => console.error("backboard db: not reached at the start:", error instanceof Error ? error.message : String(error)));
+}
 
 /** The app's database, with the schema brought up to date on first use. */
 export function getDb(): Promise<Db> {
@@ -81,7 +90,11 @@ export function getDb(): Promise<Db> {
     pool.on("error", (error) => console.error("backboard db: an idle connection was closed:", error.message));
     const db = pgDb(pool);
     held.__backboardDb = migrate(db).then(
-      () => db,
+      () => {
+        held.__backboardOnDb?.(db);
+        held.__backboardOnDb = undefined;
+        return db;
+      },
       (error) => {
         // Let the next request try again instead of keeping a broken promise.
         held.__backboardDb = undefined;

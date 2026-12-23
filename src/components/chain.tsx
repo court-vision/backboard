@@ -15,6 +15,7 @@ const STATE: Record<Exclude<StepState, "waiting">, string> = {
   ready: "Ready to merge",
   merging: "Merging",
   merged: "Merged, deploying",
+  stuck: "Merged, deploy stuck",
   done: "Done",
   failed: "Failed",
 };
@@ -27,6 +28,7 @@ const TONE: Record<StepState, string> = {
   ready: "t-you",
   merging: "t-live",
   merged: "t-live",
+  stuck: "t-bad",
   done: "t-done",
   failed: "t-bad",
 };

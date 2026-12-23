@@ -63,17 +63,33 @@ A thread declares the chain through the connector, and Backboard reads each pull
 GitHub at once, so the screen says from the start which ones are merged, ready or held up. That
 read merges nothing: a chain just declared is not started. The owner starts it from the screen. From then
 on Backboard merges a step when the steps before it are done and its ready checks pass, and it
-counts the step as done when its done checks pass. A step whose check says no stops there, and with
-it every step after it, and a line starting `Merge chain:` appears in what is on the owner. A pull
-request merged by hand is taken as merged. Declaring the chain again stops it until the owner
-starts it again, because the owner's press covered the chain as it was. A step declared again with
-the same pull request keeps where it stood, except that a done step whose done checks changed
-counts only as merged until the new checks are read.
+counts the step as done when its done checks pass. A step whose check says no, or whose deploy goes
+silent, stops there, and with it every step after it, and a line starting `Merge chain:` appears in
+what is on the owner. A pull request merged by hand is taken as merged. Declaring the chain again
+stops it until the owner starts it again, because the owner's press covered the chain as it was. A
+step declared again with the same pull request keeps where it stood, except that a done step whose
+done checks changed counts only as merged until the new checks are read.
 
-There is no workflow engine and no timer behind this. GitHub tells Backboard when something
+There is no workflow engine behind this, and nothing polls. GitHub tells Backboard when something
 happened (a webhook), Backboard reads the facts for the steps that report is about, merges what
 became ready, and writes where each step stands in Postgres. A restart loses nothing. The
-**Check again** button does the same read by hand, for a report that never arrived.
+**Check again** button does the same read by hand.
+
+**A deploy that goes silent** is the one thing no report tells of: the report got lost, or the deploy
+hangs. So a merged step has a time by which its deploy should have been heard of, 15 minutes after the
+last thing GitHub was told of it (or after the merge, when it was told nothing). Then Backboard asks
+GitHub once (`watchDeploys` in `src/lib/chain.ts`):
+
+- The deploy finished and its report got lost: the step is done and the chain goes on.
+- GitHub has something newer, such as a redeploy that began since: the 15 minutes count from that.
+- GitHub has nothing new, or cannot be read: the step is stuck. The screen says "Merged, deploy stuck",
+  and a started chain puts a line in what is on the owner. GitHub is not asked again. If the deploy
+  reports after all, the step moves on by itself and the line goes away.
+
+Each wait is one timer. Its time is kept with the step, so a process that starts sets the timers again
+(`src/instrumentation.ts`). If the database is away when a timer goes off, the look is tried again after
+30 seconds, then after twice as long each time. Set `BACKBOARD_DEPLOY_MINUTES` where a healthy deploy can be silent for
+longer than 15 minutes.
 
 A review bot that is still at work can open a thread any moment, so `threads` waits for it, in yellow,
 and is red only for threads that are open. No bot is named in the code or set up anywhere: one counts
@@ -96,12 +112,13 @@ What it cannot see:
   moves with the next report or read. The second look at a bot's comment is lost if Backboard restarts
   in those ten seconds, and is made up for in the same way.
 
-- A merge that deploys nothing reports nothing, so a step with `deployed` waits until someone looks.
-  Declare `done: []` for such a repository.
+- A merge that deploys nothing reports nothing, so a step with `deployed` ends up stuck. Declare
+  `done: []` for such a repository. Declaring the chain again that way also frees a step that is stuck.
 - With `deployed` and two deployers, the step counts as done if the first has succeeded before the
   second has recorded its deployment. Name the environment to be exact.
-- Nothing notices silence. If a deploy never reports, the step stays at "Merged, deploying" on
-  the screen and nothing is put on the owner.
+- Only a deploy has a time. A check or a review that never comes keeps its step waiting before the merge.
+- A step that merges in the seconds when a new Backboard process takes over from the old one has no
+  timer until the next report or read of its chain.
 - It reads at most 1,000 entries of any one list (the checks of a commit, the reviews, comments or
   review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
   unread and leaves the step where it stood, rather than judge it on part of the list.
@@ -270,7 +287,7 @@ At the top is the status of the chain as a whole (`src/lib/chain-status.ts`), re
 | Status | What it means |
 | --- | --- |
 | Not read yet | GitHub has not been read for every step. |
-| Blocked | Someone has to act: a check says no, or a merge or a deploy failed. |
+| Blocked | Someone has to act: a check says no, a merge or a deploy failed, or a deploy went silent. |
 | Waiting on checks | Not started, and a check is still running. |
 | Waiting for reviews | The same, when reviews are all it waits for. |
 | Ready to merge | Not started, and every step would go through as things stand, the later ones too. |
@@ -356,7 +373,7 @@ The merge chain needs two more things. Without them a chain is stored and shown,
      Pull request reviews, Pull request review threads, Statuses
 
    A report whose signature does not match the secret is turned away. Without a webhook the chain
-   still works, and moves only when someone presses **Check again**.
+   still works, and moves only when someone presses **Check again** or a deploy's time is up.
 
 `.env.example` lists every variable.
 
@@ -396,7 +413,8 @@ bun run build
 | `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
 | `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
-| `src/lib/later.ts` | The second look at a pull request, a moment after a bot commented on it. |
+| `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, and when a deploy has been silent for too long. |
+| `src/instrumentation.ts` | What runs when the server starts: it sets the timers for unfinished deploys again. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
