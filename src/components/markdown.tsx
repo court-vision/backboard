@@ -1,4 +1,4 @@
-import type { Element } from "hast";
+import type { Element, Root as Page } from "hast";
 import type { Root, RootContent, Text } from "mdast";
 import type { CSSProperties } from "react";
 import { MarkdownAsync, type Components, type Options } from "react-markdown";
@@ -105,19 +105,27 @@ export function Diagram({ drawing, source }: { drawing: Drawing | undefined; sou
   );
 }
 
-const isImage = (node: RootContent): boolean => node.type === "image" || (node.type === "link" && node.children.length > 0 && node.children.every(isImage));
-const isBlank = (node: RootContent): boolean => node.type === "text" && node.value.trim() === "";
+type Child = Element["children"][number];
+const isImage = (node: Child): boolean => node.type === "element" && (node.tagName === "img" || (node.tagName === "a" && node.children.length > 0 && node.children.every(isImage)));
+// The place a search result links to is an empty element (see foundHere).
+const isBlank = (node: Child): boolean => (node.type === "text" ? node.value.trim() === "" : node.type === "element" && node.tagName === "span" && node.children.every(isBlank));
 
 /**
  * Notes two things for the page: an image that has a link of the doc's own around it, as a link
- * cannot hold another, and a paragraph of nothing but images, which stand side by side.
+ * cannot hold another, and a paragraph of nothing but images, which stand side by side. It reads the
+ * page's elements and not markdown's, where a link and an image have more than one way to be written.
  */
 function placeImages() {
-  return (tree: Root) => {
-    visit(tree, (node, _index, parent) => {
-      if (node.type === "image" && parent?.type === "link") node.data = { ...node.data, hProperties: { dataLinked: true } };
-      if (node.type !== "paragraph" || !node.children.every((child) => isImage(child) || isBlank(child))) return;
-      if (node.children.filter(isImage).length > 1) node.data = { ...node.data, hProperties: { className: ["images"] } };
+  return (tree: Page) => {
+    visit(tree, "element", (node: Element) => {
+      if (node.tagName === "a") {
+        visit(node, "element", (inside: Element) => {
+          if (inside.tagName === "img") inside.properties.dataLinked = true;
+        });
+      }
+      if (node.tagName === "p" && node.children.filter(isImage).length > 1 && node.children.every((child) => isImage(child) || isBlank(child))) {
+        node.properties.className = ["images"];
+      }
     });
   };
 }
@@ -155,7 +163,7 @@ type Props = {
 /** Markdown as a thread wrote it, with its images, and its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
 export async function Markdown({ children, images = NO_IMAGES, anchors, found }: Props) {
   const drawings: Drawing[] = [];
-  const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings), placeImages];
+  const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings)];
   if (anchors?.size) plugins.push(headingIds(anchors));
   if (found !== undefined) plugins.unshift(foundHere(found));
   const components = {
@@ -165,5 +173,5 @@ export async function Markdown({ children, images = NO_IMAGES, anchors, found }:
       <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
     ),
   } as Components;
-  return <div className="md" data-words>{await MarkdownAsync({ children, remarkPlugins: plugins, components })}</div>;
+  return <div className="md" data-words>{await MarkdownAsync({ children, remarkPlugins: plugins, rehypePlugins: [placeImages], components })}</div>;
 }

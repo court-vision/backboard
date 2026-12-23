@@ -104,6 +104,9 @@ describe("the images a doc names", () => {
     expect(report).toContain(`The image on line 3 does not show: there is no image /image/${id} here. Call image`);
     expect(report).toContain('The image on line 5 does not show: the screen cannot open "/tmp/shot.png". Call image');
     expect(report).not.toContain("line 1");
+    // An image may give its address elsewhere in the doc.
+    expect(await imageReport(db, `![Here][shot]\n\n[shot]: /image/${here}`)).toBe("Its image shows.");
+    expect(await imageReport(db, `![Here](/image/${here})\n\n![Gone][shot]\n\n[shot]: /image/${id}`)).toContain("The image on line 3 does not show: there is no image");
   });
 });
 
@@ -124,14 +127,20 @@ describe("an image on the page", () => {
     const size = { width: 390, height: 844 };
     expect(await html(`${one} ${one}\n${one}`, size)).toContain('<p class="images">');
     expect(await html(`${one} [${one}](https://example.com)`, size)).toContain('<p class="images">');
+    expect(renderToStaticMarkup(await Markdown({ children: `${one} ${one}`, images: new Map([[id, size]]), found: 1 }))).toMatch(/<p class="images"><span id="[^"]+"><\/span><a /);
     expect(await html(one, size)).not.toContain('class="images"');
     expect(await html(`${one} and ${one}`, size)).not.toContain('class="images"');
   });
 
   test("a link around it stays the only link", async () => {
-    const linked = await html(`[![Mock](/image/${id})](https://example.com/mock)`, { width: 10, height: 10 });
-    expect(linked.match(/<a /g)).toHaveLength(1);
-    expect(linked).toContain('href="https://example.com/mock"');
+    const image = `![Mock](/image/${id})`;
+    const named = `\n\n[mock]: https://example.com/mock\n[shot]: /image/${id}`;
+    for (const link of [`[${image}](https://example.com/mock)`, `[${image}][mock]`, "[![Mock][shot]](https://example.com/mock)", `[**${image}** the mock](https://example.com/mock)`]) {
+      const linked = await html(link + named, { width: 10, height: 10 });
+      expect(linked.match(/<a /g)).toHaveLength(1);
+      expect(linked.match(/<img /g)).toHaveLength(1);
+      expect(linked).toContain('href="https://example.com/mock"');
+    }
   });
 
   test("one that is not here says so, and one at an outside address is left to the browser", async () => {

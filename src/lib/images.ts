@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { disableTypes, imageSize, types } from "image-size";
-import type { Image } from "mdast";
+import type { Definition } from "mdast";
 import { visit } from "unist-util-visit";
 
 import type { Db } from "./db";
@@ -111,9 +111,16 @@ export async function imageSizes(db: Db, ids: string[]): Promise<Map<string, Siz
 
 /** What a thread is told about the images in a doc it just saved, or null when the doc has none. */
 export async function imageReport(db: Db, markdown: string): Promise<string | null> {
+  const tree = docTree(markdown);
+  // An image may name its address elsewhere in the doc, ![words][name] and [name]: address. The first one with the name counts.
+  const named = new Map<string, string>();
+  visit(tree, "definition", (node: Definition) => {
+    if (!named.has(node.identifier)) named.set(node.identifier, node.url);
+  });
   const images: { url: string; line: number }[] = [];
-  visit(docTree(markdown), "image", (node: Image) => {
-    images.push({ url: node.url, line: node.position?.start.line ?? 0 });
+  visit(tree, (node) => {
+    if (node.type !== "image" && node.type !== "imageReference") return;
+    images.push({ url: node.type === "image" ? node.url : (named.get(node.identifier) ?? ""), line: node.position?.start.line ?? 0 });
   });
   if (images.length === 0) return null;
   const stored = await imageSizes(db, images.map(({ url }) => imageId(url)).filter((id) => id !== null));
