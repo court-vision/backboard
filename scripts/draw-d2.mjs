@@ -8,7 +8,8 @@ import path from "node:path";
 
 import { D2 } from "@d2lang/d2";
 
-// The type is the screen's: Geist, from the same package the page's fonts come from.
+// The type is the screen's: Geist. Only this script reads the geist package: the page gets the font
+// from next/font.
 const FONT_FILES = {
   fontRegular: "Geist-Regular.ttf",
   fontItalic: "Geist-Italic.ttf",
