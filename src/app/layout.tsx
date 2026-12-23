@@ -1,6 +1,8 @@
 import type { Metadata, Viewport } from "next";
 import { Chakra_Petch, Geist, Geist_Mono } from "next/font/google";
 
+import { Tooltip } from "@/from-frontend/components/desk/Tooltip";
+
 import "./globals.css";
 
 const body = Geist({ subsets: ["latin"], variable: "--font-body", display: "swap" });
@@ -19,7 +21,10 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${body.variable} ${mono.variable} ${wordmark.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <Tooltip className="tip" />
+      </body>
     </html>
   );
 }
