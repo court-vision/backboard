@@ -125,4 +125,25 @@ export const MIGRATIONS: Migration[] = [
       `alter table chain_steps add column due_at timestamptz`,
     ],
   },
+  {
+    name: "0007_images",
+    statements: [
+      // The images docs show. One is stored once, under an id made from its
+      // bytes, so what an id names never changes. No row owns an image: a doc
+      // names the ones it shows, and an earlier version of it may name others.
+      `create table images (
+         id        text primary key,
+         type      text not null,
+         width     integer not null,
+         height    integer not null,
+         bytes     integer not null,
+         data      bytea not null,
+         added_at  timestamptz not null default now(),
+         added_by  text
+       )`,
+      // An image is compressed as it is, so Postgres is told not to try. That
+      // also lets it read one piece of an image without reading the rest.
+      `alter table images alter column data set storage external`,
+    ],
+  },
 ];

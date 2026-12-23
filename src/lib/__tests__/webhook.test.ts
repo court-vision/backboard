@@ -2,10 +2,11 @@ import { createHmac } from "node:crypto";
 
 import { beforeEach, describe, expect, test } from "bun:test";
 
+import { bodyWithin } from "../body";
 import { declareChain, readChain, startChain } from "../chain";
 import type { Db } from "../db";
 import { setRow } from "../store";
-import { bodyWithin, handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
+import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
 import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
 
