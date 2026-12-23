@@ -3,11 +3,11 @@ import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chai
 import { chainStatus, waitsFor, type ChainState } from "@/lib/chain-status";
 import { FOUND_ID } from "@/lib/view";
 
+import { ChainButtons } from "./chain-buttons";
 import { ChainGraph, stepId } from "./chain-graph";
 import { Glyph, type Mark } from "./glyph";
 import { Ago, LocalTime } from "./local-time";
 import { FactLines, Lines, Size } from "./pull-facts";
-import { ViewFields } from "./searching";
 
 const STATE: Record<Exclude<StepState, "waiting">, string> = {
   pending: "Waits for the steps before it",
@@ -44,16 +44,6 @@ export const CHAIN_TONE: Record<ChainState, string> = {
 /** What a ready check says when the pull request was merged before the check was ever read. */
 const MERGED_UNREAD = "not read before the merge";
 
-const PROBLEMS: Record<string, string> = {
-  "no-token": "Nothing was done: BACKBOARD_GITHUB_TOKEN is not set on the server, so GitHub cannot be read.",
-  unread: "GitHub could not be read for every step. The steps it could not read are unchanged.",
-  "bad-token":
-    "GitHub turned the token away (401), so nothing was read. It has expired or was revoked: make a new one and set BACKBOARD_GITHUB_TOKEN.",
-  forbidden:
-    "GitHub refused a read (403), so some steps are unchanged. Either the token lacks access the chain needs (a classic token needs the repo and workflow scopes), or GitHub is holding requests back for a minute.",
-  gone: "Nothing was done: this row has no chain.",
-};
-
 type Props = {
   chain: Chain;
   /** Whether the server holds a GitHub token, so the chain can read and merge. */
@@ -62,7 +52,7 @@ type Props = {
   hasWebhook: boolean;
   /** The server's clock when it drew the page. */
   now: number;
-  /** What went wrong with the last button press, if anything. */
+  /** What went wrong with a button press that loaded the page again, if anything. */
   problem?: string;
   /** The step that answers the search best, by its place in the chain. */
   found?: number;
@@ -123,21 +113,19 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
         </span>
         <span className="grow" />
         {/* A finished chain has nothing left to merge. GitHub is only read again for one that finished before its details were kept. */}
-        {canRun && (!finished || facts.length < total) && (
-          <form className="acts" method="post" action="/api/chain">
-            <input type="hidden" name="row" value={chain.rowId} />
-            <ViewFields />
-            {!started && !finished && (
-              <button className={`btn${state === "blocked" ? "" : " pri"}`} type="submit" name="do" value="start">Merge chain</button>
-            )}
-            {started && !finished && (
-              <button className="btn" type="submit" name="do" value="stop">Stop</button>
-            )}
-            <button className="btn" type="submit" name="do" value="check">{finished ? "Read details" : "Check again"}</button>
-          </form>
-        )}
+        <ChainButtons
+          key={chain.rowId}
+          row={chain.rowId}
+          can={{
+            start: canRun && !started && !finished,
+            stop: canRun && started && !finished,
+            check: canRun && (!finished || facts.length < total),
+          }}
+          blocked={state === "blocked"}
+          finished={finished}
+          problem={problem}
+        />
       </div>
-      {problem && PROBLEMS[problem] && <p className="note" role="alert">{PROBLEMS[problem]}</p>}
 
       <ChainGraph chain={chain} name={name} />
 

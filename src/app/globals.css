@@ -224,6 +224,23 @@ mark {
   background: var(--sel);
   color: var(--ink);
 }
+/* A button that says when it is at work (components/chain-buttons.tsx): both labels sit in one place, and one shows. */
+.btn.two {
+  display: inline-grid;
+}
+.btn.two > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.btn.two > .off {
+  visibility: hidden;
+}
+.btn[aria-busy="true"] {
+  cursor: progress;
+}
 /* For a phone only: see the end of this file. */
 .only-m {
   display: none;
@@ -997,6 +1014,10 @@ a.row.sel:hover {
 }
 .blk-h + p {
   margin-top: 0;
+}
+.blk-h > .note {
+  flex: 0 0 100%;
+  margin: 2px 0 0;
 }
 .blk > p + .box,
 .blk > .box + p {

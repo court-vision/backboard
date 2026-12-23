@@ -10,6 +10,9 @@ import { viewFrom, viewParams } from "@/lib/view";
 
 // The screen's three buttons on a row's merge chain: start it, stop it, or read GitHub again.
 // The owner's moves on the row itself are in ../row.
+//
+// The screen sends a press from the page and asks for JSON: what went wrong, if anything. It draws
+// the chain again itself. A form that posted without the page's code is sent back to the row.
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -23,14 +26,16 @@ function problemOf(errors: string[]): string {
 
 export async function POST(request: Request) {
   const base = baseUrl(request);
+  const fromPage = (request.headers.get("accept") ?? "").includes("application/json");
   const user = await currentUser();
-  if (!user) return NextResponse.redirect(`${base}/sign-in`, 303);
+  if (!user) return fromPage ? new Response("Sign in first.", { status: 401 }) : NextResponse.redirect(`${base}/sign-in`, 303);
   if (fromAnotherSite(request, base)) return new Response("This form was not sent from Backboard.", { status: 403 });
 
   const form = await request.formData();
   const row = String(form.get("row") ?? "");
   const action = String(form.get("do") ?? "");
   const back = (problem?: string) => {
+    if (fromPage) return NextResponse.json({ problem });
     // The list stays as it was: narrowed or not, and with his search.
     const query = viewParams(viewFrom((name) => form.get(name)));
     if (problem) query.set("chain", problem);
