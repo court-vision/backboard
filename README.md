@@ -213,6 +213,12 @@ The look is plain on purpose: one type family, hairlines, and colour only where 
 A status is tinted by its word (On you, Done, and the idle ones: Later, Waiting, Not started) and
 always shown as the word a thread set. Light or dark follows the device.
 
+A tooltip is a plain `title`. One component on the page shows it in the screen's own box and keeps
+the browser's away. It is the tooltip of Court Vision's
+[frontend](https://github.com/court-vision/frontend), and no copy of it is kept here:
+`scripts/take-tooltip.ts` downloads it at the commit it names, before `bun run dev`, `build`,
+`typecheck` and `test`, and only when that commit is not here yet.
+
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:
 
@@ -386,7 +392,7 @@ bun run dev
 
 bun run lint
 bun run typecheck
-bun test src                 # runs on an in-memory Postgres, no database needed
+bun run test                 # runs on an in-memory Postgres, no database needed
 bun run build
 ```
 
@@ -425,6 +431,7 @@ bun run build
 | `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |
 | `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |
 | `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
+| `scripts/take-tooltip.ts` | Downloads the tooltip into `src/from-frontend`, which git ignores. |
 | `src/app/globals.css` | The whole look. |
 
 ## Not built yet
