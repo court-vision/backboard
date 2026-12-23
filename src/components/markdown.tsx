@@ -1,11 +1,13 @@
-import type { Element } from "hast";
+import type { Element, Root as Page } from "hast";
 import type { Root, RootContent, Text } from "mdast";
+import type { CSSProperties } from "react";
 import { MarkdownAsync, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { EXIT, visit } from "unist-util-visit";
 
 import type { Drawing } from "@/lib/d2";
 import { DIAGRAM_INDEX, DIAGRAM_TAG, remarkDiagrams, SHOWN } from "@/lib/diagrams";
+import { canShow, imageId, type Size } from "@/lib/images";
 import { FOUND_ID } from "@/lib/view";
 
 // A doc's own headings sit under the screen's headings, so they start one level down.
@@ -78,7 +80,7 @@ export function Diagram({ drawing, source }: { drawing: Drawing | undefined; sou
           alt="Diagram"
           width={width}
           height={height}
-          style={{ width: `clamp(${narrowest}px, var(--diagram-room) - 2px, ${full}px)` }}
+          style={{ width: `clamp(${narrowest}px, var(--room) - 2px, ${full}px)` }}
         />
       </figure>
     );
@@ -103,25 +105,73 @@ export function Diagram({ drawing, source }: { drawing: Drawing | undefined; sou
   );
 }
 
+type Child = Element["children"][number];
+const isImage = (node: Child): boolean => node.type === "element" && (node.tagName === "img" || (node.tagName === "a" && node.children.length > 0 && node.children.every(isImage)));
+// The place a search result links to is an empty element (see foundHere).
+const isBlank = (node: Child): boolean => (node.type === "text" ? node.value.trim() === "" : node.type === "element" && node.tagName === "span" && node.children.every(isBlank));
+
+/**
+ * Notes two things for the page: an image that has a link of the doc's own around it, as a link
+ * cannot hold another, and a paragraph of nothing but images, which stand side by side. It reads the
+ * page's elements and not markdown's, where a link and an image have more than one way to be written.
+ */
+function placeImages() {
+  return (tree: Page) => {
+    visit(tree, "element", (node: Element) => {
+      if (node.tagName === "a") {
+        visit(node, "element", (inside: Element) => {
+          if (inside.tagName === "img") inside.properties.dataLinked = true;
+        });
+      }
+      if (node.tagName === "p" && node.children.filter(isImage).length > 1 && node.children.every((child) => isImage(child) || isBlank(child))) {
+        node.properties.className = ["images"];
+      }
+    });
+  };
+}
+
+/**
+ * An image of the doc, and a link to the whole of it. How large it is shown is in globals.css, which
+ * works it out from the image's own size, so the page leaves room for it before it has loaded.
+ */
+function DocImage({ src, alt, title, linked, images }: { src: string; alt: string; title?: string; linked: boolean; images: ReadonlyMap<string, Size> }) {
+  if (!canShow(src, images)) return <span className="noimage">{alt || "An image"} (this image is not in Backboard)</span>;
+  const size = images.get(imageId(src) ?? "");
+  const style = size && ({ "--w": size.width, "--h": size.height } as CSSProperties);
+  // eslint-disable-next-line @next/next/no-img-element -- served as it was sent, to who is signed in; next/image would fetch it without the sign-in
+  const image = <img src={src} alt={alt} title={title} width={size?.width} height={size?.height} style={style} loading="lazy" />;
+  if (linked) return image;
+  return (
+    <a className="image" href={src} style={style} target="_blank" rel="noreferrer noopener" aria-label={`Open the whole image${alt ? `: ${alt}` : ""}`}>
+      {image}
+    </a>
+  );
+}
+
+const NO_IMAGES: ReadonlyMap<string, Size> = new Map();
+
 type Props = {
   children: string;
+  /** The size of each stored image the text shows, by its id. One that is not in here is not stored. */
+  images?: ReadonlyMap<string, Size>;
   /** Ids for headings, by the line each heading is on in `children`, counted from 1. */
   anchors?: ReadonlyMap<number, string>;
   /** The line of the piece that answers the search best, counted from 1. */
   found?: number;
 };
 
-/** Markdown as a thread wrote it, with its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
-export async function Markdown({ children, anchors, found }: Props) {
+/** Markdown as a thread wrote it, with its images, and its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
+export async function Markdown({ children, images = NO_IMAGES, anchors, found }: Props) {
   const drawings: Drawing[] = [];
   const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings)];
   if (anchors?.size) plugins.push(headingIds(anchors));
   if (found !== undefined) plugins.unshift(foundHere(found));
   const components = {
     ...COMPONENTS,
+    img: ({ src, alt, title, node }) => <DocImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} title={title} linked={node?.properties?.dataLinked === true} images={images} />,
     [DIAGRAM_TAG]: ({ node }: { node?: Element }) => (
       <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
     ),
   } as Components;
-  return <div className="md" data-words>{await MarkdownAsync({ children, remarkPlugins: plugins, components })}</div>;
+  return <div className="md" data-words>{await MarkdownAsync({ children, remarkPlugins: plugins, rehypePlugins: [placeImages], components })}</div>;
 }

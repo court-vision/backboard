@@ -8,6 +8,9 @@ import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { diagramReport } from "./diagrams";
 import { githubFromEnv, type GitHub } from "./github";
+import { baseUrl } from "./github-oauth";
+import { newPass, PASS_MINUTES } from "./image-pass";
+import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
 import { excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
 import {
@@ -29,7 +32,7 @@ import {
 import { MAX_QUERY } from "./view";
 
 /**
- * What Claude gets: seven calls and the text below. Backboard checks nothing a
+ * What Claude gets: eight calls and the text below. Backboard checks nothing a
  * thread writes in a row or a doc, so this text is the only thing that keeps
  * the rows and the fixed part of a doc in shape. The one thing it holds a
  * thread to is what the owner did from the screen (see ownerMove in store.ts). Change it with care: every
@@ -66,6 +69,13 @@ A fenced code block marked d2 is drawn on the screen as a diagram, from the D2 l
 - The screen gives every diagram its own look, light and dark, so leave colors, themes and fonts out. It is a picture: links, tooltips and icons do not show.
 - Keep it readable at the width of a doc: a dozen or so shapes, labels in the owner's words rather than names from the code, and "direction: down" for a long chain.
 - write and edit say whether each diagram drew. One that did not is shown as its source with D2's error, so fix it with edit. read returns a diagram as its source.
+
+Images
+A doc can show an image: a screenshot of what you built, the mocks the owner picks from, a chart, a GIF of something that moves. Call image and it says how: your shell sends the file, and the answer is the line to put in the doc.
+- Add one where the owner has to see something to judge it, or where the next thread has to. Crop it to what matters, and say what it shows in the words between the brackets: that is what search finds and what a thread reads.
+- Images in one paragraph stand side by side where there is room. A tall or a wide one is shown smaller, and a click opens it whole.
+- A path on your own machine does not show. write and edit say when an image in the doc does not.
+- read returns an image as its line in the doc. To see it, call image and fetch it.
 
 The merge chain
 When the work ends in pull requests, declare them with chain instead of listing them in the doc. A chain is a small graph of steps, and each step is one pull request with:
@@ -247,17 +257,35 @@ function foundReport(results: Result[], query: Query): string {
   ].join("\n");
 }
 
-async function saved(doc: Doc): Promise<string> {
+async function saved(db: Db, doc: Doc): Promise<string> {
   const bar = plan(doc);
-  const line = `The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`;
-  // The doc is saved whatever its diagrams do; this only tells the thread how they came out.
-  let diagrams: string | null = null;
-  try {
-    diagrams = await diagramReport(doc.body);
-  } catch (error) {
-    console.error("backboard connector: the diagram report failed", error);
+  const lines = [`The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`];
+  // The doc is saved whatever its diagrams and images do; this only tells the thread how they came out.
+  for (const report of [() => diagramReport(doc.body), () => imageReport(db, doc.body)]) {
+    try {
+      const said = await report();
+      if (said) lines.push(said);
+    } catch (error) {
+      console.error("backboard connector: a report on a saved doc failed", error);
+    }
   }
-  return diagrams ? `${line}\n${diagrams}` : line;
+  return lines.join("\n");
+}
+
+/** What a thread needs to send images from its shell, and to fetch them. */
+function imageHelp(base: string, pass: string): string {
+  const curl = `curl -sS --fail-with-body -H "Authorization: Bearer ${pass}"`;
+  return `To add an image to a doc, send the file from your shell (${IMAGE_KINDS}, ${MAX_IMAGE_MB} MB at most):
+
+${curl} --data-binary @shot.png ${base}/image
+
+The answer has the line to put in the doc with write or edit. Change its words to say what the image shows: ![What it shows](${imagePath("<id>")})
+
+To look at an image a doc has, save it and open the file:
+
+${curl} -o shot.png ${base}${imagePath("<id>")}
+
+This works for ${PASS_MINUTES} minutes, for as many images as you like. Then call image again. Keep the pass out of files and messages.`;
 }
 
 const BY = z
@@ -266,8 +294,13 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the seven calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
-export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGitHub: () => GitHub | null = () => githubFromEnv()): void {
+/** Registers the eight calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
+export function registerTools(
+  server: McpServer,
+  getDb: () => Promise<Db>,
+  getGitHub: () => GitHub | null = () => githubFromEnv(),
+  env: Record<string, string | undefined> = process.env,
+): void {
   server.registerTool(
     "tree",
     {
@@ -459,7 +492,7 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     async ({ row, body, if_version, by }) =>
       answer("write", async () => {
         const db = await getDb();
-        return await saved(await writeDoc(db, { row, body, ifVersion: if_version, by }));
+        return await saved(db, await writeDoc(db, { row, body, ifVersion: if_version, by }));
       }),
   );
 
@@ -483,7 +516,24 @@ export function registerTools(server: McpServer, getDb: () => Promise<Db>, getGi
     async ({ row, old, new: replacement, by }) =>
       answer("edit", async () => {
         const db = await getDb();
-        return await saved(await editDoc(db, { row, old, new: replacement, by }));
+        return await saved(db, await editDoc(db, { row, old, new: replacement, by }));
+      }),
+  );
+
+  server.registerTool(
+    "image",
+    {
+      title: "Add or fetch images",
+      description: `Put an image in a row's doc, such as a screenshot, a mock, a chart or a GIF, or look at one that is there. A doc shows an image as ![what it shows](${imagePath("<id>")}). The file does not go through this call: it gives you a short-lived pass and the two commands to run in your shell, one that sends a file and answers with the line for the doc, one that saves an image to a file you can open.`,
+      inputSchema: z.object({ by: BY }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ by }, context) =>
+      answer("image", async () => {
+        const pass = newPass(by?.trim() || null, env);
+        if (!pass) throw new ConfigError("BACKBOARD_CONNECTOR_TOKEN is not set.");
+        const request = context.http?.req;
+        return imageHelp(request ? baseUrl(request, env) : (env.BACKBOARD_URL ?? ""), pass);
       }),
   );
 
@@ -598,8 +648,8 @@ export function createConnector(
   env: Record<string, string | undefined> = process.env,
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
-  const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub), {
-    serverInfo: { name: "backboard", version: "0.10.0" },
+  const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
+    serverInfo: { name: "backboard", version: "0.11.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

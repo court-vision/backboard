@@ -18,7 +18,8 @@ nothing about Court Vision.
   because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
   total. Everything else in a doc is free text: rules, lessons, design notes.
 - A fenced code block marked `d2` in a doc is drawn as a **diagram** (see "Diagrams" under The
-  screen). Everything else in a doc is shown as the markdown a thread wrote.
+  screen). A doc shows **images** too (see "Images" there). Everything else in a doc is shown as the
+  markdown a thread wrote.
 - A thread **reads** its row's doc and the doc of every row above it, so a rule written once on a
   top row reaches every thread under it.
 - A thread **writes** to its own row and to its parent.
@@ -124,7 +125,7 @@ What it cannot see:
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with seven calls:
+The connector is an MCP server at `/api/mcp` with eight calls:
 
 | Call | What it does |
 | --- | --- |
@@ -134,6 +135,7 @@ The connector is an MCP server at `/api/mcp` with seven calls:
 | `set` | Creates a row, or changes the fields passed: status, what it waits on, what is on the owner, its place. |
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
 | `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
+| `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
 | `chain` | Declares a row's merge chain, replacing the one it had. An empty list removes it. |
 
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
@@ -255,6 +257,31 @@ anything, as with raw HTML in a doc.
   already seen is not drawn again until its diagram changes or the server restarts; a page whose
   diagrams are new waits about half a second for them. A drawing that takes longer than 15 seconds
   is given up, and the process with it.
+
+### Images
+
+A doc shows an image the way markdown does, `![what it shows](/image/<id>)`: a screenshot, a mock, a
+chart, a GIF. The images are kept in Backboard's own database, so there is nothing more to set up.
+
+- **How a thread adds one** (`src/lib/image-pass.ts`, `src/app/image`): an image cannot go through a
+  call of the connector, because Claude would have to write out every byte of it. So the `image` call
+  answers with a pass and a `curl` command. The thread's shell sends the file with it, and gets back
+  the line for the doc. The same pass fetches an image, so a thread can look at one another thread
+  put there. A pass works for 30 minutes and for images only. It is signed with a key made from the
+  connector's token. The shell has to be able to reach Backboard's address: a Claude Code
+  environment that limits its network has to allow the host.
+- **Who can see one:** who is signed in, and a thread with a pass. Nobody else, link or no link.
+- **What it takes** (`src/lib/images.ts`): PNG, JPEG, GIF and WebP, up to 10 MB, told by their bytes
+  and not by their name. SVG is turned away, because one opened by itself can run code. For a drawing,
+  there is `d2`.
+- **Size** (`.md img` in `src/app/globals.css`): never larger than the image is, up to the pane's
+  width, and 640 pixels high at most. A click opens the whole image in a new tab. Images in a
+  paragraph of their own stand side by side while each has 240 pixels, and wrap past that.
+- **One that is not there** shows its words and says so, and `write` and `edit` tell the thread which
+  line it is on. An image at an outside address (`https://...`) is loaded from there by the browser.
+- **Cost:** an image is stored once, however often it is sent or shown, and a browser asks for it
+  once. The server passes it on in pieces of 256 KB, so a page of large ones does not fill its
+  memory. Nothing deletes an image, as with the versions of a doc.
 
 ### What you can change from the screen
 
@@ -404,7 +431,9 @@ bun run build
 | `src/lib/search-text.ts`, `src/app/api/text` | The text a search looks in, read from the database, and sending a tab the part it does not have. |
 | `src/lib/text-copy.ts` | A tab's copy of that text, and its index. |
 | `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
+| `src/lib/images.ts`, `src/app/image` | The images docs show: storing one, sending it to a browser or a shell, and which images of a doc are there. |
+| `src/lib/image-pass.ts` | The pass a thread's shell sends and fetches images with. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The eight calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/chain-status.ts` | Where a chain stands as a whole, and how each step of it is drawn. |
@@ -417,6 +446,7 @@ bun run build
 | `src/lib/sort.ts` | The orders the list can be in. |
 | `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
 | `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
+| `src/lib/body.ts` | Reading what a request sends, up to a limit. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, and when a deploy has been silent for too long. |
 | `src/instrumentation.ts` | What runs when the server starts: it sets the timers for unfinished deploys again. |

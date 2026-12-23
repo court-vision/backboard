@@ -18,11 +18,13 @@ export function isDiagram(lang: string | null | undefined): boolean {
   return lang?.trim().toLowerCase() === "d2";
 }
 
+/** A doc as markdown reads it, with the parts of GitHub's markdown the screen shows. */
+export const docTree = (markdown: string): Root => unified().use(remarkParse).use(remarkGfm).parse(markdown);
+
 /** The diagrams in a doc, in order, as markdown reads it (a fence in a list or a quote counts too). */
 export function diagramBlocks(markdown: string): Block[] {
-  const tree = unified().use(remarkParse).use(remarkGfm).parse(markdown);
   const blocks: Block[] = [];
-  visit(tree, "code", (node: Code) => {
+  visit(docTree(markdown), "code", (node: Code) => {
     if (isDiagram(node.lang) && node.position) blocks.push({ source: node.value, line: node.position.start.line });
   });
   return blocks;

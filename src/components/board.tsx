@@ -7,6 +7,7 @@ import { chainStatus } from "@/lib/chain-status";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
+import { imageIds, imageSizes, type Size } from "@/lib/images";
 import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, type Place, type Result } from "@/lib/search";
@@ -72,6 +73,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   let chains: Map<string, Chain>;
   let shown: Doc | null = null;
   let versions: Versions = [];
+  let images: ReadonlyMap<string, Size> = new Map();
   let results: Result[] = [];
   let missing = false;
   const mark = liveMark(); // taken before the rows are read: see lib/live
@@ -96,6 +98,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
       if (version !== undefined && open.doc && version !== open.doc.version) {
         shown = (await docAt(db, open.row.id, version)) ?? open.doc;
       }
+      if (shown) images = await imageSizes(db, imageIds(shown.body));
     }
   } catch (error) {
     if (error instanceof ConfigError) {
@@ -164,7 +167,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
         }
       >
         {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} images={images} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -373,6 +376,7 @@ function Detail({
   chainProblem,
   shown,
   versions,
+  images,
   found,
   rowChanged,
   listHidden,
@@ -383,6 +387,8 @@ function Detail({
   chainProblem?: string;
   shown: Doc | null;
   versions: Versions;
+  /** The stored images the doc shows, by id. */
+  images: ReadonlyMap<string, Size>;
   /** The place in this row that answers the search best. It gets the id a result links to. */
   found?: Place;
   rowChanged: boolean;
@@ -532,7 +538,7 @@ function Detail({
                 </>
               )}
             </div>
-            {parts.plan ? <Markdown found={foundAt("plan")}>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
+            {parts.plan ? <Markdown images={images} found={foundAt("plan")}>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
           </section>
         )}
 
@@ -551,7 +557,7 @@ function Detail({
               </nav>
             )}
             {parts?.rest && (
-              <Markdown anchors={anchors} found={foundAt("doc")}>
+              <Markdown images={images} anchors={anchors} found={foundAt("doc")}>
                 {parts.rest}
               </Markdown>
             )}
