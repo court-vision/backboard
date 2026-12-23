@@ -16,8 +16,7 @@ nothing about Court Vision.
   to any depth.
 - A **doc** is markdown a thread writes however the work needs. One section has a fixed form,
   because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
-  total. Everything else in a doc is free text: rules, lessons, design notes. (A `## PR chain`
-  list in a doc written before the merge chain existed is still shown as written.)
+  total. Everything else in a doc is free text: rules, lessons, design notes.
 - A fenced code block marked `d2` in a doc is drawn as a **diagram** (see "Diagrams" under The
   screen). Everything else in a doc is shown as the markdown a thread wrote.
 - A thread **reads** its row's doc and the doc of every row above it, so a rule written once on a
