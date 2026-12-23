@@ -32,6 +32,29 @@ export function signedBy(secret: string, body: string, signature: string | null)
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
+/**
+ * The body of a request, or null once it is longer than `max` bytes. The body has to be read before
+ * its signature can be checked, so anyone can send one. It is counted as it arrives and let go at the
+ * limit, because a request may give a wrong length or none.
+ */
+export async function bodyWithin(request: Request, max: number): Promise<string | null> {
+  if (Number(request.headers.get("content-length") ?? 0) > max) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return Buffer.concat(chunks).toString("utf8");
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+}
+
 type Payload = {
   repository?: { full_name?: unknown };
   pull_request?: { number?: unknown };
