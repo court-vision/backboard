@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { declareChain, readChain, startChain } from "../chain";
 import type { Db } from "../db";
 import { setRow } from "../store";
-import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
+import { bodyWithin, handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
 import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
 
@@ -27,6 +27,51 @@ describe("the signature", () => {
     expect(signedBy(SECRET, body, sign(body).replace("sha256=", "sha1="))).toBe(false);
     expect(signedBy(SECRET, body, "sha256=zz")).toBe(false);
     expect(signedBy(SECRET, body, null)).toBe(false);
+  });
+});
+
+describe("the size of a report", () => {
+  const url = "https://backboard.example.com/api/github/webhook";
+  const post = (body: BodyInit | null, headers: Record<string, string> = {}) => new Request(url, { method: "POST", body, headers });
+
+  test("a body up to the limit is read whole", async () => {
+    expect(await bodyWithin(post("12345"), 5)).toBe("12345");
+    expect(await bodyWithin(post(null), 5)).toBe("");
+  });
+
+  test("a character cut in two on the way arrives whole", async () => {
+    const bytes = new TextEncoder().encode("a 👀 b");
+    const parts = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 4));
+        controller.enqueue(bytes.slice(4));
+        controller.close();
+      },
+    });
+    expect(await bodyWithin(post(parts), 100)).toBe("a 👀 b");
+  });
+
+  test("a body that says it is too long is not read", async () => {
+    const request = post("123456", { "content-length": "6" });
+    expect(await bodyWithin(request, 5)).toBeNull();
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  test("a body that never says how long it is, is let go at the limit", async () => {
+    let sent = 0;
+    let letGo = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1_000;
+        controller.enqueue(new Uint8Array(1_000));
+      },
+      cancel() {
+        letGo = true;
+      },
+    });
+    expect(await bodyWithin(post(endless), 10_000)).toBeNull();
+    expect(letGo).toBe(true);
+    expect(sent).toBeLessThan(20_000);
   });
 });
 
