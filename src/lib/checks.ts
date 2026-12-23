@@ -99,14 +99,17 @@ export type CiFacts = {
   busyApps: string[];
 };
 export type Review = { login: string; state: string; at?: string };
-/** `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it. */
-export type Deployment = { environment: string; state: string; at?: string };
+/**
+ * `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it.
+ * `saidAt` is when GitHub was last told how it stands.
+ */
+export type Deployment = { environment: string; state: string; at?: string; saidAt?: string };
 
 /** GitHub writes a bot's login as "name[bot]". People leave the ending off, so compare without it. */
 export const sameLogin = (a: string, b: string) => bare(a) === bare(b);
 const bare = (login: string) => login.trim().toLowerCase().replace(/\[bot\]$/, "");
 
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const names = (list: string[], max = 3) =>
   list.length <= max ? list.join(", ") : `${list.slice(0, max).join(", ")} and ${list.length - max} more`;
 
@@ -149,8 +152,8 @@ export function threadsVerdict(open: number, reviewing: string[]): Verdict {
   return { ...base, state: "met", note: "none open" };
 }
 
-export function deployedVerdict(check: string, environment: string | null, deployments: Deployment[]): Verdict {
-  const base = { check, label: environment ? `Deploy to ${environment}` : "Deploy" };
+/** The deployments a check counts: the newest in each environment, or in the one it names. */
+function countedDeployments(environment: string | null, deployments: Deployment[]): Deployment[] {
   // A commit can be deployed to one environment more than once (a redeploy after a failure). The newest stands.
   const newest = new Map<string, Deployment>();
   for (const deployment of deployments) {
@@ -158,21 +161,43 @@ export function deployedVerdict(check: string, environment: string | null, deplo
     const seen = newest.get(key);
     if (!seen || (deployment.at !== undefined && seen.at !== undefined && deployment.at > seen.at)) newest.set(key, deployment);
   }
-  const counted = [...newest.entries()]
+  return [...newest.entries()]
     .filter(([key]) => environment === null || key === environment.trim().toLowerCase())
     .map(([, deployment]) => deployment);
+}
+
+const deployFailed = (deployment: Deployment) => deployment.state === "failure" || deployment.state === "error";
+// "inactive" is what a deployment becomes once a later one replaces it: it did go live.
+const deployLive = (deployment: Deployment) => deployment.state === "success" || deployment.state === "inactive";
+
+export function deployedVerdict(check: string, environment: string | null, deployments: Deployment[]): Verdict {
+  const base = { check, label: environment ? `Deploy to ${environment}` : "Deploy" };
+  const counted = countedDeployments(environment, deployments);
   if (counted.length === 0) {
     return { ...base, state: "waiting", note: environment ? "GitHub has no deployment there for the merge commit yet" : "GitHub has no deployment for the merge commit yet" };
   }
   const where = (list: Deployment[]) => names([...new Set(list.map((deployment) => deployment.environment))]);
-  const bad = counted.filter((deployment) => deployment.state === "failure" || deployment.state === "error");
+  const bad = counted.filter(deployFailed);
   if (bad.length) return { ...base, state: "failed", note: `failed in ${where(bad)}` };
-  // "inactive" is what a deployment becomes once a later one replaces it: it did go live.
-  const live = counted.filter((deployment) => deployment.state === "success" || deployment.state === "inactive");
+  const live = counted.filter(deployLive);
   if (live.length === counted.length) return { ...base, state: "met", note: `live in ${where(counted)}` };
   const running = counted.filter((deployment) => !live.includes(deployment));
   return { ...base, state: "waiting", note: `in progress in ${where(running)}` };
 }
+
+/**
+ * Since when a deploy that has not finished has been silent: the last thing
+ * GitHub was told of it, or the merge when it was told nothing. With more than
+ * one still running, the one that has been silent longest says it.
+ */
+export function silentSince(environment: string | null, deployments: Deployment[], mergedAt: string): string {
+  const running = countedDeployments(environment, deployments).filter((deployment) => !deployLive(deployment) && !deployFailed(deployment));
+  const said = running.map((deployment) => later(deployment.saidAt ?? deployment.at ?? mergedAt, mergedAt));
+  return said.length ? said.reduce(earlier) : mergedAt;
+}
+
+const earlier = (a: string, b: string) => (Date.parse(a) <= Date.parse(b) ? a : b);
+const later = (a: string, b: string) => (Date.parse(a) >= Date.parse(b) ? a : b);
 
 /** The name the screen gives a declared check, before or after it has been read. */
 export function checkLabel(text: string): string {

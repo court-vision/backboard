@@ -853,12 +853,13 @@ describe("what the screen says of a pull request", () => {
     await advance(db, gh, "work");
     expect(await step("api")).toMatchObject({ state: "merged", facts: { reviewers: [{ login: "coderabbitai", open: 1, resolved: 0 }] } });
     expect((await step("api")).facts?.mergedAt).toBeString();
-    pull.about = { ...pull.about, mergedAt: "2026-12-14T07:02:11Z" }; // GitHub's own time
+    const mergedAt = new Date(Date.now() - 2_000).toISOString(); // GitHub's own time
+    pull.about = { ...pull.about, mergedAt };
     pull.threads = [{ by: "coderabbitai", resolved: true }];
     await advance(db, gh, "work");
     expect(await step("api")).toMatchObject({
       state: "merged",
-      facts: { mergedAt: "2026-12-14T07:02:11Z", reviewers: [{ login: "coderabbitai", open: 0, resolved: 1 }] },
+      facts: { mergedAt, reviewers: [{ login: "coderabbitai", open: 0, resolved: 1 }] },
     });
   });
 

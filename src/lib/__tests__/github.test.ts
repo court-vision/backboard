@@ -213,15 +213,15 @@ describe("the GitHub client", () => {
       [`GET ${R}/deployments?sha=m1&per_page=100&page=1`]: {
         body: [{ id: 7, environment: "court-vision / production", created_at: "2026-12-14T07:03:40Z" }, { id: 8, environment: "Preview" }],
       },
-      [`GET ${R}/deployments/7/statuses?per_page=1`]: { body: [{ state: "success" }] },
+      [`GET ${R}/deployments/7/statuses?per_page=1`]: { body: [{ state: "success", created_at: "2026-12-14T07:05:20Z" }] },
       [`GET ${R}/deployments/8/statuses?per_page=1`]: { body: [] },
     });
     expect(await github.reviews("court-vision/backend", 226)).toEqual([{ login: "coderabbitai[bot]", state: "COMMENTED", at: "2026-12-14T07:01:00Z" }]);
     expect(await github.reactions("court-vision/backend", 226)).toEqual([{ login: "reviewer-a[bot]", content: "eyes", at: "2026-12-14T07:00:10Z" }]);
     expect(await github.commenters("court-vision/backend", 226)).toEqual(["a", "b"]);
     expect(await github.deployments("court-vision/backend", "m1")).toEqual([
-      { environment: "court-vision / production", state: "success", at: "2026-12-14T07:03:40Z" },
-      { environment: "Preview", state: "pending", at: undefined },
+      { environment: "court-vision / production", state: "success", at: "2026-12-14T07:03:40Z", saidAt: "2026-12-14T07:05:20Z" },
+      { environment: "Preview", state: "pending", at: undefined, saidAt: undefined },
     ]);
   });
 

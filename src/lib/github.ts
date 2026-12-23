@@ -333,8 +333,8 @@ export function githubClient(
       return Promise.all(
         list.map(async (deployment) => {
           // Statuses come newest first, so the first one is where the deployment stands.
-          const [newest] = await get<{ state: string }[]>(`${repoPath(repo)}/deployments/${deployment.id}/statuses?per_page=1`);
-          return { environment: deployment.environment, state: newest?.state ?? "pending", at: deployment.created_at };
+          const [newest] = await get<{ state: string; created_at?: string }[]>(`${repoPath(repo)}/deployments/${deployment.id}/statuses?per_page=1`);
+          return { environment: deployment.environment, state: newest?.state ?? "pending", at: deployment.created_at, saidAt: newest?.created_at };
         }),
       );
     },

@@ -17,3 +17,10 @@ test("one look for all the reports about a pull request in that moment, and one 
   await nap(40);
   expect(seen).toContain("third");
 });
+
+test("a time further off than a timer can hold does not go off at once", async () => {
+  let went = false;
+  later("a#3", async () => void (went = true), 2 ** 40);
+  await nap(30);
+  expect(went).toBe(false);
+});

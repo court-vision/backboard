@@ -25,6 +25,7 @@ const step = (key: string, input: Partial<Step> = {}): Step => ({
   headSha: null,
   mergeSha: null,
   checkedAt: "2026-12-22T04:00:00Z",
+  dueAt: null,
   seq: 1,
   ...input,
 });

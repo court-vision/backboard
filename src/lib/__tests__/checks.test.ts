@@ -9,6 +9,7 @@ import {
   parseCheck,
   reviewedVerdict,
   sameLogin,
+  silentSince,
   threadsVerdict,
 } from "../checks";
 
@@ -117,6 +118,20 @@ describe("what a check says", () => {
     expect(deployedVerdict("deployed", null, both)).toMatchObject({ state: "waiting", note: "in progress in Preview" });
     expect(deployedVerdict("deployed:production", "production", both)).toMatchObject({ state: "met", label: "Deploy to production" });
     expect(deployedVerdict("deployed:staging", "staging", both)).toMatchObject({ state: "waiting" });
+  });
+
+  test("a deploy is silent since the last word on it, or since the merge when there is none", () => {
+    const merged = "2026-12-14T07:03:00Z";
+    expect(silentSince(null, [], merged)).toBe(merged);
+    const queued = { environment: "Production", state: "pending", at: "2026-12-14T07:04:00Z" };
+    expect(silentSince(null, [queued], merged)).toBe(queued.at);
+    const building = { ...queued, state: "in_progress", saidAt: "2026-12-14T07:06:00Z" };
+    expect(silentSince(null, [building], merged)).toBe(building.saidAt);
+    // One that finished says nothing about the one that has not, and of two still going the quieter one counts.
+    const live = { environment: "Docs", state: "success", saidAt: "2026-12-14T07:09:00Z" };
+    const slow = { environment: "Preview", state: "in_progress", saidAt: "2026-12-14T07:08:00Z" };
+    expect(silentSince(null, [building, live, slow], merged)).toBe(building.saidAt);
+    expect(silentSince("preview", [building, live, slow], merged)).toBe(slow.saidAt);
   });
 
   test("a redeploy to the same environment replaces the deployment before it", () => {

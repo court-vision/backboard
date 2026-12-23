@@ -4,6 +4,7 @@ import {
   CHECK_AFTER,
   CheckError,
   ciVerdict,
+  count,
   DEFAULT_DONE,
   DEFAULT_READY,
   deployedVerdict,
@@ -11,6 +12,7 @@ import {
   parseCheck,
   reviewedVerdict,
   sameLogin,
+  silentSince,
   threadsVerdict,
   type CiFacts,
   type Review,
@@ -19,6 +21,7 @@ import {
 import type { Db, Sql } from "./db";
 import { isBot, onlyCommented, reviewersOf, reviewingBots, type PullFacts, type Reaction, type Thread } from "./facts";
 import { GitHubError, type GitHub, type Pull } from "./github";
+import { later } from "./later";
 import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
 import { summaryOf } from "./summary";
@@ -29,10 +32,16 @@ import { summaryOf } from "./summary";
  * checks pass, and counts as done once its done checks pass.
  *
  * A thread declares the chain. The owner starts it from the screen. After
- * that nothing here runs on a timer: `advance` is called when GitHub reports
- * something (a webhook) or when the owner presses a button, reads the facts
- * again, and merges whatever became ready. Where the chain stands is kept in
- * the table, so a restart loses nothing.
+ * that `advance` is called when GitHub reports something (a webhook) or when
+ * the owner presses a button. It reads the facts again and merges whatever
+ * became ready. Where the chain stands is kept in the table, so a restart
+ * loses nothing.
+ *
+ * One thing makes no report: a deploy that never finishes, or one GitHub is
+ * never told of. So a step that waits for its deploy has a time (`dueAt`) by
+ * which it should have been heard of, and one timer for it (`watchDeploys`).
+ * Then GitHub is asked once, and a deploy that is still silent is put on the
+ * owner.
  */
 
 export type StepState =
@@ -42,6 +51,7 @@ export type StepState =
   | "ready" // every ready check passed; merges once the chain is started
   | "merging"
   | "merged" // merged; a done check has not passed yet
+  | "stuck" // merged, and its deploy has been silent for too long; a late report still moves it on
   | "done"
   | "failed"; // the merge was refused, a done check failed, or the pull request is gone
 
@@ -77,6 +87,8 @@ export type Step = {
   headSha: string | null;
   mergeSha: string | null;
   checkedAt: string | null;
+  /** On a merged step that waits for its deploy: when the deploy will have been silent for too long. */
+  dueAt: string | null;
   /** Goes up on every write of the step. */
   seq: number;
 };
@@ -108,6 +120,14 @@ const ON_YOU_PREFIX = CHAIN_ON_YOU_PREFIX;
 // A step stays "merging" only for the length of one call to GitHub. If the process died in between,
 // the claim is given up after this long so the step can be looked at again.
 const MERGE_CLAIM_SECONDS = 120;
+const DEPLOY_MINUTES = 15;
+
+/** How many minutes a deploy may be silent before its step is stuck. The host can set it, since only the host knows how long its deploys take. */
+export function deployMinutes(env: Record<string, string | undefined> = process.env): number {
+  const set = Number(env.BACKBOARD_DEPLOY_MINUTES);
+  return Number.isFinite(set) && set > 0 ? set : DEPLOY_MINUTES;
+}
+const dueFrom = (since: number) => new Date(since + deployMinutes() * 60_000).toISOString();
 
 type StepRecord = {
   row_id: string;
@@ -129,6 +149,7 @@ type StepRecord = {
   head_sha: string | null;
   merge_sha: string | null;
   checked_at: Date | string | null;
+  due_at: Date | string | null;
   seq: number;
 };
 
@@ -159,6 +180,7 @@ function toStep(r: StepRecord): Step {
     headSha: r.head_sha,
     mergeSha: r.merge_sha,
     checkedAt: r.checked_at === null ? null : new Date(r.checked_at).toISOString(),
+    dueAt: r.due_at === null ? null : new Date(r.due_at).toISOString(),
     seq: Number(r.seq),
   };
 }
@@ -342,8 +364,8 @@ export async function declareChain(
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
       const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
-        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb)`,
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts, due_at)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb, $20)`,
         [
           input.row,
           step.key,
@@ -365,6 +387,7 @@ export async function declareChain(
           same ? old.title : null,
           same ? old.summary : null,
           same && old.facts ? JSON.stringify(old.facts) : null,
+          reopened ? dueFrom(Date.now()) : same ? old.dueAt : null,
         ],
       );
     }
@@ -406,7 +429,8 @@ export async function stopChain(db: Db, rowId: string): Promise<void> {
 
 /* ---- reading GitHub and moving the chain ------------------------------- */
 
-type Outcome = Pick<Step, "state" | "note" | "checks" | "headSha" | "mergeSha">;
+/** `dueAt` comes with the state "merged" and with no other. */
+type Outcome = Pick<Step, "state" | "note" | "checks" | "headSha" | "mergeSha"> & { dueAt?: string | null };
 
 /**
  * One read of everything GitHub has on a pull request. A part that could not
@@ -525,19 +549,30 @@ function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: strin
 const saidBeforeMerge = (verdict: Verdict) =>
   verdict.check !== "merged" && verdict.check !== CHECK_AFTER && parseCheck(verdict.check).name !== "deployed";
 
-async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, mergeSha: string | null, ready: Verdict[]): Promise<Outcome> {
+/** Where a merged step stands while its deploy is not finished: waiting for it, or stuck once GitHub has had nothing new on it for too long. */
+function deploying(waiting: string, since: string): Pick<Outcome, "state" | "note" | "dueAt"> {
+  const dueAt = dueFrom(Date.parse(since));
+  if (Date.now() < Date.parse(dueAt)) return { state: "merged", note: waiting, dueAt };
+  return { state: "stuck", note: `${waiting}, and nothing new has come in for ${count(deployMinutes(), "minute")}` };
+}
+
+type Landed = { headSha: string | null; mergeSha: string | null; mergedAt: string };
+
+async function doneOutcome(gh: GitHub, step: Step, { headSha, mergeSha, mergedAt }: Landed, ready: Verdict[]): Promise<Outcome> {
   const verdicts: Verdict[] = [
     ...ready.filter(saidBeforeMerge),
     { check: "merged", label: "Merged", state: "met", note: mergeSha ? mergeSha.slice(0, 7) : "yes" },
   ];
+  const silent: string[] = []; // since when each deploy that is not finished has been silent
   for (const text of step.done) {
     const check = parseCheck(text);
     if (check.name === "deployed") {
-      verdicts.push(
-        mergeSha
-          ? deployedVerdict(text, check.arg, await gh.deployments(step.repo, mergeSha))
-          : { check: text, label: "Deploy", state: "waiting", note: "GitHub has not named the merge commit yet" },
-      );
+      const deployments = mergeSha ? await gh.deployments(step.repo, mergeSha) : [];
+      const verdict: Verdict = mergeSha
+        ? deployedVerdict(text, check.arg, deployments)
+        : { check: text, label: "Deploy", state: "waiting", note: "GitHub has not named the merge commit yet" };
+      verdicts.push(verdict);
+      if (verdict.state === "waiting") silent.push(silentSince(check.arg, deployments, mergedAt));
     }
   }
   const base = { checks: verdicts, headSha, mergeSha };
@@ -546,7 +581,8 @@ async function doneOutcome(gh: GitHub, step: Step, headSha: string | null, merge
   const failed = notes(after, "failed");
   if (failed) return { ...base, state: "failed", note: failed };
   const waiting = notes(after, "waiting");
-  if (waiting) return { ...base, state: "merged", note: waiting };
+  // With more than one deploy, the one that has been silent longest is the one that is stuck.
+  if (waiting) return { ...base, ...deploying(waiting, silent.sort((a, b) => Date.parse(a) - Date.parse(b))[0]) };
   return { ...base, state: "done", note: null };
 }
 
@@ -580,6 +616,7 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
             title = case when $11::boolean then $12 else title end,
             summary = case when $11::boolean then $13 else summary end,
             facts = case when $11::boolean then $14::jsonb else facts end,
+            due_at = $15,
             seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $8
         and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
@@ -599,6 +636,7 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
       said?.title ?? null,
       said?.summary ?? null,
       said?.facts ? JSON.stringify(said.facts) : null,
+      outcome.dueAt ?? null,
     ],
   );
   if (written.length === 0) return false;
@@ -619,7 +657,7 @@ async function claim(sql: Sql, step: Step): Promise<number | null> {
     `update chain_steps
         set state = 'merging', checked_at = now(), seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $3
-        and state not in ('merged', 'done')
+        and state not in ('merged', 'stuck', 'done')
         and (state <> 'merging' or checked_at < now() - make_interval(secs => $4))
         and exists (select 1 from rows where id = $1 and chain_started_at is not null)
       returning seq`,
@@ -653,7 +691,8 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
     } else if (pull.merged) {
       settled = true;
       said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
-      outcome = await doneOutcome(gh, step, pull.headSha, pull.mergeSha, step.checks);
+      const mergedAt = pull.about.mergedAt ?? new Date().toISOString();
+      outcome = await doneOutcome(gh, step, { headSha: pull.headSha, mergeSha: pull.mergeSha, mergedAt }, step.checks);
     } else if (pull.state === "closed") {
       said = saidBy(pull, factsFrom(step, pull, await readAll(gh, step, pull.headSha)));
       outcome = { state: "failed", note: "closed without being merged", checks: [], headSha: pull.headSha, mergeSha: null };
@@ -683,12 +722,20 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
           if (merge.ok) {
             result.merged.push(prName(step));
             // GitHub's own time for the merge comes with the next read. This one is seconds off at most.
-            if (said.facts) said.facts = { ...said.facts, mergedAt: new Date().toISOString() };
-            outcome = await doneOutcome(gh, step, pull.headSha, merge.sha, verdicts).catch((error) => {
+            const landed = { headSha: pull.headSha, mergeSha: merge.sha, mergedAt: new Date().toISOString() };
+            if (said.facts) said.facts = { ...said.facts, mergedAt: landed.mergedAt };
+            outcome = await doneOutcome(gh, step, landed, verdicts).catch((error) => {
               // The merge landed. If the deploy cannot be read just now, say so and let the next report finish it.
               if (!(error instanceof GitHubError)) throw error;
               const merged: Verdict = { check: "merged", label: "Merged", state: "met", note: merge.sha.slice(0, 7) };
-              return { state: "merged", note: error.message, checks: [...verdicts, merged], headSha: pull.headSha, mergeSha: merge.sha } satisfies Outcome;
+              return {
+                state: "merged",
+                note: error.message,
+                checks: [...verdicts, merged],
+                headSha: pull.headSha,
+                mergeSha: merge.sha,
+                dueAt: dueFrom(Date.parse(landed.mergedAt)),
+              } satisfies Outcome;
             });
           } else {
             outcome = { ...base, state: "failed", note: `GitHub refused the merge: ${merge.message}` };
@@ -699,10 +746,14 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
   } catch (error) {
     if (!(error instanceof GitHubError)) throw error;
     result.errors.push(`${prName(step)}: ${error.message}`);
+    const kept = { checks: step.checks, headSha: step.headSha, mergeSha: step.mergeSha };
     // Leave the step where it stood, unless this call holds the merge: then say what happened, so the
-    // step is not left looking as if it were still being merged.
-    if (!held) return null;
-    outcome = { state: "failed", note: error.message, checks: step.checks, headSha: step.headSha, mergeSha: step.mergeSha };
+    // step is not left looking as if it were still being merged. The other exception is a deploy that is
+    // due: nothing asks again after this, so the owner has to hear that nobody knows how it went.
+    if (held) outcome = { ...kept, state: "failed", note: error.message };
+    else if (deployDue(step)) {
+      outcome = { ...kept, state: "stuck", note: `Nothing new has come in for ${count(deployMinutes(), "minute")}, and GitHub could not be read: ${error.message}` };
+    } else return null;
   }
   return { outcome, saved: await save(db, step, seq, outcome, settled, said) };
 }
@@ -811,8 +862,39 @@ export async function advance(
     await rereadWords(db, gh, step, result);
   }
 
+  await watchDeploys(db, gh, rowId);
   await syncOnYou(db, rowId);
   return result;
+}
+
+/** True when a merged step's deploy should have been heard of by now. */
+const deployDue = (step: Step) => step.state === "merged" && (step.dueAt === null || Date.parse(step.dueAt) <= Date.now());
+
+/**
+ * Sets one timer for each deploy that is not finished, in one row or in all of
+ * them, for the moment it will have been silent for too long. Then GitHub is
+ * asked once: a report that never arrived is made up for, and the chain goes
+ * on. If GitHub has nothing new either, the step is stuck. The timers live in
+ * this process and their times in the table, so a process that starts sets
+ * them again (instrumentation.ts).
+ */
+export async function watchDeploys(db: Db, gh: GitHub, rowId: string | null = null): Promise<void> {
+  const records = await db.query<StepRecord>(
+    `select * from chain_steps where state = 'merged' and ($1::text is null or row_id = $1)`,
+    [rowId],
+  );
+  for (const step of records.map(toStep)) watch(db, gh, step);
+}
+
+function watch(db: Db, gh: GitHub, { rowId, key, dueAt }: Step): void {
+  const look = async () => {
+    // The deploy may have finished since, or said something that gave it more time.
+    const step = (await stepsOf(db, rowId)).find((other) => other.key === key);
+    if (step?.state !== "merged") return;
+    if (deployDue(step)) await advance(db, gh, rowId, new Set([key]));
+    else watch(db, gh, step);
+  };
+  later(`the deploy of ${key} in ${rowId}`, look, dueAt === null ? 0 : Date.parse(dueAt) - Date.now());
 }
 
 /**
@@ -833,6 +915,11 @@ async function syncOnYou(db: Db, rowId: string): Promise<void> {
       for (const step of await stepsOf(sql, rowId)) {
         if (step.state === "blocked") mine.push(`${ON_YOU_PREFIX}${prName(step)} is blocked. ${step.note ?? ""}`.trim());
         if (step.state === "failed") mine.push(`${ON_YOU_PREFIX}${prName(step)} failed. ${step.note ?? ""}`.trim());
+        if (step.state === "stuck") {
+          mine.push(
+            `${ON_YOU_PREFIX}${prName(step)} is merged, but its deploy looks stuck. ${step.note ?? ""}. Look at the deploy where it runs. The chain goes on by itself once GitHub hears that it finished.`,
+          );
+        }
       }
     }
     const next = [...current.filter((line) => !line.startsWith(ON_YOU_PREFIX)), ...mine];
@@ -870,7 +957,7 @@ export async function stepsFor(db: Sql, report: Report): Promise<Map<string, Set
         ? await db.query<{ row_id: string; key: string }>(
             // A step never read has no head commit on file, so any report from its repo may be about it.
             `select row_id, key from chain_steps
-              where lower(repo) = lower($1) and state not in ('done', 'merged') and (head_sha = $2 or head_sha is null)`,
+              where lower(repo) = lower($1) and state not in ('done', 'merged', 'stuck') and (head_sha = $2 or head_sha is null)`,
             [report.repo, report.sha],
           )
         : await db.query<{ row_id: string; key: string }>(

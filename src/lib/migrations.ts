@@ -116,4 +116,13 @@ export const MIGRATIONS: Migration[] = [
       `alter table chain_steps add column facts jsonb`,
     ],
   },
+  {
+    name: "0006_deploy_due",
+    statements: [
+      // When a merged step's deploy will have been silent for too long. It is
+      // kept so that a process that takes over knows when to look. Null on a
+      // step that waits for no deploy.
+      `alter table chain_steps add column due_at timestamptz`,
+    ],
+  },
 ];
