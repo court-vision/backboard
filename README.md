@@ -313,6 +313,11 @@ It has three buttons:
 - **Check again** reads GitHub again for every step. On a finished chain it shows as **Read
   details**, and only when a step finished before Backboard kept these details.
 
+A press reads GitHub, and may merge, before the server answers, which takes seconds. So the button
+says at once that it is at work ("Starting…"), the press is sent from the page, and the chain is
+drawn again in place (`src/components/chain-buttons.tsx`). A pressed Merge chain keeps its place for a
+second, so that the second tap of a double tap does not land on Stop.
+
 Beyond these and the two moves above, the screen is read-only: threads write through the connector.
 
 ## Setting it up
@@ -399,6 +404,7 @@ bun run build
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
+| `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |
 | `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |
 | `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
 | `src/app/globals.css` | The whole look. |
