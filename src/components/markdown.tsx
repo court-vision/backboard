@@ -126,12 +126,12 @@ function placeImages() {
  * An image of the doc, and a link to the whole of it. How large it is shown is in globals.css, which
  * works it out from the image's own size, so the page leaves room for it before it has loaded.
  */
-function DocImage({ src, alt, linked, images }: { src: string; alt: string; linked: boolean; images: ReadonlyMap<string, Size> }) {
+function DocImage({ src, alt, title, linked, images }: { src: string; alt: string; title?: string; linked: boolean; images: ReadonlyMap<string, Size> }) {
   if (!canShow(src, images)) return <span className="noimage">{alt || "An image"} (this image is not in Backboard)</span>;
   const size = images.get(imageId(src) ?? "");
   const style = size && ({ "--w": size.width, "--h": size.height } as CSSProperties);
   // eslint-disable-next-line @next/next/no-img-element -- served as it was sent, to who is signed in; next/image would fetch it without the sign-in
-  const image = <img src={src} alt={alt} width={size?.width} height={size?.height} style={style} loading="lazy" />;
+  const image = <img src={src} alt={alt} title={title} width={size?.width} height={size?.height} style={style} loading="lazy" />;
   if (linked) return image;
   return (
     <a className="image" href={src} style={style} target="_blank" rel="noreferrer noopener" aria-label={`Open the whole image${alt ? `: ${alt}` : ""}`}>
@@ -160,7 +160,7 @@ export async function Markdown({ children, images = NO_IMAGES, anchors, found }:
   if (found !== undefined) plugins.unshift(foundHere(found));
   const components = {
     ...COMPONENTS,
-    img: ({ src, alt, node }) => <DocImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} linked={node?.properties?.dataLinked === true} images={images} />,
+    img: ({ src, alt, title, node }) => <DocImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} title={title} linked={node?.properties?.dataLinked === true} images={images} />,
     [DIAGRAM_TAG]: ({ node }: { node?: Element }) => (
       <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
     ),
