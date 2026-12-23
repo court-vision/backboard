@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { startTransition, useState } from "react";
+import { startTransition, useRef, useState } from "react";
 
 import { Glyph } from "./glyph";
 import { ViewFields } from "./searching";
@@ -46,29 +46,35 @@ type Props = {
  */
 export function ChainButtons({ row, can, blocked, finished, problem }: Props) {
   const router = useRouter();
-  /** The presses at work: sent, and what came of them not drawn yet. */
-  const [working, setWorking] = useState<Press[]>([]);
+  /** The presses at work: sent, and what came of them not drawn yet. Each has a number, since a button can be pressed again before its first press is answered. */
+  const [working, setWorking] = useState<{ press: Press; id: number }[]>([]);
+  const last = useRef(0);
   const [held, setHeld] = useState(false);
   const [wrong, setWrong] = useState(problem);
+
+  const busy = (press: Press) => working.some((one) => one.press === press);
 
   async function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const press = (button?.value ?? "check") as Press;
-    if (working.includes(press) || (press === "start" && held)) return;
+    if (busy(press) || (press === "start" && held)) return;
     const body = new FormData(event.currentTarget);
     body.set("do", press);
+    const id = ++last.current;
     setWrong(undefined);
+    forgetProblem();
     // A stop takes the place of a start that is still on its way, and the other way round.
-    setWorking((all) => [...all.filter((one) => one === "check" || press === "check"), press]);
+    setWorking((all) => [...all.filter((one) => one.press === "check" || press === "check"), { press, id }]);
     if (press === "start") {
       setHeld(true);
       setTimeout(() => setHeld(false), HOLD_MS);
     }
     const said = await ask(body);
     const settle = () => {
-      setWrong(said);
-      setWorking((all) => all.filter((one) => one !== press));
+      // The answer to an earlier press must not wipe out what the last one ran into, such as a Stop that got no answer.
+      if (id === last.current) setWrong(said);
+      setWorking((all) => all.filter((one) => one.id !== id));
     };
     // With no answer there may be no way to the server at all, and a page that cannot be read again
     // would be replaced by the browser's own error. ./live draws it once the server is back.
@@ -88,14 +94,22 @@ export function ChainButtons({ row, can, blocked, finished, problem }: Props) {
         <form className="acts" method="post" action="/api/chain" onSubmit={send}>
           <input type="hidden" name="row" value={row} />
           <ViewFields />
-          {start && <Button press="start" busy={held || working.includes("start")} main={!blocked} label="Merge chain" at="Starting…" />}
-          {stop && <Button press="stop" busy={working.includes("stop")} label="Stop" at="Stopping…" />}
-          {can.check && <Button press="check" busy={working.includes("check")} label={finished ? "Read details" : "Check again"} at={finished ? "Reading…" : "Checking…"} />}
+          {start && <Button press="start" busy={held || busy("start")} main={!blocked} label="Merge chain" at="Starting…" />}
+          {stop && <Button press="stop" busy={busy("stop")} label="Stop" at="Stopping…" />}
+          {can.check && <Button press="check" busy={busy("check")} label={finished ? "Read details" : "Check again"} at={finished ? "Reading…" : "Checking…"} />}
         </form>
       )}
       {wrong && PROBLEMS[wrong] && <p className="note" role="alert">{PROBLEMS[wrong]}</p>}
     </>
   );
+}
+
+/** Takes the problem of a press that loaded the page again out of the address, so a reload does not bring it back. */
+function forgetProblem() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("chain")) return;
+  url.searchParams.delete("chain");
+  window.history.replaceState(null, "", url);
 }
 
 /** Sends a press. Gives what went wrong, by its name in PROBLEMS, or nothing. */
