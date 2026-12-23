@@ -34,7 +34,7 @@ jobs:
 
       - name: Tests
         # The store and connector tests run on an in-memory Postgres (PGlite), so no service is needed.
-        run: bun test src
+        run: bun run test
 
       - name: Build
         run: bun run build

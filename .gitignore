@@ -6,6 +6,9 @@
 /out/
 next-env.d.ts
 
+# the frontend's tooltip, downloaded by scripts/take-tooltip.ts
+/src/from-frontend/
+
 # typescript
 *.tsbuildinfo
 

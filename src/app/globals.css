@@ -177,6 +177,29 @@ mark {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* The tooltip: every `title` shows in it, in place of the browser's own (scripts/take-tooltip.ts).
+   The script places it; a new line in the text is a new line in it. */
+.tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 10;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px 10px 7px;
+  border: 1px solid var(--tie);
+  border-radius: var(--r);
+  background: var(--panel);
+  box-shadow: var(--lift);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  white-space: pre-line;
+  pointer-events: none;
+}
+
 /* buttons, chips, the on-you count, a plan's bar */
 .btn {
   display: inline-flex;
