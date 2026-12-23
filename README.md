@@ -87,7 +87,8 @@ GitHub once (`watchDeploys` in `src/lib/chain.ts`):
   reports after all, the step moves on by itself and the line goes away.
 
 Each wait is one timer. Its time is kept with the step, so a process that starts sets the timers again
-(`src/instrumentation.ts`). Set `BACKBOARD_DEPLOY_MINUTES` where a healthy deploy can be silent for
+(`src/instrumentation.ts`). If the database is away when a timer goes off, the look is tried again after
+30 seconds, then after twice as long each time. Set `BACKBOARD_DEPLOY_MINUTES` where a healthy deploy can be silent for
 longer than 15 minutes.
 
 A review bot that is still at work can open a thread any moment, so `threads` waits for it, in yellow,

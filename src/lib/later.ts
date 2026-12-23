@@ -8,10 +8,12 @@
  * - When a deploy has been silent for too long (`watchDeploys` in chain.ts).
  *
  * Every look has one report behind it and asks for no other, so nothing here
- * repeats by itself.
+ * repeats by itself. Only a look that could not be made, because the database
+ * was away, is made again: nothing else would ask for it.
  */
 
 const MOMENT_MS = 10_000;
+const RETRY_MS = 30_000;
 // A timer set for longer than this goes off at once.
 const LONGEST_MS = 2 ** 31 - 1;
 
@@ -20,12 +22,19 @@ const LONGEST_MS = 2 ** 31 - 1;
 const held = globalThis as typeof globalThis & { __backboardLater?: Map<string, ReturnType<typeof setTimeout>> };
 const waiting = (held.__backboardLater ??= new Map());
 
-/** Runs `look` once, a moment from now or in `ms`. A second call for the same `about` before that takes the place of the first. */
-export function later(about: string, look: () => Promise<void>, ms = MOMENT_MS): void {
+/**
+ * Runs `look` once, a moment from now or in `ms`. A second call for the same
+ * `about` before that takes the place of the first. A look that fails is tried
+ * again after `retryMs`, and each time after that waits twice as long.
+ */
+export function later(about: string, look: () => Promise<void>, ms = MOMENT_MS, retryMs = RETRY_MS): void {
   clearTimeout(waiting.get(about));
   const timer = setTimeout(() => {
     waiting.delete(about);
-    look().catch((error) => console.error(`The later look at ${about} failed:`, error));
+    look().catch((error) => {
+      console.error(`The later look at ${about} failed, and will be tried again:`, error);
+      if (!waiting.has(about)) later(about, look, retryMs, retryMs * 2);
+    });
   }, Math.min(Math.max(ms, 0), LONGEST_MS));
   timer.unref(); // a process that is told to stop does not stay for it
   waiting.set(about, timer);
