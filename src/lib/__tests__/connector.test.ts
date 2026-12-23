@@ -4,6 +4,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createConnector, INSTRUCTIONS } from "../connector";
 import { connectorTokens, refuse } from "../connector-auth";
 import type { Db } from "../db";
+import { readPass } from "../image-pass";
 import { ownerMove } from "../store";
 import { FakeGitHub } from "./fake-github";
 import { testDb } from "./pglite";
@@ -78,11 +79,11 @@ describe("the token check", () => {
 });
 
 describe("the connector", () => {
-  test("hands Claude the instructions and exactly seven calls", async () => {
+  test("hands Claude the instructions and exactly eight calls", async () => {
     expect(client.getServerVersion()?.name).toBe("backboard");
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "read", "search", "set", "tree", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "image", "read", "search", "set", "tree", "write"]);
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.tree.annotations?.readOnlyHint).toBe(true);
     expect(byName.read.annotations?.readOnlyHint).toBe(true);
@@ -96,7 +97,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -205,6 +206,26 @@ describe("the connector", () => {
     expect(read.text).toContain("```d2\ncron -> platform -> \n```");
     await call("set", { row: "draw-it", archived: true });
   }, 30_000);
+
+  test("a thread adds an image from its shell, and a write says whether the doc's images show", async () => {
+    const help = await call("image", { by: "A thread" });
+    expect(help.isError).toBe(false);
+    const [send, fetchIt] = help.text.split("\n").filter((line) => line.startsWith("curl "));
+    expect(send).toEndWith("--data-binary @shot.png http://backboard.test/image");
+    expect(fetchIt).toEndWith("-o shot.png http://backboard.test/image/<id>");
+    const token = /Bearer ([^"]+)/.exec(send)![1];
+    const env = { BACKBOARD_CONNECTOR_TOKEN: TOKEN };
+    expect(readPass(new Request("http://backboard.test/image", { headers: { authorization: `Bearer ${token}` } }), env)?.by).toBe("A thread");
+    // The pass opens the images and not the connector.
+    expect(refuse(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env)?.status).toBe(401);
+
+    await call("set", { id: "with-image", title: "With an image" });
+    const wrote = await call("write", { row: "with-image", body: "![The mock he picked](/tmp/mock.png)" });
+    expect(wrote.isError).toBe(false);
+    expect(wrote.text).toContain("is now version 1.\nThe image on line 1 does not show");
+    expect((await call("search", { query: "mock picked" })).text).toContain("- with-image: With an image");
+    await call("set", { row: "with-image", archived: true });
+  });
 
   test("setting fields changes only what was passed, and empty values clear", async () => {
     const out = await call("set", { row: "find-and-fix-loops-elsewhere", status: "Done", waiting_on: "", on_you: [] });

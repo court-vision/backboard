@@ -150,7 +150,7 @@ describe("Markdown", () => {
     const html = renderToStaticMarkup(await Markdown({ children: "Before.\n\n```d2\nweb -> api\n```\n\n```sh\necho d2\n```\n\nAfter." }));
     expect(html).toContain('<figure class="diagram"><img src="data:image/svg+xml;base64,');
     expect(html).toContain('alt="Diagram"');
-    expect(html).toMatch(/style="width:clamp\(\d+px, var\(--diagram-room\) - 2px, \d+px\)"/);
+    expect(html).toMatch(/style="width:clamp\(\d+px, var\(--room\) - 2px, \d+px\)"/);
     expect(html).toContain('<code class="language-sh">echo d2\n</code>');
     expect(html).not.toContain("web -&gt; api");
     expect(html.indexOf("Before.")).toBeLessThan(html.indexOf("<figure"));

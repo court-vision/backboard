@@ -18,7 +18,8 @@ export function connectorTokens(env: Record<string, string | undefined> = proces
 
 const digest = (text: string) => createHash("sha256").update(text).digest();
 
-function presented(request: Request): string | null {
+/** The token a request came with, if any. */
+export function presented(request: Request): string | null {
   const authorization = request.headers.get("authorization");
   if (authorization) {
     const match = /^Bearer\s+(.+)$/i.exec(authorization.trim());

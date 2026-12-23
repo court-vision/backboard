@@ -1492,17 +1492,68 @@ a.row.sel:hover {
   border-left: 3px solid var(--line);
   color: var(--mut);
 }
+/* What a picture may take: more than the doc's lines, and no more than the pane gives. */
+.md {
+  --room: min(100cqw, 980px);
+  --tallest: 640px;
+}
+/*
+ * An image a doc shows (markdown.tsx, which gives a stored one its width and height as --w and --h).
+ * It is shown no larger than it is, and a tall one, such as a phone's screenshot, no taller than
+ * leaves room for the words around it. In a list, a table or a quote it keeps to the room it has there.
+ */
 .md img {
   max-width: 100%;
+  max-height: var(--tallest);
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  vertical-align: top;
+}
+.md a.image,
+.md img {
+  --shown: min(var(--w) * 1px, var(--tallest) * var(--w) / var(--h));
+}
+.md img[style] {
+  width: var(--shown);
+  height: auto;
+}
+.md > p > img,
+.md > p > a > img {
+  max-width: var(--room);
+}
+.md a.image {
+  cursor: zoom-in;
+}
+.md .noimage {
+  color: var(--mut);
+}
+/* Images with no words between them stand side by side, each at 240 pixels or more, and wrap when there is no room. */
+.md p.images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.md > p.images {
+  width: var(--room);
+}
+.md p.images > a,
+.md p.images > img {
+  flex: 1 1 min(100%, 240px);
+  max-width: min(100%, var(--shown, 100%));
+}
+.md p.images img {
+  width: 100%;
+  margin: 0;
 }
 /*
  * A d2 block, drawn (markdown.tsx). The picture sits on a plate of its own, the color it is drawn
  * on. It may be wider than the doc's lines, up to the pane's width; past that it shrinks, then scrolls.
  */
 .md figure.diagram {
-  --diagram-room: min(100cqw, 980px);
   width: fit-content;
-  max-width: var(--diagram-room);
+  max-width: var(--room);
   margin: 10px 0;
   overflow-x: auto;
   border: 1px solid var(--line);
@@ -1512,7 +1563,11 @@ a.row.sel:hover {
 .md figure.diagram img {
   display: block;
   max-width: none;
+  max-height: none;
   height: auto;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
 }
 .md figure.diagram.undrawn {
   width: auto;

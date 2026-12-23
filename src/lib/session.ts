@@ -10,17 +10,16 @@ export const SESSION_DAYS = 30;
 
 export type Session = { login: string; expires: number };
 
-const encode = (text: string) => Buffer.from(text, "utf8").toString("base64url");
 const mac = (text: string, secret: string) => createHmac("sha256", secret).update(text).digest();
 
-export function signSession(session: Session, secret: string): string {
-  const payload = encode(JSON.stringify(session));
+/** A value as text that carries its own signature, so it cannot be made up or changed. Anyone can read it. */
+export function seal(value: unknown, secret: string): string {
+  const payload = Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
   return `${payload}.${mac(payload, secret).toString("base64url")}`;
 }
 
-/** The session a cookie holds, or null when it is missing, altered or expired. */
-export function readSession(token: string | undefined, secret: string, now = Date.now()): Session | null {
-  if (!token) return null;
+/** The value `seal` signed with this secret, or null when it was altered, or signed with another. */
+export function unseal(token: string, secret: string): unknown {
   const dot = token.indexOf(".");
   if (dot < 1) return null;
   const payload = token.slice(0, dot);
@@ -28,13 +27,21 @@ export function readSession(token: string | undefined, secret: string, now = Dat
   const expected = mac(payload, secret);
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
-    const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<Session>;
-    if (typeof session.login !== "string" || typeof session.expires !== "number") return null;
-    if (session.expires <= now) return null;
-    return { login: session.login, expires: session.expires };
+    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
   } catch {
     return null;
   }
+}
+
+export const signSession = (session: Session, secret: string): string => seal(session, secret);
+
+/** The session a cookie holds, or null when it is missing, altered or expired. */
+export function readSession(token: string | undefined, secret: string, now = Date.now()): Session | null {
+  if (!token) return null;
+  const session = unseal(token, secret) as Partial<Session> | null;
+  if (typeof session?.login !== "string" || typeof session.expires !== "number") return null;
+  if (session.expires <= now) return null;
+  return { login: session.login, expires: session.expires };
 }
 
 export function newSession(login: string, now = Date.now()): Session {
