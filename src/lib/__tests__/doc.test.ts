@@ -6,7 +6,6 @@ describe("splitDoc", () => {
   test("a doc with no fixed parts is all free text", () => {
     const parts = splitDoc("# Notes\n\nJust words.\n\n- [ ] not a plan line");
     expect(parts.plan).toBeNull();
-    expect(parts.chain).toBeNull();
     expect(parts.planTotal).toBe(0);
     expect(parts.rest).toBe("# Notes\n\nJust words.\n\n- [ ] not a plan line");
   });
@@ -49,16 +48,6 @@ describe("splitDoc", () => {
     expect(splitDoc("# PLAN:\n- [x] a").planDone).toBe(1);
     expect(splitDoc("#### plan ##\n- [ ] a").planTotal).toBe(1);
     expect(splitDoc("## Planning\n- [ ] a").plan).toBeNull();
-  });
-
-  test("the PR chain is taken out the same way", () => {
-    const parts = splitDoc(
-      "## PR chain\n\n1. https://github.com/acme/api/pull/226\n2. https://github.com/acme/web/pull/19\n\n## Plan\n- [x] a\n\nTail.",
-    );
-    expect(parts.chain).toBe("1. https://github.com/acme/api/pull/226\n2. https://github.com/acme/web/pull/19");
-    expect(parts.planDone).toBe(1);
-    expect(parts.plan).toBe("- [x] a\n\nTail.");
-    expect(parts.rest).toBe("");
   });
 
   test("only the first Plan counts", () => {

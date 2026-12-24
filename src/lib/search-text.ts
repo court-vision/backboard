@@ -42,7 +42,7 @@ function heldFor(db: Sql): Held {
 
 function docPieces(body: string): Piece[] {
   const parts = splitDoc(body);
-  return ([["chain", "PR chain"], ["plan", "Plan"], ["doc", null]] as const).flatMap(([part, heading]) => {
+  return ([["plan", "Plan"], ["doc", null]] as const).flatMap(([part, heading]) => {
     const text = part === "doc" ? parts.rest : parts[part];
     return (text ? docBlocks(text) : []).map((block) => {
       const section = heading ?? block.section;

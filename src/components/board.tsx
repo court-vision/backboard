@@ -523,17 +523,6 @@ function Detail({
           </p>
         )}
 
-        {parts?.chain != null && (
-          <section className="blk" aria-labelledby="pr-chain-h">
-            <div className="blk-h">
-              <h3 className="h" id="pr-chain-h">
-                PR chain
-              </h3>
-            </div>
-            {parts.chain ? <Markdown images={images} found={foundAt("chain")}>{parts.chain}</Markdown> : <p className="mu">Empty.</p>}
-          </section>
-        )}
-
         {parts?.plan != null && (
           <section className="blk plan" aria-labelledby="plan-h">
             <div className="blk-h">
