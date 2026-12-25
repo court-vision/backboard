@@ -52,6 +52,12 @@ export const MAX_WHY = 300;
 export const MAX_EVENT = 120;
 const TIME_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
+/** Whether the calendar has this day. Date.parse takes February 30 for March 2. */
+const isDay = (day: string) => {
+  const parsed = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(day);
+};
+
 /** Checks a declared wait and settles its spelling. Throws UserError with what to fix. */
 export function checkWait(key: string, input: WaitInput): DeclaredWait {
   const line = (name: "why" | "event", max: number): string | null => {
@@ -64,7 +70,7 @@ export function checkWait(key: string, input: WaitInput): DeclaredWait {
   const event = line("event", MAX_EVENT);
   const chain = input.chain?.trim() || null;
   const from = input.from?.trim() || null;
-  if (from && (!TIME_SHAPE.test(from) || Number.isNaN(Date.parse(from)))) {
+  if (from && (!TIME_SHAPE.test(from) || Number.isNaN(Date.parse(from)) || !isDay(from.slice(0, 10)))) {
     throw new UserError(`Wait "${key}": "${from}" is not a time with its zone. Write it as 2026-12-26T09:00:00-06:00, or in UTC as 2026-12-26T15:00:00Z.`);
   }
   if (!from && !chain && !event) {
@@ -109,10 +115,35 @@ export const standingWaits = (chain: Chain, now: number) => chain.waits.filter((
 
 const isMerged = (step: Step) => step.mergeSha !== null || ["merged", "stuck", "done"].includes(step.state);
 
+/**
+ * Every key that can be reached from `start` through `next`, `start` too. Each
+ * is gone to once: thirty steps that all wait for each other have hundreds of
+ * millions of ways through them.
+ */
+export function reach(start: string[], next: (key: string) => string[]): Set<string> {
+  const found = new Set(start);
+  for (const key of found) for (const other of next(key)) found.add(other); // a Set also goes over what is added on the way
+  return found;
+}
+
 /** The pull requests that come next after a wait. There may be other waits in between. */
 function rightAfter(key: string, chain: Chain): Step[] {
-  const waits = chain.waits.filter((wait) => wait.after.includes(key));
-  return [...chain.steps.filter((step) => step.waits.includes(key)), ...waits.flatMap((wait) => rightAfter(wait.key, chain))];
+  const waits = reach([key], (one) => chain.waits.filter((wait) => wait.after.includes(one)).map((wait) => wait.key));
+  return chain.steps.filter((step) => step.waits.some((one) => waits.has(one)));
+}
+
+/**
+ * The steps from which the way on is open: a pull request once it is done, and
+ * a wait once the way to it is open and it no longer stands.
+ */
+export function openWays(chain: Chain, now: number): Set<string> {
+  const waits = new Map(chain.waits.map((wait) => [wait.key, wait]));
+  const passed = new Set([
+    ...chain.steps.filter((step) => step.state === "done").map((step) => step.key),
+    ...chain.waits.filter((wait) => waitState(wait, chain, now) !== "standing").map((wait) => wait.key),
+  ]);
+  const isOpen = (key: string) => [...reach([key], (one) => waits.get(one)?.after ?? [])].every((one) => passed.has(one));
+  return new Set([...passed].filter(isOpen));
 }
 
 /** Whether a wait right before this step tells the owner to hold off. */
@@ -150,7 +181,7 @@ export const isWait = (step: Step | Wait): step is Wait => "why" in step;
 
 /* ---- the table --------------------------------------------------------- */
 
-type WaitRecord = {
+export type WaitRecord = {
   row_id: string;
   key: string;
   position: number;
@@ -168,35 +199,37 @@ type WaitRecord = {
 
 const iso = (value: Date | string | null) => (value === null ? null : new Date(value).toISOString());
 
+export const toWait = (r: WaitRecord): Wait => ({
+  rowId: r.row_id,
+  key: r.key,
+  position: Number(r.position),
+  after: (typeof r.after === "string" ? JSON.parse(r.after) : r.after) as string[],
+  why: r.why,
+  from: iso(r.from_at),
+  chain: r.on_row === null ? null : { rowId: r.on_row, title: r.on_row_title ?? r.on_row, done: Number(r.on_row_done), total: Number(r.on_row_total) },
+  chainDoneAt: iso(r.on_row_done_at),
+  event: r.event,
+  eventAt: iso(r.event_at),
+});
+
+/** The waits of every chain, each a WaitRecord. */
+export const WAITS_SQL = `
+  select w.*, r.title as on_row_title,
+         (select count(*) from chain_steps s where s.row_id = w.on_row and s.state = 'done') as on_row_done,
+         (select count(*) from chain_steps s where s.row_id = w.on_row) as on_row_total
+    from chain_waits w left join rows r on r.id = w.on_row`;
+
 /** The waits of one row's chain, or of every row's, each chain's in its own order. */
 export async function readWaits(sql: Sql, rowId: string | null = null): Promise<Wait[]> {
-  const records = await sql.query<WaitRecord>(
-    `select w.*, r.title as on_row_title,
-            (select count(*) from chain_steps s where s.row_id = w.on_row and s.state = 'done') as on_row_done,
-            (select count(*) from chain_steps s where s.row_id = w.on_row) as on_row_total
-       from chain_waits w left join rows r on r.id = w.on_row
-      where $1::text is null or w.row_id = $1
-      order by w.row_id, w.position, w.key`,
-    [rowId],
-  );
-  return records.map((r) => ({
-    rowId: r.row_id,
-    key: r.key,
-    position: Number(r.position),
-    after: (typeof r.after === "string" ? JSON.parse(r.after) : r.after) as string[],
-    why: r.why,
-    from: iso(r.from_at),
-    chain: r.on_row === null ? null : { rowId: r.on_row, title: r.on_row_title ?? r.on_row, done: Number(r.on_row_done), total: Number(r.on_row_total) },
-    chainDoneAt: iso(r.on_row_done_at),
-    event: r.event,
-    eventAt: iso(r.event_at),
-  }));
+  const records = await sql.query<WaitRecord>(`${WAITS_SQL} where $1::text is null or w.row_id = $1 order by w.row_id, w.position, w.key`, [rowId]);
+  return records.map(toWait);
 }
 
 /**
  * Marks the waits on this row's chain as met when every step of it is done,
- * and gives the rows they are on. Called whenever that chain may have become
- * done, and after a wait on it was written.
+ * and gives the rows they are on. Called by whatever may make that so, in the
+ * same transaction and with this row locked: when its last step is done, when
+ * its chain is declared, and when a wait on it is.
  */
 export async function chainMayBeDone(sql: Sql, rowId: string): Promise<string[]> {
   const met = await sql.query<{ row_id: string }>(

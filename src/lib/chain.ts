@@ -25,7 +25,7 @@ import { later } from "./later";
 import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
 import { summaryOf } from "./summary";
-import { chainMayBeDone, checkWait, readWaits, type DeclaredWait, type Wait, type WaitInput } from "./waits";
+import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type DeclaredWait, type Wait, type WaitInput, type WaitRecord } from "./waits";
 
 /**
  * A row's merge chain: a small graph of steps. Each step merges one pull
@@ -318,9 +318,12 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
  * the far side of it.
  */
 function comesAfter(step: Declared, all: Declared[]): { after: string[]; waits: string[] } {
-  const named = all.filter((other) => step.after.includes(other.key));
-  const pulls = named.flatMap((other) => ("wait" in other ? comesAfter(other, all).after : [other.key]));
-  return { after: [...new Set(pulls)], waits: named.filter((other) => "wait" in other).map((other) => other.key) };
+  const waits = new Map(all.filter((other) => "wait" in other).map((wait) => [wait.key, wait]));
+  const before = reach(step.after, (key) => waits.get(key)?.after ?? []);
+  return {
+    after: all.filter((other) => before.has(other.key) && !waits.has(other.key)).map((other) => other.key),
+    waits: all.filter((other) => step.after.includes(other.key) && waits.has(other.key)).map((other) => other.key),
+  };
 }
 
 async function stepsOf(sql: Sql, rowId: string): Promise<Step[]> {
@@ -330,18 +333,34 @@ async function stepsOf(sql: Sql, rowId: string): Promise<Step[]> {
 
 type StartRecord = { chain_started_at: Date | string | null; chain_started_by: string | null };
 
+type ChainRecord = StartRecord & { id: string; steps: StepRecord[]; waits: WaitRecord[] | null };
+
+/** Every chain, each in one record: a chain that is declared again meanwhile is read as it was or as it is, never half of each. */
+const CHAINS_SQL = `
+  select r.id, r.chain_started_at, r.chain_started_by,
+         (select json_agg(s order by s.position, s.key) from chain_steps s where s.row_id = r.id) as steps,
+         (select json_agg(w order by w.position, w.key) from (${WAITS_SQL}) w where w.row_id = r.id) as waits
+    from rows r
+   where exists (select 1 from chain_steps s where s.row_id = r.id)`;
+
+const toChain = (r: ChainRecord): Chain => ({
+  rowId: r.id,
+  startedAt: r.chain_started_at ? new Date(r.chain_started_at).toISOString() : null,
+  startedBy: r.chain_started_by,
+  steps: r.steps.map(toStep),
+  waits: (r.waits ?? []).map(toWait),
+});
+
 /** A row's chain, or null when the row has none. */
 export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
-  const steps = await stepsOf(db, rowId);
-  if (steps.length === 0) return null;
-  const [row] = await db.query<StartRecord>(`select chain_started_at, chain_started_by from rows where id = $1`, [rowId]);
-  return {
-    rowId,
-    startedAt: row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null,
-    startedBy: row?.chain_started_by ?? null,
-    steps,
-    waits: await readWaits(db, rowId),
-  };
+  const [record] = await db.query<ChainRecord>(`${CHAINS_SQL} and r.id = $1`, [rowId]);
+  return record ? toChain(record) : null;
+}
+
+/** Every row's chain, by the row's id. For the list of rows, which says where each one stands. */
+export async function readChains(db: Sql): Promise<Map<string, Chain>> {
+  const records = await db.query<ChainRecord>(CHAINS_SQL);
+  return new Map(records.map((record) => [record.id, toChain(record)]));
 }
 
 /** The steps of every row's chain, by the row's id, each chain in its own order. */
@@ -350,23 +369,6 @@ export async function allSteps(db: Sql): Promise<Map<string, Step[]>> {
   const byRow = new Map<string, Step[]>();
   for (const record of records) byRow.set(record.row_id, [...(byRow.get(record.row_id) ?? []), toStep(record)]);
   return byRow;
-}
-
-/** Every row's chain, by the row's id. For the list of rows, which says where each one stands. */
-export async function readChains(db: Sql): Promise<Map<string, Chain>> {
-  const byRow = await allSteps(db);
-  const starts = await db.query<StartRecord & { id: string }>(
-    `select id, chain_started_at, chain_started_by from rows where chain_started_at is not null`,
-  );
-  const started = new Map(starts.map((row) => [row.id, row]));
-  const waits = await readWaits(db);
-  return new Map(
-    [...byRow].map(([rowId, steps]) => {
-      const row = started.get(rowId);
-      const startedAt = row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null;
-      return [rowId, { rowId, startedAt, startedBy: row?.chain_started_by ?? null, steps, waits: waits.filter((wait) => wait.rowId === rowId) }];
-    }),
-  );
 }
 
 async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {
@@ -398,7 +400,11 @@ export async function declareChain(
 ): Promise<{ chain: Chain | null; stopped: boolean }> {
   const declared = checkSteps(input.steps);
   const by = input.by?.trim() || null;
-  const stopped = await db.tx(async (sql) => {
+  // This chain may be done as it is declared, and so may the ones it waits for.
+  const mayBeDone = [...new Set([input.row, ...declared.flatMap((step) => ("wait" in step && step.wait.chain ? [step.wait.chain] : []))])];
+  const { chain, stopped, waiting } = await db.tx(async (sql) => {
+    // Their rows are locked too, so that one that ends now either is seen here or sees these waits.
+    await sql.query(`select id from rows where id = any($1::text[]) order by id for update`, [mayBeDone]);
     const row = await lockRow(sql, input.row);
     const before = new Map((await stepsOf(sql, input.row)).map((step) => [step.key, step]));
     const running = row.chain_started_at !== null && [...before.values()].some((step) => step.state !== "done");
@@ -456,14 +462,12 @@ export async function declareChain(
         where id = $1`,
       [input.row, JSON.stringify(kept), by],
     );
-    return running;
+    const waiting: string[] = [];
+    for (const id of mayBeDone) waiting.push(...(await chainMayBeDone(sql, id)));
+    return { chain: await readChain(sql, input.row), stopped: running, waiting };
   });
-  announce(input.row);
-  // Only now, when these waits can be read by whatever moves the chains they are for: a chain that
-  // was done before this is seen here, and one that is done after it sees the waits.
-  const waitsFor = new Set(declared.flatMap((step) => ("wait" in step && step.wait.chain ? [step.wait.chain] : [])));
-  for (const row of [...waitsFor, input.row]) await endWaitsFor(db, row);
-  return { chain: await readChain(db, input.row), stopped };
+  for (const rowId of new Set([input.row, ...waiting])) announce(rowId);
+  return { chain, stopped };
 }
 
 async function insertWait(sql: Sql, rowId: string, position: number, { key, after, wait }: Extract<Declared, { wait: DeclaredWait }>, old: Wait | undefined): Promise<void> {
@@ -489,11 +493,6 @@ async function insertWait(sql: Sql, rowId: string, position: number, { key, afte
       !happened ? null : old?.event === wait.event && old?.eventAt ? old.eventAt : new Date().toISOString(),
     ],
   );
-}
-
-/** Ends the waits for this row's chain if it is done, and tells the screens. */
-async function endWaitsFor(db: Db, rowId: string): Promise<void> {
-  for (const waiting of await chainMayBeDone(db, rowId)) announce(waiting);
 }
 
 /** The owner's press: from now on the chain merges each step as it becomes ready. */
@@ -700,8 +699,26 @@ const saidBy = (pull: Pull, facts: PullFacts): Said => ({
  * that is being merged is left to the caller that is merging it, except when
  * the pull request is already merged (`settled`): then there is nothing left
  * to protect.
+ *
+ * The step that ends a chain ends the waits for that chain in the same write,
+ * with the row locked: declared again a moment later, the chain no longer
+ * shows that it was done.
  */
-async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
+async function save(db: Db, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
+  const { written, waiting } = await db.tx(async (sql) => {
+    if (outcome.state === "done") await sql.query(`select id from rows where id = $1 for update`, [step.rowId]);
+    const written = await writeOutcome(sql, step, seq, outcome, settled, said);
+    return { written, waiting: written && outcome.state === "done" ? await chainMayBeDone(sql, step.rowId) : [] };
+  });
+  if (!written) return false;
+  // Most reports change nothing the screen shows (a check that already passed, reported twice).
+  const shown = (one: Outcome, words: Said) => [one.state, one.note, one.checks, words.title, words.summary, words.facts];
+  if (step.checkedAt === null || !isDeepStrictEqual(shown(step, step), shown(outcome, said ?? step))) announce(step.rowId);
+  for (const rowId of waiting) announce(rowId);
+  return true;
+}
+
+async function writeOutcome(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
   const written = await sql.query(
     `update chain_steps
         set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(),
@@ -731,11 +748,7 @@ async function save(sql: Sql, step: Step, seq: number, outcome: Outcome, settled
       outcome.dueAt ?? null,
     ],
   );
-  if (written.length === 0) return false;
-  // Most reports change nothing the screen shows (a check that already passed, reported twice).
-  const shown = (one: Outcome, words: Said) => [one.state, one.note, one.checks, words.title, words.summary, words.facts];
-  if (step.checkedAt === null || !isDeepStrictEqual(shown(step, step), shown(outcome, said ?? step))) announce(step.rowId);
-  return true;
+  return written.length > 0;
 }
 
 /**
@@ -956,7 +969,6 @@ export async function advance(
 
   await watchDeploys(db, gh, rowId);
   await syncOnYou(db, rowId);
-  await endWaitsFor(db, rowId);
   return result;
 }
 

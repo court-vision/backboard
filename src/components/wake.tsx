@@ -20,9 +20,9 @@ export function Wake({ drawn, ms }: { drawn: number; ms: number }) {
     };
     let timer: ReturnType<typeof setTimeout>;
     const sleep = () => {
-      // A moment late, because a timer may go off a millisecond before the clock says so.
-      const left = due - Date.now() + 200;
-      timer = setTimeout(left > LONGEST_MS ? sleep : look, Math.min(left, LONGEST_MS));
+      // Looked at again when it goes off, because it may be one of several, and the clock may have been set back meanwhile.
+      const left = Math.max(0, due - Date.now());
+      timer = setTimeout(() => (Date.now() < due ? sleep() : look()), Math.min(left + 200, LONGEST_MS));
     };
     sleep();
     document.addEventListener("visibilitychange", look);

@@ -1,7 +1,7 @@
 import type { Chain, Step } from "@/lib/chain";
 import { stepLook, type StepLook } from "@/lib/chain-status";
 import { chainGraph } from "@/lib/graph";
-import { everyStep, isWait, waitState, type Wait, type WaitState } from "@/lib/waits";
+import { everyStep, isWait, openWays, waitState, type WaitState } from "@/lib/waits";
 
 import { Glyph, type Mark } from "./glyph";
 import { StepLink } from "./step-link";
@@ -40,10 +40,8 @@ const WAIT_MARK: Record<WaitState, Mark> = { standing: "clock", over: "yes", ski
 export function ChainGraph({ chain, name, now }: { chain: Chain; name: (step: Step) => string; now: number }) {
   const { byKey, graph } = drawing(chain);
   const height = graph.lanes * LANE;
-  // The way on from a step is open once the step is done. From a wait it is once the way to it is, and it no longer stands.
-  const isOpen = (step: Step | Wait): boolean =>
-    isWait(step) ? waitState(step, chain, now) !== "standing" && step.after.every((key) => isOpen(byKey.get(key)!)) : step.state === "done";
-  const open = (key: string) => (isOpen(byKey.get(key)!) ? " open" : "");
+  const ways = openWays(chain, now);
+  const open = (key: string) => (ways.has(key) ? " open" : "");
   const waitColumns = new Set(graph.nodes.filter((node) => isWait(byKey.get(node.key)!)).map((node) => node.column));
   const gaps = Array.from({ length: Math.max(0, graph.columns - 1) }, (_, column) => column);
 

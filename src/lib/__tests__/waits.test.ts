@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { advance, checkSteps, declareChain, prName, readChain, readChains, startChain, stopChain, type StepInput } from "../chain";
+import { advance, checkSteps, declareChain, MAX_STEPS, prName, readChain, readChains, startChain, stopChain, type StepInput } from "../chain";
 import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
 import { chainGraph } from "../graph";
@@ -8,7 +8,7 @@ import { follow } from "../live";
 import { parseQuery } from "../search";
 import { search } from "../search-text";
 import { setRow, UserError } from "../store";
-import { everyStep, isWaitedFor, nextTime, untilWords, waitState, type WaitInput } from "../waits";
+import { everyStep, isWaitedFor, nextTime, openWays, untilWords, waitState, type WaitInput } from "../waits";
 import { FakeGitHub } from "./fake-github";
 import { testDb } from "./pglite";
 
@@ -50,9 +50,10 @@ describe("declaring a wait", () => {
       return "taken";
     };
     expect(refused(wait({ from: LATER }))).toBe("taken");
+    expect(refused(wait({ from: "2028-02-29T23:30:00-06:00" }))).toBe("taken");
     expect(refused(wait({}))).toMatch(/does not say until when/);
     expect(refused(wait({ from: LATER, why: "  " }))).toMatch(/has no why/);
-    for (const from of ["tomorrow", "2026-12-26", "2026-12-26T09:00:00", "2026-13-40T09:00:00Z"]) expect(refused(wait({ from }))).toMatch(/is not a time with its zone/);
+    for (const from of ["tomorrow", "2026-12-26", "2026-12-26T09:00:00", "2026-13-40T09:00:00Z", "2026-02-30T09:00:00Z", "2027-02-29T09:00:00-06:00"]) expect(refused(wait({ from }))).toMatch(/is not a time with its zone/);
     expect(refused(wait({ from: LATER, happened: true }))).toMatch(/has happened and no event/);
     expect(refused(wait({ event: "x".repeat(121) }))).toMatch(/event is 121 characters/);
     expect(refused({ ...wait({ from: LATER }), key: undefined })).toMatch(/needs a key/);
@@ -87,6 +88,34 @@ describe("declaring a wait", () => {
       const graph = chainGraph(await chainOf());
       expect(graph).toMatchObject({ columns: 3, lanes: 1, passes: [] });
       expect(graph.links.map((link) => link.from)).toEqual(["api", "hold"]);
+    }
+  });
+
+  test("a chain full of waits that all name each other is as quick as any", async () => {
+    const keys = Array.from({ length: MAX_STEPS - 1 }, (_, index) => `w${index}`);
+    const waits = (from: string) => keys.map((key, index) => wait({ from }, keys.slice(0, index), key));
+    for (const [from, ways] of [[LATER, 0], [EARLIER, keys.length]] as const) {
+      await declare([...waits(from), { ...API, after: keys }]);
+      const chain = await chainOf();
+      expect(chain.steps[0]).toMatchObject({ after: [], waits: keys });
+      expect(isWaitedFor(chain.steps[0], chain, Date.now())).toBe(ways === 0);
+      expect(openWays(chain, Date.now()).size).toBe(ways);
+      expect(chainGraph(chain)).toMatchObject({ columns: MAX_STEPS, lanes: 1 });
+    }
+  });
+
+  test("a chain that is declared again while it is read comes out as one of the two", async () => {
+    const [before, after] = [[API, wait({ from: LATER }, ["api"]), { ...WEB, after: ["hold"] }], [WEB, wait({ from: LATER }, ["web"]), { ...API, after: ["hold"] }]];
+    await declare(before);
+    let reads = 0;
+    const slow: Db = { ...db, query: async <T,>(text: string, params?: unknown[]) => {
+      if (reads++ === 1) await declare(after);
+      return db.query<T>(text, params);
+    } };
+    for (const read of [async () => await readChain(slow, "work"), async () => (await readChains(slow)).get("work")]) {
+      reads = 0;
+      await declare(before);
+      expect(chainGraph((await read())!).links.map((link) => link.from)).toEqual(["api", "hold"]);
     }
   });
 
@@ -179,6 +208,28 @@ describe("a wait is over", () => {
     // Under another key it is another wait, for the chain that row has now.
     await declare([wait({ chain: "other" }, [], "again"), { ...API, after: ["again"] }]);
     expect(await states()).toMatchObject({ again: "standing" });
+  });
+
+  test("also when that row is given another chain at the moment this one is done", async () => {
+    await declare([wait({ chain: "other" }), { ...API, after: ["hold"] }]);
+    await declare([{ key: "a", pr: "acme/lib#3", done: [] }], "other");
+    gh.get("acme/lib", 3)!.merged = true;
+    const busy: Db = { ...db, tx: async (fn) => {
+      const out = await db.tx(fn);
+      if ((await chainOf("other")).steps.every((step) => step.state === "done")) await declare([{ key: "b", pr: "acme/lib#4" }], "other");
+      return out;
+    } };
+    await advance(busy, gh, "other");
+    expect(await states("other")).toEqual({ b: "pending" });
+    expect(await states()).toMatchObject({ hold: "over" });
+  });
+
+  test("the way on from it is open once the way to it is", async () => {
+    await declare([API, wait({ from: EARLIER }, ["api"]), { ...WEB, after: ["hold"] }]);
+    expect([...openWays(await chainOf(), Date.now())]).toEqual([]);
+    gh.get("acme/api", 1)!.merged = true;
+    await advance(db, gh, "work");
+    expect([...openWays(await chainOf(), Date.now())]).toEqual(["api", "hold"]);
   });
 
   test("at once, when the other chain was done before", async () => {
