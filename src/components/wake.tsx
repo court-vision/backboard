@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
-// A timer set for longer than this goes off at once.
+// A timer set for longer than this, about 25 days, goes off at once.
 const LONGEST_MS = 2 ** 31 - 1;
 
 /**
@@ -18,8 +18,13 @@ export function Wake({ drawn, ms }: { drawn: number; ms: number }) {
     const look = () => {
       if (!document.hidden && Date.now() >= due) router.refresh();
     };
-    // A moment late, because a timer may go off a millisecond before the clock says so.
-    const timer = setTimeout(look, Math.min(ms + 200, LONGEST_MS));
+    let timer: ReturnType<typeof setTimeout>;
+    const sleep = () => {
+      // A moment late, because a timer may go off a millisecond before the clock says so.
+      const left = due - Date.now() + 200;
+      timer = setTimeout(left > LONGEST_MS ? sleep : look, Math.min(left, LONGEST_MS));
+    };
+    sleep();
     document.addEventListener("visibilitychange", look);
     return () => {
       clearTimeout(timer);

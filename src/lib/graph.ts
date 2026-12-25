@@ -8,6 +8,9 @@
  * the screen's (components/chain-graph.tsx).
  */
 
+import { inOrder, type Chain } from "./chain";
+import { everyStep, isWait } from "./waits";
+
 type Input = { key: string; after: string[] };
 
 export type GraphNode = { key: string; column: number; lane: number };
@@ -69,3 +72,7 @@ export function layoutGraph(steps: Input[]): Graph {
   }
   return { columns, lanes, nodes, passes, links };
 }
+
+/** A chain laid out with its waits (lib/waits), which a pull request keeps apart from the steps that have to be done before it. */
+export const chainGraph = (chain: Chain): Graph =>
+  layoutGraph(inOrder(everyStep(chain).map((step) => ({ key: step.key, after: isWait(step) ? step.after : [...step.after, ...step.waits] }))));

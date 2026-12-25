@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { advance, checkSteps, declareChain, prName, readChain, readChains, startChain, stopChain, type StepInput } from "../chain";
 import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
-import { layoutGraph } from "../graph";
+import { chainGraph } from "../graph";
 import { follow } from "../live";
 import { parseQuery } from "../search";
 import { search } from "../search-text";
@@ -78,9 +78,16 @@ describe("declaring a wait", () => {
       { rowId: "work", key: "hold", position: 2, after: ["api"], why: WHY, from: LATER, chain: null, chainDoneAt: null, event: null, eventAt: null },
     ]);
     expect((await readChains(db)).get("work")).toEqual(chain);
-    // Drawn, it stands between the two.
-    const graph = layoutGraph(everyStep(chain).map((step) => ({ key: step.key, after: "why" in step ? step.after : [...step.after, ...step.waits] })));
-    expect(graph).toMatchObject({ columns: 3, lanes: 1, passes: [] });
+  });
+
+  test("drawn, it stands between the two, whichever is declared first", async () => {
+    const [api, hold, web] = [API, wait({ from: LATER }, ["api"]), { ...WEB, after: ["hold"] }];
+    for (const steps of [[api, hold, web], [web, hold, api], [web, api, hold]]) {
+      await declare(steps);
+      const graph = chainGraph(await chainOf());
+      expect(graph).toMatchObject({ columns: 3, lanes: 1, passes: [] });
+      expect(graph.links.map((link) => link.from)).toEqual(["api", "hold"]);
+    }
   });
 
   test("declaring the chain without it takes it away", async () => {

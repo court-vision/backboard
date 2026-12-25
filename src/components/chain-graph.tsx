@@ -1,6 +1,6 @@
-import { inOrder, type Chain, type Step } from "@/lib/chain";
+import type { Chain, Step } from "@/lib/chain";
 import { stepLook, type StepLook } from "@/lib/chain-status";
-import { layoutGraph } from "@/lib/graph";
+import { chainGraph } from "@/lib/graph";
 import { everyStep, isWait, waitState, type Wait, type WaitState } from "@/lib/waits";
 
 import { Glyph, type Mark } from "./glyph";
@@ -32,13 +32,7 @@ const WAIT_COLUMN = 140;
 const MARK: Record<StepLook["look"], Mark> = { idle: "empty", checking: "running", ready: "ready", live: "running", done: "yes", bad: "no" };
 
 /** The steps and the waits of a chain by key, and how they are laid out. */
-function drawing(chain: Chain) {
-  const steps = inOrder(everyStep(chain));
-  return {
-    byKey: new Map(steps.map((step) => [step.key, step])),
-    graph: layoutGraph(steps.map((step) => ({ key: step.key, after: isWait(step) ? step.after : [...step.after, ...step.waits] }))),
-  };
-}
+const drawing = (chain: Chain) => ({ byKey: new Map(everyStep(chain).map((step) => [step.key, step])), graph: chainGraph(chain) });
 
 const WAIT_WORD: Record<WaitState, string> = { standing: "Wait until", over: "The wait is over", skipped: "Went ahead" };
 const WAIT_MARK: Record<WaitState, Mark> = { standing: "clock", over: "yes", skipped: "skipped" };
