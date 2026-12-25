@@ -34,3 +34,10 @@ export function readAsk(line: string): Ask {
   const word = WORD.exec(line);
   return word ? { kind: word[1].toLowerCase() as AskKind, words: line.slice(word[0].length) } : { kind: null, words: line };
 }
+
+/**
+ * A key for each of a row's lines on the screen that goes with the line and not with its place. The
+ * box he has the keyboard on is then not another line's box after the one above it is gone. A line
+ * that is there twice has two keys.
+ */
+export const lineKey = (lines: string[], at: number): string => `${lines.slice(0, at).filter((line) => line === lines[at]).length} ${lines[at]}`;

@@ -499,6 +499,7 @@ bun run build
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
 | `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |
+| `src/lib/ticked.ts` | Which line was just ticked off in that list, as the page's address says it. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
 | `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |

@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { Logo } from "@/components/logo";
+import { lineKey } from "@/lib/asks";
 import { readChain, readChains, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
@@ -16,6 +17,7 @@ import { liveMark } from "@/lib/live";
 import { ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
+import { justTicked } from "@/lib/ticked";
 import { FOUND_ID, viewQuery, type View } from "@/lib/view";
 import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
@@ -47,7 +49,7 @@ type Props = {
   chainProblem?: string;
   /** The last press of Mark done was not made, because the row had changed since the page was drawn. */
   rowChanged?: boolean;
-  /** The id of the row he just ticked a line off on, in the list of what is on him. */
+  /** Which line he just ticked off in the list of what is on him (see lib/ticked). */
   tickedOn?: string;
 };
 
@@ -142,7 +144,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     total === 0 ? (
       <p className="mu empty">No rows yet. A thread creates the first one through the connector.</p>
     ) : onlyMine ? (
-      <OnYouList list={mine} tickedOn={rows.find((row) => row.id === tickedOn)} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
+      <OnYouList list={mine} ticked={justTicked(rows, tickedOn)} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
     ) : (
       sectionRows(sorted, countOf).map((section) => (
         <SectionList
@@ -442,7 +444,7 @@ function Detail({
                 </li>
               )}
               {row.onYou.map((line, index) => (
-                <AskLine key={index} row={row.id} line={line} still={row.archived} id={foundId("on-you", index)} />
+                <AskLine key={lineKey(row.onYou, index)} row={row.id} line={line} still={row.archived} id={foundId("on-you", index)} />
               ))}
             </ul>
           ) : (

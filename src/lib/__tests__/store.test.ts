@@ -413,6 +413,22 @@ describe("the owner's moves from the screen", () => {
     expect((await setRow(db, { row: "desk", onYou: ["Press: Say whether rows 7 and 8 are wanted."] })).row.onYou).toEqual([]);
   });
 
+  test("a line that is on the row stays when it is sent again, although he ticked it off with another word", async () => {
+    await make();
+    const both = ["Try: Look at the pane", "Press: Look at the pane"];
+    await setRow(db, { row: "desk", onYou: both });
+    await ownerMove(db, { row: "desk", move: "tick", line: both[0], by: OWNER });
+    // He ticked one of the two.
+    expect((await setRow(db, { row: "desk", onYou: both })).row.onYou).toEqual([both[1]]);
+    await ownerMove(db, { row: "desk", move: "tick", line: both[1], by: OWNER });
+    expect((await setRow(db, { row: "desk", onYou: both })).row.onYou).toEqual([]);
+    // He put one back.
+    await ownerMove(db, { row: "desk", move: "untick", line: both[0], by: OWNER });
+    const sent = await setRow(db, { row: "desk", onYou: both });
+    expect(sent.row.onYou).toEqual([both[0]]);
+    expect(sent.leftOut.map((entry) => entry.line)).toEqual([both[1]]);
+  });
+
   test("another status over his mark is written, and the mark keeps a note of it", async () => {
     await make();
     await ownerMove(db, { row: "desk", move: "done", by: OWNER });

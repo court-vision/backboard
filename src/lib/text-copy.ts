@@ -77,3 +77,15 @@ export async function catchUp(newest: string): Promise<void> {
     asking = false;
   }
 }
+
+/**
+ * Asks for what is new although the server told of nothing: a time has come that a merge chain
+ * waited for, which changes how much is on him and is written nowhere. A tab without a copy has
+ * nothing to bring up to date.
+ */
+export async function lookAgain(): Promise<void> {
+  if (mark === null) return;
+  const newest = heard ?? mark;
+  mark = null;
+  await catchUp(newest);
+}

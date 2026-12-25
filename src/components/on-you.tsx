@@ -1,12 +1,13 @@
 import Link from "next/link";
 
-import { PART_TITLE, readAsk } from "@/lib/asks";
-import type { Chain } from "@/lib/chain";
+import { lineKey, PART_TITLE, readAsk } from "@/lib/asks";
+import { prName, type Chain } from "@/lib/chain";
+import { chainStatus } from "@/lib/chain-status";
 import type { Entry, OnYou } from "@/lib/on-you";
 import { sectionOpen, type SectionChoices } from "@/lib/prefs";
 import { timeShown, type SortName } from "@/lib/sort";
 import type { TreeRow } from "@/lib/store";
-import { standingWaits } from "@/lib/waits";
+import type { JustTicked } from "@/lib/ticked";
 
 import { AskLine, Bullet } from "./ask-line";
 import { ChainLine } from "./chain-line";
@@ -15,8 +16,8 @@ import { Move } from "./move";
 
 type Props = {
   list: OnYou;
-  /** The row he just ticked a line off on, if he did. */
-  tickedOn?: TreeRow;
+  /** The line he just ticked off here, if he did. */
+  ticked: JustTicked | null;
   choices: SectionChoices;
   /** The id of the open row, if any. */
   selected?: string;
@@ -33,17 +34,16 @@ type Props = {
  * "Press now" is always shown, because an empty one says something too. Under it stand the merge
  * chains that will be his to start and are not yet, each with what it waits for.
  */
-export function OnYouList({ list, tickedOn, choices, selected, href, sort, now }: Props) {
-  const last = tickedOn?.ticked.at(-1);
+export function OnYouList({ list, ticked, choices, selected, href, sort, now }: Props) {
   const heading = (row: TreeRow, under: TreeRow | null) => <Heading row={row} under={under} open={row.id === selected} href={href(row.id)} sort={sort} now={now} />;
   return (
     <>
-      {tickedOn && last && (
+      {ticked && (
         <div className="undo" role="status">
           <p>
-            <span className="mu">Ticked off:</span> {readAsk(last.line).words}
+            <span className="mu">Ticked off:</span> {readAsk(ticked.line).words}
           </p>
-          <Move row={tickedOn.id} move="untick" line={last.line} beside={selected ?? ""} label="Put back" about={`Put back: ${last.line}`} />
+          <Move row={ticked.row} move="untick" line={ticked.line} beside={selected ?? ""} label="Put back" about={`Put back: ${ticked.line}`} />
         </div>
       )}
       {list.parts
@@ -71,9 +71,9 @@ export function OnYouList({ list, tickedOn, choices, selected, href, sort, now }
                     <div role="listitem" key={row.id} className={`ask later${row.id === selected ? " sel" : ""}`}>
                       {heading(row, under)}
                       <ChainLine chain={chain} now={now} />
-                      {standingWaits(chain, now).map((wait) => (
-                        <p key={wait.key} className="mu sm">
-                          {wait.why}
+                      {reasons(chain, now).map((reason, index) => (
+                        <p key={index} className="mu sm">
+                          {reason}
                         </p>
                       ))}
                     </div>
@@ -114,10 +114,19 @@ function Lines({ entry: { row, chain, lines }, beside }: { entry: Entry; beside:
         </li>
       )}
       {lines.map((line, index) => (
-        <AskLine key={index} row={row.id} line={line} beside={beside} />
+        <AskLine key={lineKey(lines, index)} row={row.id} line={line} beside={beside} />
       ))}
     </ul>
   );
+}
+
+/**
+ * Why a chain is not his to start yet: what its waits say, and what blocks it. For checks that are
+ * still at work the chain's own line says enough.
+ */
+function reasons(chain: Chain, now: number): string[] {
+  const { state, why, waits } = chainStatus(chain, (step) => prName(step).split("/").at(-1)!, now);
+  return [...waits.map((wait) => wait.why), ...(state === "blocked" ? why : [])];
 }
 
 /** What pressing Merge chain would merge. */

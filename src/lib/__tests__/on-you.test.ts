@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { readAsk } from "../asks";
+import { lineKey, readAsk } from "../asks";
 import type { Chain, Step } from "../chain";
 import { chainAsks, countOnYou, onYouList } from "../on-you";
 import type { TreeRow } from "../store";
@@ -68,6 +68,12 @@ describe("whether a merge chain is the owner's to start", () => {
     expect(asks(chain([step("done")]))).toBeNull();
     expect(asks(READY, "Later")).toBeNull();
   });
+});
+
+test("a line keeps its key when another one is gone, and one that is there twice has two", () => {
+  const keys = (lines: string[]) => lines.map((_, at) => lineKey(lines, at));
+  expect(keys(["Try: B"])).toEqual(keys(["Try: A", "Try: B"]).slice(1));
+  expect(new Set(keys(["Try: A", "Try: A", "Try: B"])).size).toBe(3);
 });
 
 describe("the one list", () => {

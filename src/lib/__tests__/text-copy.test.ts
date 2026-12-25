@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 
 import { parseQuery, type RowText } from "../search";
 import type { TextAnswer } from "../search-text";
-import { catchUp, currentIndex, watchIndex } from "../text-copy";
+import { catchUp, currentIndex, lookAgain, watchIndex } from "../text-copy";
 
 const text = (id: string, line: string): RowText => ({
   row: { id, title: `Row ${id}`, status: "In progress", onYou: 0, updatedAt: "2026-12-22T00:00:00.000Z" },
@@ -82,4 +82,20 @@ test("a copy that cannot be brought up to date stays, and the next change is ask
   await catchUp("p-7");
   expect(asked).toHaveLength(2);
   expect(found("heron")).toEqual(["b"]);
+});
+
+test("the text is asked for again without a word from the server when a time has come, once", async () => {
+  answers = [() => ({ mark: "p-7", rows: [{ id: "b", stamp: "b5", text: text("b", "a stork") }] })];
+  await lookAgain();
+  expect(asked).toEqual([{ b: "b4" }]);
+  expect(found("stork")).toEqual(["b"]);
+  await catchUp("p-7");
+  expect(asked).toHaveLength(1);
+
+  // One that fails is made good by the next word, also when that says nothing new.
+  await lookAgain();
+  expect(found("stork")).toEqual(["b"]);
+  answers = [() => ({ mark: "p-7", rows: [{ id: "b", stamp: "b6", text: text("b", "a crane") }] })];
+  await catchUp("p-7");
+  expect(found("crane")).toEqual(["b"]);
 });

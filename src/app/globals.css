@@ -939,10 +939,10 @@ a.row.sel:hover {
   background: var(--panel) center / 12px no-repeat;
   cursor: pointer;
 }
-/* The box is small, and what a finger or a pointer can hit around it is not. */
+/* The box is small, and what a finger or a pointer can hit around it is not. It ends before the next line's does. */
 .tickbox::after {
   position: absolute;
-  inset: -6px -6px -6px -12px;
+  inset: -5px -6px -5px -12px;
   content: "";
 }
 .tickbox:hover,
@@ -1906,10 +1906,10 @@ body:has(.page.narrow) {
     padding: 12px 16px 13px;
   }
   .ask-l {
-    margin-top: 10px;
+    margin-top: 14px;
   }
   .tickbox::after {
-    inset: -10px -12px -10px -16px;
+    inset: -9px -12px -9px -16px;
   }
   .soon,
   .undo {

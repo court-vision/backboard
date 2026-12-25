@@ -492,9 +492,11 @@ export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> 
     // A line the owner ticked off stays off, whatever list a thread sends: a thread that still
     // holds the row as it was would otherwise put it back without knowing he had answered it. The
     // word for its kind does not count: the same line in another part of his list is the same ask.
-    const off = new Map(before.ticked.map((entry) => [readAsk(entry.line).words, entry]));
-    const leftOut = (onYou ?? []).flatMap((line) => off.get(readAsk(line).words) ?? []);
-    const kept = onYou?.filter((line) => !off.has(readAsk(line).words));
+    // A line that is on the row now is not off, whatever he ticked: he left it there or put it back.
+    const ticks = new Map(before.ticked.map((entry) => [readAsk(entry.line).words, entry]));
+    const off = (line: string) => (before.onYou.includes(line) ? undefined : ticks.get(readAsk(line).words));
+    const leftOut = (onYou ?? []).flatMap((line) => off(line) ?? []);
+    const kept = onYou?.filter((line) => !off(line));
     // Another status over the owner's mark is written, since work can start again on his word in a
     // thread. The mark keeps a note of it, so the screen and the next read still show what he did.
     let mark = before.ownerMark;

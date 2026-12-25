@@ -4,6 +4,7 @@ import { currentUser, fromAnotherSite } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { baseUrl } from "@/lib/github-oauth";
 import { ownerMove, UserError, type OwnerMove } from "@/lib/store";
+import { tickedMark } from "@/lib/ticked";
 import { viewFrom, viewParams } from "@/lib/view";
 
 // The owner's moves on a row, from the screen: mark it Done or undo that, tick off a line that is
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
       // The row changed after his page was drawn, so nothing was marked. The page says so.
       if (stale) query.set("row", "changed");
       // The line is gone from the list, so the list says what was ticked, with a way to put it back.
-      if (changed && move.move === "tick" && beside !== null) query.set("ticked", row);
+      if (changed && move.move === "tick" && beside !== null) query.set("ticked", tickedMark(row, move.line));
     } catch (error) {
       // The row is gone. The page says so when it is drawn again.
       if (!(error instanceof UserError)) throw error;
