@@ -35,7 +35,7 @@ export type Query = {
 
 /** Where in a row something is written. The screen puts an id on that place, so a result opens the row right there. */
 export type Place = {
-  part: "waiting" | "on-you" | "ticked" | "step" | "plan" | "doc";
+  part: "waiting" | "on-you" | "ticked" | "step" | "wait" | "plan" | "doc";
   /** In a part of the doc, the line it starts on, counted from 1. In a list, its place there, counted from 0. */
   at: number;
 };

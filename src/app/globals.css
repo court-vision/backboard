@@ -847,6 +847,9 @@ a.row.sel:hover {
 .rowc.s-blocked b {
   color: var(--bad);
 }
+.rowc b.till {
+  color: var(--wait);
+}
 .row .wait,
 .row .mine {
   grid-column: 1 / -1;
@@ -1121,6 +1124,7 @@ a.row.sel:hover {
 }
 .gn {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
   border-radius: 3px;
   color: inherit;
@@ -1209,12 +1213,42 @@ a.row.sel:hover {
 .k-bad .gn-fill {
   background: var(--bad);
 }
+/* A wait: a stretch of the line and not a bar, dashed while it tells him to hold off. */
+.gn-wait {
+  height: 3px;
+  margin: 3.5px 0 9.5px;
+  background: var(--track);
+}
+.gn.open .gn-wait {
+  background: var(--ok);
+}
+.w-standing .gn-wait {
+  background: repeating-linear-gradient(90deg, var(--waitline) 0 6px, transparent 6px 11px);
+}
+.gn[class*="w-"] .gn-n {
+  font-family: var(--body);
+}
+.w-standing .gn-w,
+.till {
+  color: var(--wait);
+}
+.w-over .gly {
+  color: var(--ok);
+}
+.gn-u {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* the same, the size of a word */
 .mini {
   flex: none;
 }
 .mini .way {
   stroke-width: 1.5;
+}
+.mini .w-standing {
+  stroke: var(--waitline);
+  stroke-dasharray: 3 2;
 }
 .mini .bar {
   fill: var(--track);
@@ -1283,6 +1317,23 @@ a.row.sel:hover {
 .step > details > summary .car {
   color: var(--mut);
 }
+/* What a wait is for can take several lines, so the marks before it stay with the first. */
+.step > details > summary.wait-h {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.wait-h > b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wait-h > .chip {
+  flex: none;
+  margin-top: 1px;
+}
+.wait-h > .car,
+.wait-h > .gly {
+  margin-top: 5px;
+}
 .step > details > summary .size {
   margin-left: auto;
   white-space: nowrap;
@@ -1333,6 +1384,16 @@ a.row.sel:hover {
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+/* One under the other, for things that may take more than a line. */
+.marks.each {
+  flex-direction: column;
+}
+.marks.each li {
+  align-items: flex-start;
+}
+.marks.each .gly {
+  margin-top: 4px;
 }
 .c-passed > .gly {
   color: var(--ok);

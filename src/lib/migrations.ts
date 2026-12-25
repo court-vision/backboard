@@ -146,4 +146,32 @@ export const MIGRATIONS: Migration[] = [
       `alter table images alter column data set storage external`,
     ],
   },
+  {
+    name: "0008_chain_waits",
+    statements: [
+      // A wait is a step of a chain that merges nothing: it tells the owner to
+      // hold off until something is so, and why. It is kept apart from the
+      // steps that merge, so nothing that merges can be held by one. What it
+      // is for is a time (`from_at`), another row's chain (`on_row`, and when
+      // that was done), an event in words (and when a thread said that it had
+      // happened), or more than one of them. `position` counts with the steps'.
+      `create table chain_waits (
+         row_id          text not null references rows (id) on delete cascade,
+         key             text not null,
+         position        integer not null,
+         after           jsonb not null default '[]'::jsonb,
+         why             text not null,
+         from_at         timestamptz,
+         on_row          text references rows (id) on delete cascade,
+         on_row_done_at  timestamptz,
+         event           text,
+         event_at        timestamptz,
+         primary key (row_id, key)
+       )`,
+      `create index chain_waits_on_row on chain_waits (on_row)`,
+      // The waits a step comes after. Its own \`after\` names only the pull
+      // requests before it, on the far side of a wait too.
+      `alter table chain_steps add column waits jsonb not null default '[]'::jsonb`,
+    ],
+  },
 ];

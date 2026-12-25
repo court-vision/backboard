@@ -1,5 +1,6 @@
 import { CHECK_AFTER, parseCheck, type Verdict } from "./checks";
 import { type Chain, type Step, type StepState } from "./chain";
+import { standingWaits, type Wait } from "./waits";
 
 /**
  * Where a merge chain stands as a whole, in a word: the status the screen
@@ -10,6 +11,7 @@ import { type Chain, type Step, type StepState } from "./chain";
 export type ChainState =
   | "unread" // GitHub has not been read for every step yet
   | "blocked" // someone has to act: a check says no, a merge or a deploy failed, or a deploy went silent
+  | "wait" // not started, and a wait tells the owner to hold off
   | "checking" // not started, and a check has not passed yet but will by itself
   | "ready" // not started, and nothing stands in the way
   | "running"
@@ -21,6 +23,8 @@ export type ChainStatus = {
   label: string;
   /** What it comes down to right now, one line for each step that says something. */
   why: string[];
+  /** The waits that tell the owner to hold off, whatever the state is. They hold nothing themselves. */
+  waits: Wait[];
   done: number;
   total: number;
 };
@@ -28,6 +32,7 @@ export type ChainStatus = {
 const LABEL: Record<ChainState, string> = {
   unread: "Not read yet",
   blocked: "Blocked",
+  wait: "Wait",
   checking: "Waiting on checks",
   ready: "Ready to merge",
   running: "Running",
@@ -54,11 +59,14 @@ export const waitsFor = (step: Step) => (onReviews(against(step, "waiting")) ? F
  * their turn too: a chain is ready when pressing the button would carry it
  * through as things stand. While it runs, only the steps whose turn has come
  * count, since the others can still change before theirs.
+ *
+ * A wait counts only before the start: the press is the owner's way past it.
  */
-export function chainStatus(chain: Chain, name: (step: Step) => string): ChainStatus {
+export function chainStatus(chain: Chain, name: (step: Step) => string, now: number = Date.now()): ChainStatus {
   const total = chain.steps.length;
   const done = chain.steps.filter((step) => step.state === "done").length;
-  const make = (state: ChainState, why: string[] = []): ChainStatus => ({ state, label: LABEL[state], why, done, total });
+  const waits = standingWaits(chain, now);
+  const make = (state: ChainState, why: string[] = []): ChainStatus => ({ state, label: LABEL[state], why, waits, done, total });
   const left = chain.steps.filter((step) => step.state !== "done");
   if (left.length === 0) return make("done");
 
@@ -68,10 +76,12 @@ export function chainStatus(chain: Chain, name: (step: Step) => string): ChainSt
     // A step can be merged and not done before a start: someone merged it by hand.
     const no = left.filter((step) => HELD.includes(step.state) || against(step, "failed").length > 0);
     if (no.length) return make("blocked", no.map((step) => `${name(step)}: ${said(against(step, "failed")) || step.note || "failed"}`));
-    const waits = left.filter((step) => against(step, "waiting").length > 0);
-    if (waits.length) {
-      const status = make("checking", waits.map((step) => `${name(step)}: ${said(against(step, "waiting"))}`));
-      return waits.every((step) => onReviews(against(step, "waiting"))) ? { ...status, label: FOR_REVIEWS } : status;
+    const unanswered = left.filter((step) => against(step, "waiting").length > 0);
+    const checks = unanswered.map((step) => `${name(step)}: ${said(against(step, "waiting"))}`);
+    if (waits.length) return make("wait", checks);
+    if (unanswered.length) {
+      const status = make("checking", checks);
+      return unanswered.every((step) => onReviews(against(step, "waiting"))) ? { ...status, label: FOR_REVIEWS } : status;
     }
     return make("ready");
   }

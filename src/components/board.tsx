@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { Fragment } from "react";
 
 import { Logo } from "@/components/logo";
 import { prName, readChain, readChains, type Chain } from "@/lib/chain";
@@ -17,6 +18,7 @@ import { ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
 import { FOUND_ID, viewQuery, type View } from "@/lib/view";
+import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
 
 import { ChainSection } from "./chain";
@@ -29,6 +31,8 @@ import { EndLink, Frame, ViewFields, ViewLink, Views } from "./searching";
 import { SortPicker } from "./sort-picker";
 import { ListToggle, Split } from "./split";
 import { tone } from "./tone";
+import { Until } from "./until";
+import { Wake } from "./wake";
 
 type Props = {
   user: string;
@@ -119,6 +123,8 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const sort = parseSort(jar.get(SORT_COOKIE)?.value);
   const now = clock();
 
+  const wake = nextTime(chains.values(), now);
+
   const total = rows.length;
   const onYou = rows.reduce((sum, row) => sum + row.onYou.length, 0);
   // Where a row sits is settled on the whole list, so the narrowed view shows it in the same section.
@@ -157,6 +163,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   return (
     <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
       <Live mark={mark} />
+      {wake !== null && <Wake drawn={now} ms={wake - now} />}
       <Split
         width={listWidth}
         hidden={listHidden}
@@ -271,7 +278,7 @@ function SectionList({
                   <span className="vh"> on you</span>
                 </span>
               )}
-              {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} />}
+              {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} now={now} />}
               {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
               {onlyMine && row.onYou.length > 0 && (
                 <ul className="mine">
@@ -289,14 +296,23 @@ function SectionList({
 }
 
 /** Where a row's merge chain stands, under the row. A chain that is done is behind the row and says nothing here. */
-function ChainLine({ chain }: { chain: Chain }) {
-  const { state, label, why, done, total } = chainStatus(chain, prName);
+function ChainLine({ chain, now }: { chain: Chain; now: number }) {
+  const { state, label, why, waits, done, total } = chainStatus(chain, prName, now);
   if (state === "done") return null;
   return (
-    <span className={`rowc s-${state}`} title={why.join("\n") || undefined}>
-      <MiniGraph chain={chain} />
+    <span className={`rowc s-${state}`} title={[...waits.map((wait) => wait.why), ...why].join("\n") || undefined}>
+      <MiniGraph chain={chain} now={now} />
       <span>
-        <span className="mu">Merge chain:</span> <b>{label}</b> <span className="mu">· {done} of {total} done</span>
+        <span className="mu">Merge chain:</span> {state !== "wait" && <b>{label}</b>}
+        {waits.map((wait, index) => (
+          <Fragment key={wait.key}>
+            {(index > 0 || state !== "wait") && ", "}
+            <b className="till">
+              {index === 0 && state === "wait" ? "Wait" : "wait"} until <Until wait={wait} now={now} />
+            </b>
+          </Fragment>
+        ))}{" "}
+        <span className="mu">· {done} of {total} done</span>
       </span>
     </span>
   );
@@ -514,7 +530,7 @@ function Detail({
         </section>
 
         {chain && (
-          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} found={foundAt("step")} />
+          <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} found={foundAt("step")} foundWait={foundAt("wait")} />
         )}
 
         {old && shown && doc && (

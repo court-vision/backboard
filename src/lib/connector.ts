@@ -30,6 +30,7 @@ import {
   type TreeRow,
 } from "./store";
 import { MAX_QUERY } from "./view";
+import { everyStep, isWait, MAX_EVENT, MAX_WHY, untilWords, waitState, type Wait } from "./waits";
 
 /**
  * What Claude gets: eight calls and the text below. Backboard checks nothing a
@@ -83,6 +84,10 @@ When the work ends in pull requests, declare them with chain instead of listing 
 - ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open, and no review bot is still at work on the pull request), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
 - plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
+A step can also be a wait: something the owner should hold off for before he merges the steps after it, and why. Declare one whenever a chain could merge today and should not yet, and say it there, not only in on_you or in chat. Do not put off declaring the chain instead. A wait has a key, which the steps after it name in after, and:
+- from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
+- why: the reason, in a sentence or two for the owner.
+The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
 Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 The opening of a pull request's description
@@ -121,8 +126,10 @@ function plan(row: { planDone: number; planTotal: number }): string | null {
 
 /** Where a chain stands, for a row's line in the tree: "chain 1 of 3, running". */
 function chainFact(chain: Chain): string {
-  const { state, label, done, total } = chainStatus(chain, prName);
-  return `chain ${done} of ${total}${state === "done" ? "" : `, ${label.toLowerCase()}`}`;
+  const { state, label, waits, done, total } = chainStatus(chain, prName);
+  const until = waits.map((wait) => `wait until ${untilWords(wait, Date.now())}`);
+  const said = [...(state === "done" || state === "wait" ? [] : [label.toLowerCase()]), ...until];
+  return [`chain ${done} of ${total}`, ...said].join(", ");
 }
 
 function treeLine(row: TreeRow, baseDepth: number, chains?: Map<string, Chain>): string {
@@ -218,14 +225,35 @@ function chainBlock(chain: Chain | null): string {
       : chain.startedAt
         ? `merge chain: running since ${chain.startedAt}${chain.startedBy ? `, started by ${chain.startedBy}` : ""} (${done} of ${chain.steps.length} done)`
         : `merge chain: not started (${done} of ${chain.steps.length} done). The owner starts it from the screen.`;
-  const lines = chain.steps.flatMap((step, index) => [
-    `  ${index + 1}. ${step.key}: ${prName(step)}${step.after.length ? `, after ${step.after.join(", ")}` : ""} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
+  const lines = everyStep(chain).flatMap((step, index) => (isWait(step) ? waitLines(step, index + 1, chain) : [
+    `  ${index + 1}. ${step.key}: ${prName(step)}${afterWords([...step.after, ...step.waits])} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
     ...(step.title ? [`     title: ${step.title}`] : []),
     `     summary: ${step.summary ?? (step.title ? NO_SUMMARY : "not read from GitHub yet")}`,
     `     plan: ${step.plan ?? "not said"}`,
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
-  ]);
+  ]));
   return [head, ...lines].join("\n");
+}
+
+const afterWords = (keys: string[]) => (keys.length ? `, after ${keys.join(", ")}` : "");
+const WAIT_STATE = {
+  standing: "the screen tells the owner to hold off",
+  over: "over",
+  skipped: "not over, and the owner went ahead",
+};
+
+/** A wait as a thread reads it: what it is for, where each part of that stands, and why. */
+function waitLines(wait: Wait, place: number, chain: Chain): string[] {
+  const now = Date.now();
+  return [
+    `  ${place}. ${wait.key}: a wait${afterWords(wait.after)} [${WAIT_STATE[waitState(wait, chain, now)]}]`,
+    ...(wait.from ? [`     from: ${wait.from} (${Date.parse(wait.from) <= now ? "it has come" : "not yet"})`] : []),
+    ...(wait.chain
+      ? [`     chain: ${wait.chain.rowId} (${wait.chainDoneAt ? `done, seen ${wait.chainDoneAt}` : wait.chain.total ? `${wait.chain.done} of ${wait.chain.total} steps done` : "that row has no chain yet"})`]
+      : []),
+    ...(wait.event ? [`     event: ${wait.event} (${wait.eventAt ? `happened, said ${wait.eventAt}` : "not said to have happened"})`] : []),
+    `     why: ${wait.why}`,
+  ];
 }
 
 // How many rows one search lists in full, and about how many characters of each passage. Enough to
@@ -337,7 +365,7 @@ export function registerTools(
     {
       title: "Search rows and docs",
       description:
-        "Find rows by the words in them: titles, docs, what is on the owner (lines ticked off too), what a row waits on, and the pull requests of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
+        "Find rows by the words in them: titles, docs, what is on the owner (lines ticked off too), what a row waits on, and the pull requests and waits of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
       inputSchema: z.object({
         query: z
           .string()
@@ -542,17 +570,31 @@ export function registerTools(
     {
       title: "Declare a row's merge chain",
       description:
-        "Declare the pull requests a row's work ends in, as a small graph of steps: the plan step each pull request belongs to, what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time, and Backboard reads each pull request from GitHub right away, so one that is already merged shows as merged. What a pull request does is not passed here: the screen shows the first paragraph of its description on GitHub, so open each description with a short blurb in plain prose on what it does and why the owner should care. The owner starts the chain from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
+        "Declare the pull requests a row's work ends in, as a small graph of steps: the plan step each pull request belongs to, what each waits for, the checks that make it ready to merge, and the checks that make it done. The whole chain is replaced each time, and Backboard reads each pull request from GitHub right away, so one that is already merged shows as merged. What a pull request does is not passed here: the screen shows the first paragraph of its description on GitHub, so open each description with a short blurb in plain prose on what it does and why the owner should care. A step can also be a wait, which merges nothing: it tells the owner to hold off until a time, another row's chain or an event, and why. Declare one when the chain could merge now and should not yet; it does not hold the merge. The owner starts the chain from the screen, and Backboard then merges each step when its turn comes. Declaring it again stops a running chain until the owner starts it again.",
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
         steps: z
           .array(
             z.object({
-              pr: z.string().describe('The pull request: "owner/repo#123", or its GitHub URL.'),
+              pr: z.string().optional().describe('The pull request: "owner/repo#123", or its GitHub URL. Every step has this or wait.'),
+              wait: z
+                .object({
+                  why: z.string().max(MAX_WHY).describe("Why the owner should hold off until then, in a sentence or two of plain prose."),
+                  from: z.string().optional().describe('The earliest time to merge the steps after it, with its zone: "2026-12-26T09:00:00-06:00". The screen shows it in the owner\'s own zone.'),
+                  chain: z.string().optional().describe("The id of another row whose merge chain has to be done first. Backboard sees when it is."),
+                  event: z
+                    .string()
+                    .max(MAX_EVENT)
+                    .optional()
+                    .describe('What has to happen first, when no time or chain says it, in words that read on from "Wait until": "the new job has run one clean night".'),
+                  happened: z.boolean().optional().describe("true once the event has happened. Left out, it stays as it was."),
+                })
+                .optional()
+                .describe("Instead of pr: something the owner should hold off for before the steps that name this one in after. It has from, chain or event, or more than one when all have to be so. It needs a key, and takes no ready, done, method or plan."),
               key: z
                 .string()
                 .optional()
-                .describe('A short name for the step, used in after. Left out, it is "<repo>-<number>", such as "backend-226".'),
+                .describe('A short name for the step, used in after. Left out, it is "<repo>-<number>", such as "backend-226". A wait has to have one.'),
               after: z
                 .array(z.string())
                 .optional()
@@ -649,7 +691,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
-    serverInfo: { name: "backboard", version: "0.11.0" },
+    serverInfo: { name: "backboard", version: "0.12.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

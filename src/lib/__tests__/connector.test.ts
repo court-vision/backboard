@@ -97,7 +97,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
+    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "A step can also be a wait", "A wait holds nothing", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -353,6 +353,35 @@ describe("the connector", () => {
       github = null;
       await call("chain", { row: "tool", steps: [] });
     }
+  });
+
+  test("a thread declares a wait, and read and tree say until when, why, and that it is over", async () => {
+    await call("set", { id: "waiting", title: "Waiting work" });
+    await call("set", { id: "first", title: "Work that goes first" });
+    const steps = (wait: Record<string, unknown>) => [
+      { key: "hold", wait: { why: "The merge restarts the api.", from: "2126-12-26T09:00:00-06:00", chain: "first", event: "the job has run one clean night", ...wait } },
+      { pr: "court-vision/backend#226", key: "api", after: ["hold"] },
+    ];
+    const declared = await call("chain", { row: "waiting", steps: steps({}) });
+    expect(declared.isError).toBe(false);
+    expect(declared.text).toContain(
+      [
+        "merge chain: not started (0 of 1 done). The owner starts it from the screen.",
+        "  1. hold: a wait [the screen tells the owner to hold off]",
+        "     from: 2126-12-26T15:00:00.000Z (not yet)",
+        "     chain: first (that row has no chain yet)",
+        "     event: the job has run one clean night (not said to have happened)",
+        "     why: The merge restarts the api.",
+        "  2. api: court-vision/backend#226, after hold [pending]",
+      ].join("\n"),
+    );
+    expect((await call("tree", { under: "waiting" })).text).toContain(
+      "chain 0 of 1, not read yet, wait until 2126-12-26T15:00:00.000Z, and “Work that goes first” has merged, and the job has run one clean night",
+    );
+    const said = await call("chain", { row: "waiting", steps: steps({ from: "2025-12-26T15:00:00Z", chain: undefined, happened: true }) });
+    expect(said.text).toContain("  1. hold: a wait [over]\n     from: 2025-12-26T15:00:00.000Z (it has come)\n     event: the job has run one clean night (happened, said ");
+    expect((await call("chain", { row: "waiting", steps: steps({ from: "tomorrow" }) })).text).toContain("is not a time with its zone");
+    for (const row of ["waiting", "first"]) await call("set", { row, archived: true });
   });
 
   test("a chain that cannot work is refused in words, and the one before it stays", async () => {
