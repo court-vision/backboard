@@ -99,3 +99,21 @@ test("the text is asked for again without a word from the server when a time has
   await catchUp("p-7");
   expect(found("crane")).toEqual(["b"]);
 });
+
+test("a time that comes while an answer is on its way is asked for after it, once", async () => {
+  let arrive = () => {};
+  const way = new Promise<void>((resolve) => (arrive = resolve));
+  answers = [
+    async () => {
+      await way;
+      return { mark: "p-8", rows: [{ id: "b", stamp: "b7", text: text("b", "a finch") }] };
+    },
+    () => ({ mark: "p-8", rows: [{ id: "b", stamp: "b8", text: text("b", "a wren") }] }),
+  ];
+  const first = catchUp("p-8");
+  await lookAgain();
+  arrive();
+  await first;
+  expect(asked).toEqual([{ b: "b6" }, { b: "b7" }]);
+  expect(found("wren")).toEqual(["b"]);
+});

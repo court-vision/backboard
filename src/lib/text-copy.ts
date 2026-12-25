@@ -17,6 +17,8 @@ let mark: string | null = null;
 let asking = false;
 /** The newest mark heard. */
 let heard: string | null = null;
+/** This copy may be behind whatever the marks say: see lookAgain. */
+let behind = false;
 const watchers = new Set<() => void>();
 
 /** How long the index is worked on at a time, in milliseconds. Between two turns the page answers him. */
@@ -65,14 +67,16 @@ export async function catchUp(newest: string): Promise<void> {
   if (asking) return;
   asking = true;
   try {
-    while (heard !== mark) {
+    while (behind || heard !== mark) {
       const reading: string | null = heard;
+      behind = false;
       await readNewer();
       // The answer may be newer than what was heard. Then nothing more was told, and this is the newest.
-      if (heard === reading) break;
+      if (!behind && heard === reading) break;
     }
   } catch {
-    // Nothing to do: see above.
+    // Nothing to do until the next time: see above.
+    behind = true;
   } finally {
     asking = false;
   }
@@ -80,12 +84,11 @@ export async function catchUp(newest: string): Promise<void> {
 
 /**
  * Asks for what is new although the server told of nothing: a time has come that a merge chain
- * waited for, which changes how much is on him and is written nowhere. A tab without a copy has
- * nothing to bring up to date.
+ * waited for, which changes how much is on him and is written nowhere. An answer that is on its way
+ * may be from before that time, so then it is asked once more after it.
  */
 export async function lookAgain(): Promise<void> {
-  if (mark === null) return;
-  const newest = heard ?? mark;
-  mark = null;
-  await catchUp(newest);
+  if (heard === null) return; // The first word brings the first copy.
+  behind = true;
+  await catchUp(heard);
 }
