@@ -850,21 +850,151 @@ a.row.sel:hover {
 .rowc b.till {
   color: var(--wait);
 }
-.row .wait,
-.row .mine {
+.row .wait {
   grid-column: 1 / -1;
   min-width: 0;
   padding-left: var(--in, 0px);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.row .mine {
-  margin: 0;
-  padding-left: calc(var(--in, 0px) + 16px);
+/*
+ * What is on you, across all rows (components/on-you.tsx): the row that asks, then its lines as a
+ * to-do list. The row's link covers the whole block, and the boxes that tick a line off lie over it.
+ */
+.ask {
+  position: relative;
+  padding: 10px 14px 11px;
+}
+.ask + .ask {
+  border-top: 1px solid var(--hair);
+}
+.ask:hover {
+  background: var(--idle);
+}
+.ask.sel {
+  background: var(--sel);
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+.ask-h {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  font-size: 12px;
+}
+.ask-t {
+  min-width: 0;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.ask-t::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+.ask-t:focus-visible {
+  outline: 0;
+}
+.ask-t:focus-visible::after {
+  outline: 2px solid var(--acc);
+  outline-offset: -2px;
+}
+.ask-w {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.ask ul {
+  padding: 0;
+  list-style: none;
+}
+.ask-l {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 0 10px;
+  margin-top: 6px;
+}
+.ask-l p {
+  overflow-wrap: anywhere;
+}
+/* A line reads on from its word ("Try: the new list"), which is the name of the part here. */
+.ask-l p::first-letter {
+  text-transform: uppercase;
+}
+.ask-m {
+  color: var(--mut);
+  text-align: center;
+}
+.tickbox {
+  position: relative;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  margin: 2.5px 0 0;
+  padding: 0;
+  border: 1.5px solid var(--mut);
+  border-radius: 3px;
+  background: var(--panel) center / 12px no-repeat;
+  cursor: pointer;
+}
+/* The box is small, and what a finger or a pointer can hit around it is not. */
+.tickbox::after {
+  position: absolute;
+  inset: -6px -6px -6px -12px;
+  content: "";
+}
+.tickbox:hover,
+.tickbox:active {
+  border-color: var(--mut);
+  background-color: var(--mut);
+  background-image: var(--tick);
+}
+/* The merge chains that are not on you yet stand on a shade of their own, as rows under a row do. */
+.soon {
+  padding: 9px 14px 7px;
+  border-bottom: 1px solid var(--well-line);
+  background: var(--well);
+  font-size: 12px;
+  font-weight: 600;
+}
+.ask.later {
+  background: var(--well);
+}
+.ask.later + .ask.later {
+  border-color: var(--well-line);
+}
+.ask.later:hover {
+  background: var(--well-idle);
+}
+.ask.later.sel {
+  background: var(--sel);
+}
+.ask.later .ask-t {
+  font-weight: 400;
+}
+.ask.later .rowc {
+  margin-top: 4px;
+}
+.ask.later .sm {
+  margin-top: 2px;
+  font-size: 12px;
+}
+/* What you just ticked off, with a way to put it back. */
+.undo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
   font-size: 13px;
 }
-.row .mine li + li {
-  margin-top: 3px;
+.undo p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* where a search found its words in a row */
 .under {
@@ -1075,6 +1205,12 @@ a.row.sel:hover {
 .line p {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* What a line asks, before the line. */
+.kind {
+  margin-right: 4px;
+  color: var(--mut);
+  font-weight: 600;
 }
 .line + .line,
 .step + .step {
@@ -1765,6 +1901,20 @@ body:has(.page.narrow) {
   }
   .row {
     padding: 12px 16px;
+  }
+  .ask {
+    padding: 12px 16px 13px;
+  }
+  .ask-l {
+    margin-top: 10px;
+  }
+  .tickbox::after {
+    inset: -10px -12px -10px -16px;
+  }
+  .soon,
+  .undo {
+    padding-right: 16px;
+    padding-left: 16px;
   }
   .sech {
     padding: 12px 16px;

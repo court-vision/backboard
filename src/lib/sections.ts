@@ -22,7 +22,7 @@ export type Section = {
   name: SectionName;
   /** The section's top-level rows, each followed by the rows under it. */
   rows: TreeRow[];
-  /** How many lines are on the owner across them, so an ask in a closed section still shows. */
+  /** How many things are on the owner across them, so an ask in a closed section still shows. */
   onYou: number;
 };
 
@@ -44,8 +44,9 @@ export function sectionOf(row: TreeRow, under: TreeRow[]): SectionName {
 /**
  * `rows` as listRows gives them: every parent followed by the rows under it.
  * Returns the sections that have rows, in the order the screen shows them.
+ * `onYou` is how many things a row has on the owner.
  */
-export function sectionRows(rows: TreeRow[]): Section[] {
+export function sectionRows(rows: TreeRow[], onYou: (row: TreeRow) => number): Section[] {
   // The list is depth first, so a top-level row's family is the run of rows up to the next top-level row.
   const families: TreeRow[][] = [];
   for (const row of rows) {
@@ -59,6 +60,6 @@ export function sectionRows(rows: TreeRow[]): Section[] {
   }
   return SECTION_ORDER.filter((name) => bySection.has(name)).map((name) => {
     const set = bySection.get(name)!;
-    return { name, rows: set, onYou: set.reduce((sum, row) => sum + row.onYou.length, 0) };
+    return { name, rows: set, onYou: set.reduce((sum, row) => sum + onYou(row), 0) };
   });
 }

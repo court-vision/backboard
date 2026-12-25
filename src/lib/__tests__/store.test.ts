@@ -403,6 +403,16 @@ describe("the owner's moves from the screen", () => {
     expect(again.leftOut).toEqual([]);
   });
 
+  test("a line he ticked off stays off when it is sent with a word for its kind, or with another one", async () => {
+    await make();
+    await ownerMove(db, { row: "desk", move: "tick", line: "Try it on a test team.", by: OWNER });
+    const sorted = await setRow(db, { row: "desk", onYou: ["Try: Try it on a test team.", "Decide: Say whether rows 7 and 8 are wanted."] });
+    expect(sorted.row.onYou).toEqual(["Decide: Say whether rows 7 and 8 are wanted."]);
+    expect(sorted.leftOut.map((entry) => entry.line)).toEqual(["Try it on a test team."]);
+    await ownerMove(db, { row: "desk", move: "tick", line: "Decide: Say whether rows 7 and 8 are wanted.", by: OWNER });
+    expect((await setRow(db, { row: "desk", onYou: ["Press: Say whether rows 7 and 8 are wanted."] })).row.onYou).toEqual([]);
+  });
+
   test("another status over his mark is written, and the mark keeps a note of it", async () => {
     await make();
     await ownerMove(db, { row: "desk", move: "done", by: OWNER });

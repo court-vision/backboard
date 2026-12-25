@@ -130,7 +130,7 @@ export function Views({ path, onYou }: { path: string; onYou: number }) {
       <EndLink href={path} className={`segb${on === "all" ? " on" : ""}`} aria-current={on === "all" ? "page" : undefined}>
         All rows
       </EndLink>
-      <EndLink href={`${path}?on=you`} className={`segb${on === "mine" ? " on" : ""}`} aria-current={on === "mine" ? "page" : undefined} title="Only rows with something on you">
+      <EndLink href={`${path}?on=you`} className={`segb${on === "mine" ? " on" : ""}`} aria-current={on === "mine" ? "page" : undefined} title="Everything on you, across all rows">
         On you
         {onYou > 0 && <span className="oy">{onYou}</span>}
       </EndLink>
