@@ -5,11 +5,12 @@ import type { Sql } from "./db";
 import { docBlocks, splitDoc } from "./doc";
 import { SearchIndex, SECTION, type Piece, type Place, type Query, type Result, type RowText } from "./search";
 import { docBodies, listRows, type TreeRow } from "./store";
+import { readWaits, type Wait } from "./waits";
 
 /**
  * The text a search looks in, read from the database: everything a row says. That is its title, what
  * it waits on, what is on the owner (the lines he ticked off too), the newest version of its doc, and
- * the pull requests of its merge chain.
+ * the pull requests and waits of its merge chain.
  *
  * The rows are read each time it is asked for, so it is never older than they are. The docs are most
  * of it, and a stored version of a doc never changes, so each is read and taken apart once.
@@ -58,20 +59,21 @@ function docPieces(body: string): Piece[] {
   });
 }
 
-function rowPieces(row: TreeRow, steps: Step[]): Piece[] {
+function rowPieces(row: TreeRow, steps: Step[], waits: Wait[]): Piece[] {
   const plain = (part: Place["part"], label: string, texts: string[]): Piece[] => texts.map((text, at) => ({ label, text, under: "", place: { part, at } }));
   return [
     ...plain("waiting", "Waiting on", row.waitingOn ? [row.waitingOn] : []),
     ...plain("on-you", "On you", row.onYou),
     ...plain("ticked", "Ticked off", row.ticked.map((entry) => entry.line)),
     ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary].filter(Boolean).join(" · "))),
+    ...plain("wait", "Wait in the merge chain", waits.map((wait) => [wait.event, wait.chain?.title, wait.why].filter(Boolean).join(" · "))),
   ];
 }
 
 /** The text of every row in the order of the list, archived rows too. */
 export async function searchText(db: Sql): Promise<StampedText[]> {
   const held = heldFor(db).docs;
-  const [rows, steps] = await Promise.all([listRows(db, { includeArchived: true }), allSteps(db)]);
+  const [rows, steps, waits] = await Promise.all([listRows(db, { includeArchived: true }), allSteps(db), readWaits(db)]);
   // The docs of the rows as they were read here. They are not looked up in what is held once the
   // missing ones have arrived: another reading may have put a newer or an older version there.
   const docs = new Map<string, Piece[]>();
@@ -97,7 +99,7 @@ export async function searchText(db: Sql): Promise<StampedText[]> {
       row: { id: row.id, title: row.title, status: row.status, onYou: row.onYou.length, updatedAt: row.updatedAt },
       above: path.map(({ id, title }) => ({ id, title })),
       archived: row.archived || path.some((other) => other.archived),
-      pieces: rowPieces(row, steps.get(row.id) ?? []),
+      pieces: rowPieces(row, steps.get(row.id) ?? [], waits.filter((wait) => wait.rowId === row.id)),
     };
     // The doc is in the stamp by its version, which is as good as its text and shorter.
     const stamp = createHash("sha1").update(JSON.stringify([own, row.docVersion])).digest("base64url").slice(0, 12);

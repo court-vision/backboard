@@ -39,6 +39,8 @@ steps. Each step is one pull request, with:
 - `done`: the checks that must pass after the merge for the step to count as done.
 - `plan`: the plan step the pull request belongs to, in the words of that line of the row's plan.
 
+A step can also be a **wait**, which merges nothing and tells the owner to hold off: see "Waits" below.
+
 What a pull request does is not declared. The screen shows the first paragraph of its description
 on GitHub (`src/lib/summary.ts`), read whenever the step is read and again when the description is
 edited, so it cannot fall behind the pull request. The connector's instructions tell threads to
@@ -123,6 +125,29 @@ What it cannot see:
   review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
   unread and leaves the step where it stood, rather than judge it on part of the list.
 
+### Waits
+
+A chain can be ready to merge and still have to wait, for a reason no check knows: the merge restarts a
+service that has to stay up tonight, or another row's work goes first. A **wait** is a step that says so
+(`src/lib/waits.ts`). It has a `why`, and what it is for, which is one of these or more than one together:
+
+| Field | The wait is over when |
+| --- | --- |
+| `from` | That time has come. |
+| `chain` | The merge chain of that other row is done. It stays over if the row is given another chain later. |
+| `event` | A thread says that it has happened (`happened: true`, when it declares the chain again). |
+
+The steps after a wait name it in `after`, like any other step. **It holds nothing.** While it stands
+the screen says "Wait until ...", with the reason, but the owner can press Merge chain all the same,
+and a started chain does not stop at a wait further on. The steps behind it keep their order: a pull
+request after a wait still waits for the pull requests before that wait. This is kept by how a chain is
+stored. A pull request's `after` in the table names only pull requests, and the waits before it stand
+in a column of their own that nothing that merges reads.
+
+Nothing polls for a wait either. A time is compared when the screen is drawn, and an open screen draws
+itself once more when the next one comes (`src/components/wake.tsx`). The end of a chain ends the waits
+for it, in the write that finished it.
+
 ## What Claude gets
 
 The connector is an MCP server at `/api/mcp` with eight calls:
@@ -136,7 +161,7 @@ The connector is an MCP server at `/api/mcp` with eight calls:
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
 | `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
 | `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
-| `chain` | Declares a row's merge chain, replacing the one it had. An empty list removes it. |
+| `chain` | Declares a row's merge chain, its waits too, replacing the one it had. An empty list removes it. |
 
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
@@ -151,8 +176,8 @@ One search (`src/lib/search.ts`) serves the owner's search field and the connect
 so both find the same rows in the same order.
 
 - **Where it looks:** a row's title and id, what it waits on, what is on the owner (the lines he
-  ticked off too), the newest version of its doc, and the pull requests of its merge chain. Archived
-  rows are found too, last, and marked as archived.
+  ticked off too), the newest version of its doc, and the pull requests and waits of its merge chain.
+  Archived rows are found too, last, and marked as archived.
 - **What it matches:** words, not meaning. A word is found from the start of a word, with its other
   endings (`merge` finds merged and merging), and part of a name counts (`alert user` finds
   `OPS_ALERT_USER_IDS`). Words in double quotes are found side by side. Common words (the, what,
@@ -320,6 +345,7 @@ At the top is the status of the chain as a whole (`src/lib/chain-status.ts`), re
 | --- | --- |
 | Not read yet | GitHub has not been read for every step. |
 | Blocked | Someone has to act: a check says no, a merge or a deploy failed, or a deploy went silent. |
+| Wait | Not started, and a wait tells you to hold off. Something that is blocked is said first, with the wait beside it. |
 | Waiting on checks | Not started, and a check is still running. |
 | Waiting for reviews | The same, when reviews are all it waits for. |
 | Ready to merge | Not started, and every step would go through as things stand, the later ones too. |
@@ -330,7 +356,9 @@ Under it the chain is drawn as a directed graph (`src/lib/graph.ts`), from left 
 stands one column after the last step it waits for, and steps that can merge side by side stand
 under each other. A chain in a line is one row of bars, which is a progress bar. A bar fills half
 way when its pull request is merged and all the way when the step is done, and a click on it goes to
-the step. When the chain is held up, or is running, a line under the graph says by what.
+the step. When the chain is held up, or is running, a line under the graph says by what. A wait has no
+bar, since nothing of it gets done. It is a stretch of the line: dashed and yellow while it tells you to
+hold off, with until when under it, and plain once it is over or you went ahead.
 
 Each step below has its pull request, where it stands, its title, what it does (the opening
 paragraph of its description), and what GitHub says of it (`src/lib/facts.ts`):
@@ -436,6 +464,7 @@ bun run build
 | `src/lib/connector.ts`, `connector-auth.ts` | The eight calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
+| `src/lib/waits.ts` | A chain's waits: declaring one, and whether it still stands. |
 | `src/lib/chain-status.ts` | Where a chain stands as a whole, and how each step of it is drawn. |
 | `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in. |
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
@@ -456,6 +485,7 @@ bun run build
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
+| `src/components/until.tsx`, `wake.tsx` | What a wait is still for, in the viewer's own time, and drawing the screen again when that time comes. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
 | `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |
 | `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |

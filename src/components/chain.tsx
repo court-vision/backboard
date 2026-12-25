@@ -2,12 +2,15 @@ import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
 import { chainStatus, waitsFor, type ChainState } from "@/lib/chain-status";
 import { FOUND_ID } from "@/lib/view";
+import { conditions, conditionWords, everyStep, isWait, isWaitedFor, waitState, type Condition, type Wait, type WaitState } from "@/lib/waits";
 
 import { ChainButtons } from "./chain-buttons";
 import { ChainGraph, stepId } from "./chain-graph";
 import { Glyph, type Mark } from "./glyph";
 import { Ago, LocalTime } from "./local-time";
 import { FactLines, Lines, Size } from "./pull-facts";
+import { ViewLink } from "./searching";
+import { Until } from "./until";
 
 const STATE: Record<Exclude<StepState, "waiting">, string> = {
   pending: "Waits for the steps before it",
@@ -37,6 +40,7 @@ const TONE: Record<StepState, string> = {
 export const CHAIN_TONE: Record<ChainState, string> = {
   unread: "t-idle",
   blocked: "t-bad",
+  wait: "t-wait",
   checking: "t-wait",
   ready: "t-you",
   running: "t-live",
@@ -58,6 +62,8 @@ type Props = {
   problem?: string;
   /** The step that answers the search best, by its place in the chain. */
   found?: number;
+  /** The same for a wait, by its place among the waits. */
+  foundWait?: number;
 };
 
 type Namer = (step: Step) => string;
@@ -90,9 +96,9 @@ function standing(step: Step, chain: Chain, name: Namer): string {
 }
 
 /** A row's merge chain: its status, its graph, its buttons, and its steps with what GitHub says of each pull request. */
-export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }: Props) {
+export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, foundWait }: Props) {
   const name = namer(chain);
-  const { state, label, why, done, total } = chainStatus(chain, name);
+  const { state, label, why, waits, done, total } = chainStatus(chain, name, now);
   const finished = state === "done";
   const started = chain.startedAt !== null;
   const unread = chain.steps.filter((step) => step.checkedAt === null).length;
@@ -123,16 +129,16 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
             stop: canRun && started && !finished,
             check: canRun && (!finished || facts.length < total),
           }}
-          blocked={state === "blocked"}
+          notNow={state === "blocked" || waits.length > 0}
           finished={finished}
           problem={problem}
         />
       </div>
 
-      <ChainGraph chain={chain} name={name} />
+      <ChainGraph chain={chain} name={name} now={now} />
 
       {why.length > 0 && (
-        <ul className={`why sm${state === "blocked" ? " bad" : state === "checking" ? " wait" : ""}`}>
+        <ul className={`why sm${state === "blocked" ? " bad" : state === "checking" || state === "wait" ? " wait" : ""}`}>
           {why.map((line) => (
             <li key={line}>{line}</li>
           ))}
@@ -169,14 +175,18 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
       )}
 
       <ol className="box steps">
-        {chain.steps.map((step, index) => (
+        {everyStep(chain).map((step) => isWait(step) ? <WaitItem key={step.key} wait={step} chain={chain} now={now} found={chain.waits[foundWait ?? -1] === step} /> : (
           <li key={step.key} className="step" id={stepId(step.key)}>
             {/* A step that is done folds to one line. Any other step is open, with what its pull request does and what it waits for. */}
-            <details id={index === found ? FOUND_ID : undefined} open={step.state !== "done" || index === found}>
+            <details id={chain.steps[found ?? -1] === step ? FOUND_ID : undefined} open={step.state !== "done" || chain.steps[found ?? -1] === step}>
               <summary>
                 <span className="car" aria-hidden="true" />
                 <a className="mono" href={prUrl(step)} rel="noreferrer noopener" title={prName(step)}>{name(step)}</a>
-                <span className={`chip ${TONE[step.state] ?? "t-go"}`}>{standing(step, chain, name)}</span>
+                {step.state === "ready" && isWaitedFor(step, chain, now) ? (
+                  <span className="chip t-idle">Ready after the wait</span>
+                ) : (
+                  <span className={`chip ${TONE[step.state] ?? "t-go"}`}>{standing(step, chain, name)}</span>
+                )}
                 {step.title && <span className="step-t" data-words>{step.title}</span>}
                 {step.facts && <Size facts={step.facts} />}
               </summary>
@@ -231,7 +241,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
       {canRun && !started && !finished && (
         <p className="mu sm">
           Merge chain merges each step once the steps before it are done and its checks pass. It keeps going as GitHub
-          reports in, until every step is done or you stop it.
+          reports in, until every step is done or you stop it.{waits.length > 0 && " A wait does not hold it: press it before the wait is over and it goes ahead."}
         </p>
       )}
       {canRun && !hasWebhook && !finished && (
@@ -241,6 +251,67 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found }:
         </p>
       )}
     </section>
+  );
+}
+
+const WAIT_CHIP: Record<WaitState, { tone: string; word: string }> = {
+  standing: { tone: "t-wait", word: "Hold off" },
+  over: { tone: "t-done", word: "Over" },
+  skipped: { tone: "t-idle", word: "Went ahead" },
+};
+
+/** A wait in the list of steps: until when, why, and how far each thing it is for has come. It folds once there is nothing to hold off for. */
+function WaitItem({ wait, chain, now, found }: { wait: Wait; chain: Chain; now: number; found: boolean }) {
+  const state = waitState(wait, chain, now);
+  const { tone, word } = WAIT_CHIP[state];
+  const parts = conditions(wait, now);
+  // A time alone is said whole in the line above it.
+  const more = parts.some((part) => part.kind !== "from");
+  return (
+    <li className="step" id={stepId(wait.key)}>
+      <details id={found ? FOUND_ID : undefined} open={state === "standing" || found}>
+        <summary className="wait-h">
+          <span className="car" aria-hidden="true" />
+          <Glyph mark="clock" />
+          <b className={state === "standing" ? "till" : undefined}>
+            Wait until <Until wait={wait} now={now} />
+          </b>
+          <span className={`chip ${tone}`}>{word}</span>
+        </summary>
+        <div className="step-b">
+          <p className="summary" data-words>{wait.why}</p>
+          {more && (
+            <dl className="checks sm">
+              <dt>Over when</dt>
+              <dd>
+                <ul className="marks each">
+                  {parts.map((part) => (
+                    <li key={part.kind} className={part.met ? "c-passed" : undefined}>
+                      <Glyph mark={part.met ? "yes" : "empty"} />
+                      <span>
+                        <ConditionLine wait={wait} condition={part} />
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </dl>
+          )}
+        </div>
+      </details>
+    </li>
+  );
+}
+
+function ConditionLine({ wait, condition: { kind, met } }: { wait: Wait; condition: Condition }) {
+  if (kind === "from") return <>it is {met && "past "}<LocalTime iso={wait.from!} /></>;
+  if (kind === "event") return <>{conditionWords(wait, kind)} <span className="mu">({met ? <>said <LocalTime iso={wait.eventAt!} /></> : "a thread says when"})</span></>;
+  const { rowId, title, done, total } = wait.chain!;
+  return (
+    <>
+      the merge chain of <ViewLink path={`/r/${encodeURIComponent(rowId)}`}>{title}</ViewLink> is done{" "}
+      <span className="mu">({met ? <LocalTime iso={wait.chainDoneAt!} /> : total ? `${done} of ${total} now` : "it has none yet"})</span>
+    </>
   );
 }
 

@@ -3,7 +3,7 @@
  * words beside a mark say it too, so the mark is hidden from a screen reader.
  */
 
-export type Mark = "yes" | "no" | "running" | "ready" | "empty" | "skipped";
+export type Mark = "yes" | "no" | "running" | "ready" | "empty" | "skipped" | "clock";
 
 const SHAPE: Record<Mark, React.ReactNode> = {
   yes: <path d="M2.6 6.4l2.3 2.3 4.5-5.1" />,
@@ -13,6 +13,7 @@ const SHAPE: Record<Mark, React.ReactNode> = {
   ready: <circle cx="6" cy="6" r="3.2" className="dot" />,
   empty: <circle cx="6" cy="6" r="3.6" />,
   skipped: <path d="M3 6h6" />,
+  clock: <path d="M6 1.6a4.4 4.4 0 1 0 .01 0M6 3.7V6l1.7 1.1" />,
 };
 
 export function Glyph({ mark }: { mark: Mark }) {

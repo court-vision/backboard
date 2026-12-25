@@ -12,6 +12,7 @@ const step = (key: string, input: Partial<Step> = {}): Step => ({
   repo: "court-vision/backend",
   pr: 1,
   after: [],
+  waits: [],
   ready: [],
   done: [],
   method: "merge",
@@ -34,6 +35,7 @@ const chain = (steps: Step[], started = false): Chain => ({
   startedAt: started ? "2026-12-22T05:00:00Z" : null,
   startedBy: started ? "jlkendrick" : null,
   steps,
+  waits: [],
 });
 const of = (steps: Step[], started = false) => chainStatus(chain(steps, started), (one) => one.key);
 
@@ -43,7 +45,7 @@ const green = verdict("ci", "met", "3 checks passed", "CI");
 describe("where a chain stands before it is started", () => {
   test("ready only when every step would go through, the ones waiting their turn too", () => {
     const api = step("api", { state: "ready", checks: [green] });
-    expect(of([api, step("web", { checks: [waits, green] })])).toEqual({ state: "ready", label: "Ready to merge", why: [], done: 0, total: 2 });
+    expect(of([api, step("web", { checks: [waits, green] })])).toEqual({ state: "ready", label: "Ready to merge", why: [], waits: [], done: 0, total: 2 });
     expect(of([api, step("web", { checks: [waits, verdict("ci", "waiting", "1 of 3 still running: build", "CI")] })])).toMatchObject({
       state: "checking",
       why: ["web: CI: 1 of 3 still running: build"],
@@ -62,6 +64,7 @@ describe("where a chain stands before it is started", () => {
       state: "checking",
       label: "Waiting for reviews",
       why: ["api: Review threads: none yet, reviewer-a still reviewing"],
+      waits: [],
       done: 0,
       total: 1,
     });
@@ -82,6 +85,7 @@ describe("where a chain stands before it is started", () => {
       state: "blocked",
       label: "Blocked",
       why: ["web: closed without being merged"],
+      waits: [],
       done: 1,
       total: 2,
     });
@@ -100,6 +104,7 @@ describe("where a started chain stands", () => {
       state: "running",
       label: "Running",
       why: ["api: merged. Deploy: in progress", "dp: CI: 1 of 3 still running: build"],
+      waits: [],
       done: 1,
       total: 4,
     });
@@ -110,7 +115,7 @@ describe("where a started chain stands", () => {
       state: "blocked",
       why: ["api: Deploy: failed in Production"],
     });
-    expect(of([step("api", { state: "done" })], true)).toEqual({ state: "done", label: "Done", why: [], done: 1, total: 1 });
+    expect(of([step("api", { state: "done" })], true)).toEqual({ state: "done", label: "Done", why: [], waits: [], done: 1, total: 1 });
     // A chain whose pull requests were all merged by hand is done without a start.
     expect(of([step("api", { state: "done" })])).toMatchObject({ state: "done" });
   });

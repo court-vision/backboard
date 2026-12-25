@@ -29,8 +29,8 @@ type Props = {
   row: string;
   /** Which buttons the chain has as it stands. */
   can: Record<Press, boolean>;
-  /** Whether the chain is held up, so that starting it is not the thing to do now. */
-  blocked: boolean;
+  /** Whether the chain is held up or tells him to hold off, so that starting it is not the thing to do now. */
+  notNow: boolean;
   finished: boolean;
   /** What went wrong with a press that loaded the page again, if anything. */
   problem?: string;
@@ -44,7 +44,7 @@ type Props = {
  * place. While the answer is on its way the chain is drawn as it moves (./live), so Stop is there as
  * soon as the start is written. Before the page's code has loaded, the form posts by itself.
  */
-export function ChainButtons({ row, can, blocked, finished, problem }: Props) {
+export function ChainButtons({ row, can, notNow, finished, problem }: Props) {
   const router = useRouter();
   /** The presses at work: sent, and what came of them not drawn yet. Each has a number, since a button can be pressed again before its first press is answered. */
   const [working, setWorking] = useState<{ press: Press; id: number }[]>([]);
@@ -94,7 +94,7 @@ export function ChainButtons({ row, can, blocked, finished, problem }: Props) {
         <form className="acts" method="post" action="/api/chain" onSubmit={send}>
           <input type="hidden" name="row" value={row} />
           <ViewFields />
-          {start && <Button press="start" busy={held || busy("start")} main={!blocked} label="Merge chain" at="Starting…" />}
+          {start && <Button press="start" busy={held || busy("start")} main={!notNow} label="Merge chain" at="Starting…" />}
           {stop && <Button press="stop" busy={busy("stop")} label="Stop" at="Stopping…" />}
           {can.check && <Button press="check" busy={busy("check")} label={finished ? "Read details" : "Check again"} at={finished ? "Reading…" : "Checking…"} />}
         </form>

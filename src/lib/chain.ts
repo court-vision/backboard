@@ -25,6 +25,7 @@ import { later } from "./later";
 import { announce } from "./live";
 import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
 import { summaryOf } from "./summary";
+import { chainMayBeDone, checkWait, readWaits, type DeclaredWait, type Wait, type WaitInput } from "./waits";
 
 /**
  * A row's merge chain: a small graph of steps. Each step merges one pull
@@ -36,6 +37,9 @@ import { summaryOf } from "./summary";
  * the owner presses a button. It reads the facts again and merges whatever
  * became ready. Where the chain stands is kept in the table, so a restart
  * loses nothing.
+ *
+ * Between them a chain can have waits (waits.ts), which merge nothing and hold
+ * nothing: they tell the owner to hold off, and why.
  *
  * One thing makes no report: a deploy that never finishes, or one GitHub is
  * never told of. So a step that waits for its deploy has a time (`dueAt`) by
@@ -63,7 +67,10 @@ export type Step = {
   position: number;
   repo: string;
   pr: number;
+  /** The steps that have to be done before this one merges. */
   after: string[];
+  /** The waits it comes after. They hold nothing. */
+  waits: string[];
   ready: string[];
   done: string[];
   method: MergeMethod;
@@ -98,12 +105,15 @@ export type Chain = {
   startedAt: string | null;
   startedBy: string | null;
   steps: Step[];
+  waits: Wait[];
 };
 
+/** A step as a thread declares it: a pull request to merge, or a wait. */
 export type StepInput = {
   key?: string;
   /** "owner/repo#123", or the pull request's URL. */
-  pr: string;
+  pr?: string;
+  wait?: WaitInput;
   after?: string[];
   ready?: string[];
   done?: string[];
@@ -136,6 +146,7 @@ type StepRecord = {
   repo: string;
   pr: number;
   after: unknown;
+  waits: unknown;
   ready: unknown;
   done: unknown;
   method: string;
@@ -167,6 +178,7 @@ function toStep(r: StepRecord): Step {
     repo: r.repo,
     pr: Number(r.pr),
     after: list<string>(r.after),
+    waits: list<string>(r.waits),
     ready: list<string>(r.ready),
     done: list<string>(r.done),
     method: (METHODS as string[]).includes(r.method) ? (r.method as MergeMethod) : "merge",
@@ -224,7 +236,9 @@ export function inOrder<T extends { key: string; after: string[] }>(steps: T[]):
   return out;
 }
 
-type Declared = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method" | "plan">;
+/** A step as it was declared. Its `after` names pull requests and waits alike. */
+type DeclaredPull = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method" | "plan">;
+type Declared = DeclaredPull | { key: string; after: string[]; wait: DeclaredWait };
 
 /** A line of words as it is kept: on one line, or null when there is nothing in it. */
 function words(key: string, name: string, value: string | undefined, max: number): string | null {
@@ -239,14 +253,30 @@ function words(key: string, name: string, value: string | undefined, max: number
 export function checkSteps(inputs: StepInput[]): Declared[] {
   if (inputs.length > MAX_STEPS) throw new UserError(`A chain holds at most ${MAX_STEPS} steps.`);
   const steps: Declared[] = [];
-  for (const input of inputs) {
-    const { repo, pr } = parsePr(input.pr);
-    const key = (input.key?.trim() || `${repo.split("/")[1]}-${pr}`).toLowerCase();
+  const add = (key: string, step: Declared) => {
     if (!KEY_SHAPE.test(key)) {
       throw new UserError(`"${key}" cannot be a step's key. Use lowercase letters, digits, dots, hyphens and underscores.`);
     }
-    if (steps.some((step) => step.key === key)) throw new UserError(`Two steps have the key "${key}". Give each step its own.`);
-    if (steps.some((step) => step.repo.toLowerCase() === repo.toLowerCase() && step.pr === pr)) {
+    if (steps.some((other) => other.key === key)) throw new UserError(`Two steps have the key "${key}". Give each step its own.`);
+    steps.push(step);
+  };
+  for (const input of inputs) {
+    const after = [...new Set((input.after ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean))];
+    if ((input.pr === undefined) === (input.wait === undefined)) {
+      throw new UserError(`${input.key ? `Step "${input.key}"` : "A step"} has ${input.pr === undefined ? "neither pr nor wait" : "both pr and wait"}. A step is a pull request to merge (pr) or something to hold off for (wait).`);
+    }
+    if (input.wait !== undefined) {
+      const key = input.key?.trim().toLowerCase();
+      if (!key) throw new UserError("A wait needs a key, so that the steps it comes before can name it in after.");
+      if (input.ready ?? input.done ?? input.method ?? input.plan) {
+        throw new UserError(`Wait "${key}" has ready, done, method or plan. Those are a pull request's: a wait merges nothing.`);
+      }
+      add(key, { key, after, wait: checkWait(key, input.wait) });
+      continue;
+    }
+    const { repo, pr } = parsePr(input.pr!);
+    const key = (input.key?.trim() || `${repo.split("/")[1]}-${pr}`).toLowerCase();
+    if (steps.some((step) => "pr" in step && step.repo.toLowerCase() === repo.toLowerCase() && step.pr === pr)) {
       throw new UserError(`${repo}#${pr} is in the chain twice.`);
     }
     const method = (input.method ?? "merge").trim().toLowerCase();
@@ -262,9 +292,8 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
       if (error instanceof CheckError) throw new UserError(`Step "${key}": ${error.message}`);
       throw error;
     }
-    const after = [...new Set((input.after ?? []).map((name) => name.trim().toLowerCase()).filter(Boolean))];
     const plan = words(key, "plan", input.plan, MAX_PLAN);
-    steps.push({ key, repo, pr, after, ready, done, method: method as MergeMethod, plan });
+    add(key, { key, repo, pr, after, ready, done, method: method as MergeMethod, plan });
   }
   for (const step of steps) {
     for (const name of step.after) {
@@ -275,7 +304,23 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
     }
   }
   inOrder(steps);
+  for (const step of steps) {
+    if ("wait" in step && !steps.some((other) => other.after.includes(step.key))) {
+      throw new UserError(`No step comes after the wait "${step.key}", so it would say nothing. Name it in the after of each step the owner should hold off merging.`);
+    }
+  }
   return steps;
+}
+
+/**
+ * The pull requests that have to be done before a step, and the waits it
+ * comes after. A wait holds nothing, so the step goes by the pull requests on
+ * the far side of it.
+ */
+function comesAfter(step: Declared, all: Declared[]): { after: string[]; waits: string[] } {
+  const named = all.filter((other) => step.after.includes(other.key));
+  const pulls = named.flatMap((other) => ("wait" in other ? comesAfter(other, all).after : [other.key]));
+  return { after: [...new Set(pulls)], waits: named.filter((other) => "wait" in other).map((other) => other.key) };
 }
 
 async function stepsOf(sql: Sql, rowId: string): Promise<Step[]> {
@@ -295,6 +340,7 @@ export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
     startedAt: row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null,
     startedBy: row?.chain_started_by ?? null,
     steps,
+    waits: await readWaits(db, rowId),
   };
 }
 
@@ -313,11 +359,12 @@ export async function readChains(db: Sql): Promise<Map<string, Chain>> {
     `select id, chain_started_at, chain_started_by from rows where chain_started_at is not null`,
   );
   const started = new Map(starts.map((row) => [row.id, row]));
+  const waits = await readWaits(db);
   return new Map(
     [...byRow].map(([rowId, steps]) => {
       const row = started.get(rowId);
       const startedAt = row?.chain_started_at ? new Date(row.chain_started_at).toISOString() : null;
-      return [rowId, { rowId, startedAt, startedBy: row?.chain_started_by ?? null, steps }];
+      return [rowId, { rowId, startedAt, startedBy: row?.chain_started_by ?? null, steps, waits: waits.filter((wait) => wait.rowId === rowId) }];
     }),
   );
 }
@@ -341,6 +388,9 @@ const sameChecks = (a: string[], b: string[]) => a.length === b.length && [...a]
  * stood, except that a done step whose done checks changed is only merged
  * again. A chain the owner had started is stopped: the owner's press covered
  * the chain as it was, so a changed chain waits for a new one.
+ *
+ * A wait declared again under the same key keeps what has already happened
+ * for the same row's chain and the same event.
  */
 export async function declareChain(
   db: Db,
@@ -348,14 +398,21 @@ export async function declareChain(
 ): Promise<{ chain: Chain | null; stopped: boolean }> {
   const declared = checkSteps(input.steps);
   const by = input.by?.trim() || null;
-  const result = await db.tx(async (sql) => {
+  const stopped = await db.tx(async (sql) => {
     const row = await lockRow(sql, input.row);
     const before = new Map((await stepsOf(sql, input.row)).map((step) => [step.key, step]));
     const running = row.chain_started_at !== null && [...before.values()].some((step) => step.state !== "done");
+    const waitsBefore = new Map((await readWaits(sql, input.row)).map((wait) => [wait.key, wait]));
     await sql.query(`delete from chain_steps where row_id = $1`, [input.row]);
+    await sql.query(`delete from chain_waits where row_id = $1`, [input.row]);
     let position = 0;
     for (const step of declared) {
       position += 1;
+      if ("wait" in step) {
+        await insertWait(sql, input.row, position, step, waitsBefore.get(step.key));
+        continue;
+      }
+      const { after, waits } = comesAfter(step, declared);
       const old = before.get(step.key);
       const same = old !== undefined && old.repo.toLowerCase() === step.repo.toLowerCase() && old.pr === step.pr;
       // "done" was said by the done checks the step had. If they are not the ones it has now, the
@@ -364,15 +421,15 @@ export async function declareChain(
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
       const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
-        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts, due_at)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb, $20)`,
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts, due_at, waits)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb, $20, $21::jsonb)`,
         [
           input.row,
           step.key,
           position,
           step.repo,
           step.pr,
-          JSON.stringify(step.after),
+          JSON.stringify(after),
           JSON.stringify(step.ready),
           JSON.stringify(step.done),
           step.method,
@@ -388,6 +445,7 @@ export async function declareChain(
           same ? old.summary : null,
           same && old.facts ? JSON.stringify(old.facts) : null,
           reopened ? dueFrom(Date.now()) : same ? old.dueAt : null,
+          JSON.stringify(waits),
         ],
       );
     }
@@ -398,10 +456,44 @@ export async function declareChain(
         where id = $1`,
       [input.row, JSON.stringify(kept), by],
     );
-    return { chain: await readChain(sql, input.row), stopped: running };
+    return running;
   });
   announce(input.row);
-  return result;
+  // Only now, when these waits can be read by whatever moves the chains they are for: a chain that
+  // was done before this is seen here, and one that is done after it sees the waits.
+  const waitsFor = new Set(declared.flatMap((step) => ("wait" in step && step.wait.chain ? [step.wait.chain] : [])));
+  for (const row of [...waitsFor, input.row]) await endWaitsFor(db, row);
+  return { chain: await readChain(db, input.row), stopped };
+}
+
+async function insertWait(sql: Sql, rowId: string, position: number, { key, after, wait }: Extract<Declared, { wait: DeclaredWait }>, old: Wait | undefined): Promise<void> {
+  if (wait.chain === rowId) throw new UserError(`Wait "${key}" is for the chain it is in. For a step of this chain, name that step in after.`);
+  if (wait.chain && (await sql.query(`select 1 from rows where id = $1`, [wait.chain])).length === 0) {
+    throw new UserError(`Wait "${key}" is for the merge chain of "${wait.chain}", and there is no such row. Call tree to see the rows.`);
+  }
+  const sameChain = old !== undefined && old.chain?.rowId === wait.chain;
+  const happened = wait.happened ?? (old?.event === wait.event && old?.eventAt != null);
+  await sql.query(
+    `insert into chain_waits (row_id, key, position, after, why, from_at, on_row, on_row_done_at, event, event_at)
+     values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10)`,
+    [
+      rowId,
+      key,
+      position,
+      JSON.stringify(after),
+      wait.why,
+      wait.from,
+      wait.chain,
+      sameChain ? old.chainDoneAt : null,
+      wait.event,
+      !happened ? null : old?.event === wait.event && old?.eventAt ? old.eventAt : new Date().toISOString(),
+    ],
+  );
+}
+
+/** Ends the waits for this row's chain if it is done, and tells the screens. */
+async function endWaitsFor(db: Db, rowId: string): Promise<void> {
+  for (const waiting of await chainMayBeDone(db, rowId)) announce(waiting);
 }
 
 /** The owner's press: from now on the chain merges each step as it becomes ready. */
@@ -864,6 +956,7 @@ export async function advance(
 
   await watchDeploys(db, gh, rowId);
   await syncOnYou(db, rowId);
+  await endWaitsFor(db, rowId);
   return result;
 }
 
