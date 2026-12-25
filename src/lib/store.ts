@@ -1,3 +1,4 @@
+import { CHAIN_ON_YOU_PREFIX, readAsk } from "./asks";
 import type { Db, Sql } from "./db";
 import { splitDoc } from "./doc";
 import { announceText } from "./live";
@@ -80,11 +81,6 @@ export type RowRead = RowWithDoc & {
 };
 
 export const MAX_DOC_BYTES = 400_000;
-/**
- * A started merge chain puts its own lines in a row's on_you (see chain.ts). They start with this,
- * so that a thread sending the whole list can neither drop them nor write one itself.
- */
-export const CHAIN_ON_YOU_PREFIX = "Merge chain: ";
 /** The status the owner's mark sets. */
 export const OWNER_DONE = "Done";
 // How many ticked lines a row remembers. Past this the oldest are forgotten, and a thread could write one of those again.
@@ -494,10 +490,13 @@ export async function setRow(db: Db, input: SetRowInput): Promise<SetRowResult> 
 
     const before = toRow(current);
     // A line the owner ticked off stays off, whatever list a thread sends: a thread that still
-    // holds the row as it was would otherwise put it back without knowing he had answered it.
-    const off = new Map(before.ticked.map((entry) => [entry.line, entry]));
-    const leftOut = (onYou ?? []).flatMap((line) => off.get(line) ?? []);
-    const kept = onYou?.filter((line) => !off.has(line));
+    // holds the row as it was would otherwise put it back without knowing he had answered it. The
+    // word for its kind does not count: the same line in another part of his list is the same ask.
+    // A line that is on the row now is not off, whatever he ticked: he left it there or put it back.
+    const ticks = new Map(before.ticked.map((entry) => [readAsk(entry.line).words, entry]));
+    const off = (line: string) => (before.onYou.includes(line) ? undefined : ticks.get(readAsk(line).words));
+    const leftOut = (onYou ?? []).flatMap((line) => off(line) ?? []);
+    const kept = onYou?.filter((line) => !off(line));
     // Another status over the owner's mark is written, since work can start again on his word in a
     // thread. The mark keeps a note of it, so the screen and the next read still show what he did.
     let mark = before.ownerMark;

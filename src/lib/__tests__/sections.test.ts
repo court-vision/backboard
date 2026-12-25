@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { isDone, isLater, sectionRows, type Section } from "../sections";
+import { isDone, isLater, sectionRows as sectionsOf, type Section } from "../sections";
 import type { TreeRow } from "../store";
 
 let position = 0;
@@ -29,6 +29,7 @@ function row(id: string, status: string, depth = 0, onYou: string[] = []): TreeR
   };
 }
 
+const sectionRows = (rows: TreeRow[]) => sectionsOf(rows, (one) => one.onYou.length);
 /** The sections as "name: ids", one line each. */
 const shape = (sections: Section[]) => sections.map((section) => `${section.name}: ${section.rows.map((r) => r.id).join(" ")}`);
 

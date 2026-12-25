@@ -421,6 +421,20 @@ describe("the connector", () => {
     await call("set", { row: "find-and-fix-loops-elsewhere", on_you: [] });
   });
 
+  test("a thread is told which of its lines do not say what they ask for, and they are kept", async () => {
+    const row = "find-and-fix-loops-elsewhere";
+    const out = await call("set", { row, on_you: ["Try: the new clock on a quiet night", "Rule on the flush loops", "Press the button"] });
+    expect(out.isError).toBe(false);
+    expect(out.text).toContain('Not sorted in the owner\'s list: "Rule on the flush loops", "Press the button". Send on_you again');
+    expect(out.text).toContain("  - Try: the new clock on a quiet night\n  - Rule on the flush loops\n");
+    const sorted = await call("set", { row, on_you: ["Try: the new clock on a quiet night", "Decide: keep or move the flush loops"] });
+    expect(sorted.text).not.toContain("Not sorted");
+    // Only a call that sends the list is told.
+    await call("set", { row, on_you: ["Rule on the flush loops"] });
+    expect((await call("set", { row, status: "On you" })).text).not.toContain("Not sorted");
+    await call("set", { row, on_you: [] });
+  });
+
   test("what the owner did on the screen is shown to a thread, and outlasts a thread's old picture of the row", async () => {
     await call("set", {
       title: "Roster lock",
