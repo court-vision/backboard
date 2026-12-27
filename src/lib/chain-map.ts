@@ -60,9 +60,10 @@ const STAYS_MS = 24 * 3_600_000;
 
 const isDone = (chain: Chain) => chain.steps.every((step) => step.state === "done");
 
+/** A step that is done is not checked again, so its last check is when it was done. That can be long after its merge. */
 function doneLately(chain: Chain, now: number): boolean {
-  const merged = chain.steps.flatMap((step) => (step.facts?.mergedAt ? [Date.parse(step.facts.mergedAt)] : []));
-  return merged.length > 0 && now - Math.max(...merged) < STAYS_MS;
+  const done = chain.steps.flatMap((step) => (step.checkedAt ? [Date.parse(step.checkedAt)] : []));
+  return done.length > 0 && now - Math.max(...done) < STAYS_MS;
 }
 
 const WORST: LineState[] = ["standing", "skipped", "over"];
@@ -79,9 +80,10 @@ export function chainMap(rows: TreeRow[], chains: ReadonlyMap<string, Chain>, no
     const chain = chains.get(row.id);
     if (chain && (!isDone(chain) || doneLately(chain, now))) add(row.id, row.title);
   }
-  for (const { chain } of [...nodes.values()]) {
-    if (isDone(chain!)) continue;
-    for (const { chain: first } of chain!.waits) if (first && !nodes.has(first.rowId)) add(first.rowId, first.title);
+  // This also gets to the nodes it adds, so what an archived row's chain waits for is drawn too.
+  for (const { chain } of nodes.values()) {
+    if (!chain || isDone(chain)) continue;
+    for (const { chain: first } of chain.waits) if (first && !nodes.has(first.rowId)) add(first.rowId, first.title);
   }
 
   const lines: MapLine[] = [];

@@ -11,14 +11,14 @@ const ago = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
 const row = (id: string) => ({ id, title: `The ${id} work`, depth: 0, status: "In review", onYou: [] }) as unknown as TreeRow;
 
 /** A chain of one pull request, with a wait before it for each chain in `after`. One that is met is written "a!". */
-function chain(rowId: string, after: string[] = [], input: { state?: Step["state"]; mergedAt?: string; started?: boolean } = {}): Chain {
-  const { state = "ready", mergedAt = null, started = false } = input;
+function chain(rowId: string, after: string[] = [], input: { state?: Step["state"]; checkedAt?: string; mergedAt?: string; started?: boolean } = {}): Chain {
+  const { state = "ready", checkedAt = ago(1), mergedAt = null, started = false } = input;
   const waits = after.map((name, position): Wait => {
     const met = name.endsWith("!");
     const on = name.replace("!", "");
     return { rowId, key: `after-${on}`, position, after: [], why: "It goes first.", from: null, chain: { rowId: on, title: `The ${on} work`, done: 0, total: 1 }, chainDoneAt: met ? ago(1) : null, event: null, eventAt: null };
   });
-  const step = { rowId, key: "api", position: 9, repo: "acme/api", pr: 1, after: [], waits: waits.map((wait) => wait.key), state, checks: [], note: null, mergeSha: null, checkedAt: ago(1), facts: mergedAt && { mergedAt } } as unknown as Step;
+  const step = { rowId, key: "api", position: 9, repo: "acme/api", pr: 1, after: [], waits: waits.map((wait) => wait.key), state, checks: [], note: null, mergeSha: null, checkedAt, facts: mergedAt && { mergedAt } } as unknown as Step;
   return { rowId, startedAt: started ? ago(1) : null, startedBy: null, steps: [step], waits };
 }
 
@@ -37,14 +37,18 @@ describe("which chains are drawn, and the lines between them", () => {
 
   test("a chain that is done is left out, but for the last day and for a chain that waited for it", () => {
     const done = { state: "done" as const };
-    const found = map([chain("old", [], { ...done, mergedAt: ago(30) }), chain("new", [], { ...done, mergedAt: ago(3) }), chain("before", [], { ...done, mergedAt: ago(90) }), chain("next", ["before!"]), chain("unknown", [], done)]);
+    const found = map([chain("old", [], { ...done, checkedAt: ago(30) }), chain("new", [], { ...done, checkedAt: ago(3) }), chain("before", [], { ...done, checkedAt: ago(90) }), chain("next", ["before!"])]);
     expect(found.families.map((family) => ids(family.nodes))).toEqual(["before next"]);
     expect(lines(found)).toEqual(["before > next over"]);
     expect(ids(found.alone)).toBe("new");
   });
 
+  test("the day counts from when the chain was done, however long before that it was merged", () => {
+    expect(ids(map([chain("slow", [], { state: "done", mergedAt: ago(40), checkedAt: ago(1) })]).alone)).toBe("slow");
+  });
+
   test("a done chain does not bring back what it once waited for", () => {
-    const found = map([chain("first", [], { state: "done", mergedAt: ago(90) }), chain("new", ["first!"], { state: "done", mergedAt: ago(3) })]);
+    const found = map([chain("first", [], { state: "done", checkedAt: ago(90) }), chain("new", ["first!"], { state: "done", checkedAt: ago(3) })]);
     expect(found.families).toEqual([]);
     expect(ids(found.alone)).toBe("new");
   });
@@ -63,12 +67,17 @@ describe("which chains are drawn, and the lines between them", () => {
     ]);
   });
 
+  test("what an archived row's chain waits for is drawn too, as far back as it goes", () => {
+    const found = map([chain("a", ["gone"]), chain("gone", ["older"]), chain("older", ["oldest"]), chain("oldest")], ["a"]);
+    expect(lines(found)).toEqual(["oldest > older standing", "older > gone standing", "gone > a standing"]);
+  });
+
   test("an archived row's chain is not drawn for itself", () => {
     expect(map([chain("gone")], [])).toEqual({ families: [], alone: [] });
   });
 
   test("of the chains that stand alone, those he can start come first and those that are done last", () => {
-    const found = map([chain("done", [], { state: "done", mergedAt: ago(1) }), chain("blocked", [], { state: "blocked" }), chain("ready")]);
+    const found = map([chain("done", [], { state: "done" }), chain("blocked", [], { state: "blocked" }), chain("ready")]);
     expect(ids(found.alone)).toBe("ready blocked done");
   });
 });
