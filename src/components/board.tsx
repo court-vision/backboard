@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Logo } from "@/components/logo";
 import { lineKey } from "@/lib/asks";
 import { readChain, readChains, type Chain } from "@/lib/chain";
+import { chainMap, nextToGo } from "@/lib/chain-map";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
@@ -18,13 +19,14 @@ import { ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
 import { justTicked } from "@/lib/ticked";
-import { FOUND_ID, viewQuery, type View } from "@/lib/view";
+import { FOUND_ID, viewQuery, type Listed, type View } from "@/lib/view";
 import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
 
 import { AskLine } from "./ask-line";
 import { ChainSection } from "./chain";
 import { ChainLine } from "./chain-line";
+import { ChainMapView } from "./chain-map";
 import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
@@ -41,7 +43,7 @@ type Props = {
   user: string;
   /** The id of the row whose doc is open, if any. */
   selected?: string;
-  /** What the list is narrowed to, and what he is searching for. */
+  /** What the list shows, and what he is searching for. */
   view: View;
   /** An earlier version of the open row's doc to show instead of the newest. */
   version?: number;
@@ -67,7 +69,9 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * The list has three sections. Live starts open, Later and Done start closed, and each stays the
  * way he last left it, but for one thing: the section that holds the open row is open.
  *
- * In the view of what is on him, the list is not of rows but of what they ask (./on-you).
+ * In the view of what is on him, the list is not of rows but of what they ask (./on-you). In the
+ * view of the merge chains it is one graph of them all (./chain-map), which has the whole screen
+ * until a row is opened from it.
  *
  * A search takes the list's place with what it found, over every row whatever the list was narrowed
  * to, and its words are marked in the open row. It runs in the browser on each key (./searching).
@@ -75,7 +79,6 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * browser can, and to know the place in the open row that answers it.
  */
 export async function Board({ user, selected, view, version, chainProblem, rowChanged, tickedOn }: Props) {
-  const { onlyMine } = view;
   const query = parseQuery(view.q);
   let rows: TreeRow[];
   let open: RowRead | null = null;
@@ -113,7 +116,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   } catch (error) {
     if (error instanceof ConfigError) {
       return (
-        <Shell user={user} onlyMine={onlyMine}>
+        <Shell user={user} list={view.list}>
           <p className="setup" role="alert">Backboard is not set up yet: {error.message}</p>
         </Shell>
       );
@@ -129,21 +132,24 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const sort = parseSort(jar.get(SORT_COOKIE)?.value);
   const now = clock();
 
-  const wake = nextTime(chains.values(), now);
+  const wakes = [nextTime(chains.values(), now), view.list === "chains" ? nextToGo(chains.values(), now) : null].filter((time) => time !== null);
+  const wake = wakes.length ? Math.min(...wakes) : null;
 
   const total = rows.length;
   const countOf = (row: TreeRow) => countOnYou(row, chains.get(row.id), now);
   const sorted = sortRows(rows, sort, countOf);
   const mine = onYouList(sorted, chains, now);
   // The list is what he sees when he is not searching, so its links have no search to keep.
-  const href = (id: string) => `${rowPath(id)}${viewQuery({ onlyMine, q: "" })}`;
+  const href = (id: string) => `${rowPath(id)}${viewQuery({ list: view.list, q: "" })}`;
   // The place in the open row that answers the search best. It is a place in the newest doc.
   const found = shown === (open?.doc ?? null) ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
 
   const list =
     total === 0 ? (
       <p className="mu empty">No rows yet. A thread creates the first one through the connector.</p>
-    ) : onlyMine ? (
+    ) : view.list === "chains" ? (
+      <ChainMapView map={chainMap(sorted, chains, now)} selected={open?.row.id} canRun={githubToken() !== null} now={now} />
+    ) : view.list === "you" ? (
       <OnYouList list={mine} ticked={justTicked(rows, tickedOn)} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
     ) : (
       sectionRows(sorted, countOf).map((section) => (
@@ -161,14 +167,16 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
       ))
     );
   return (
-    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={mine.count} hasOpen={open !== null || missing}>
+    <Shell user={user} list={view.list} selected={open?.row.id} onYou={mine.count} hasOpen={open !== null || missing}>
       <Live mark={mark} />
       {wake !== null && <Wake drawn={now} ms={wake - now} />}
       <Split
         width={listWidth}
         hidden={listHidden}
+        view={view.list}
+        solo={view.list === "chains" && !open && !missing}
         list={
-          <Finder drawn={{ q: view.q, results }} selected={open?.row.id} order={<SortPicker sort={sort} />}>
+          <Finder drawn={{ q: view.q, results }} selected={open?.row.id} order={view.list !== "chains" && <SortPicker sort={sort} />}>
             {list}
           </Finder>
         }
@@ -290,14 +298,14 @@ function SectionList({
 
 function Shell({
   user,
-  onlyMine,
+  list,
   selected,
   onYou = 0,
   hasOpen = false,
   children,
 }: {
   user: string;
-  onlyMine: boolean;
+  list: Listed;
   selected?: string;
   /** How many things are on the owner across every row. */
   onYou?: number;
@@ -306,7 +314,7 @@ function Shell({
   children: React.ReactNode;
 }) {
   return (
-    <Frame onlyMine={onlyMine} className={`bb${hasOpen ? " has-open" : ""}`}>
+    <Frame list={list} className={`bb${hasOpen ? " has-open" : ""}`}>
       <header className="top">
         <h1 className="brand">
           <EndLink href="/" aria-label="Backboard">

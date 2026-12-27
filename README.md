@@ -218,12 +218,13 @@ on a shade of their own with a lighter title, and a line ties them to it (`src/l
 a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
-The switch in the top bar changes the list to what is on you across all rows, and counts it.
+The switch in the top bar changes the list to what is on you across all rows, and counts it, or to
+every merge chain as one graph.
 
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
 marked. A moment after you stop typing, the search is part of the page's address (`?q=`), so it is
-still there after you open a row, press a button or reload. Empty the field, or press All rows or On you, to get the list back.
+still there after you open a row, press a button or reload. Empty the field, or press All rows, On you or Chains, to get the list back.
 
 Beside the field is the order of the rows (`src/lib/sort.ts`): the order threads put them in, last
 updated, longest untouched, newest, oldest, by title either way, or most on you. A row always stays
@@ -282,6 +283,35 @@ does not put its chain here.
 Each part lists the rows that ask, in the order the list is in. A click on a row opens it. The box
 before a line ticks it off (see "What you can change from the screen"), and the list then says what
 was ticked, with a button that puts it back. A part stays open or closed as you last left it.
+
+### Every merge chain as one graph
+
+**Chains** in the top bar draws the merge chains of all rows together (`src/lib/chain-map.ts`): a box
+for each chain, with where it stands and its steps, and a line to it from each chain it waits for.
+The lines are the waits that name another row's chain (see "Waits" above), so a thread declares
+nothing more for them, and a chain that should go after another one is on the graph as soon as its
+wait is.
+
+- **What is drawn:** every chain that is not done, and whatever one of them waits for: a chain that is
+  done, a row that has no chain yet, a row that is archived. A chain that finished in the last day stays
+  too, so one you just started does not vanish when it is through.
+- **In this order** are the chains with a line to or from another one, each set of them by itself.
+  **In any order** are the rest, the ones you can start first.
+- **A line** is dashed and yellow while it tells you to hold off, green once the chain it comes from is
+  done, and gray when you went ahead without it. A wait for a time or an event is a step inside its box.
+  When a chain waits for A and for B, and B waits for A, only the line from B is drawn, unless you went
+  ahead with B while the wait for A still stands. A wait that is over has no line once the row it names
+  has another chain, since nothing waited for that one.
+- **Each chain is started by itself.** One that is yours to start now has its Merge chain button on its
+  box, and one that runs has Stop. For any other chain, and to read GitHub again, open its row. There
+  is no button for all of them.
+
+The graph has the whole screen until you open a row from it, with a click on a box, or on a step to land
+on that step. Then it stands beside the row, as the list does. **Chains** gives it the whole screen
+again. With 880 pixels or more it runs from left to right, and scrolls sideways when there are more
+chains in a line than fit. In less, beside a row or on a phone, it runs from top to bottom with the lines
+beside the boxes. Both are in the page, and the stylesheet picks one, so the server does not have to
+know the width.
 
 ### Diagrams
 
@@ -492,7 +522,8 @@ bun run build
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/waits.ts` | A chain's waits: declaring one, and whether it still stands. |
 | `src/lib/chain-status.ts` | Where a chain stands as a whole, and how each step of it is drawn. |
-| `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in. |
+| `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in, from left to right or from top to bottom. |
+| `src/lib/chain-map.ts` | Every chain as one graph: which are drawn, the lines between them, and where each goes. |
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
@@ -515,6 +546,7 @@ bun run build
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/on-you.tsx`, `ask-line.tsx` | The list of what is on you, and one line of it with its button, which the open row draws too. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
+| `src/components/chain-map.tsx` | The drawing of every chain as one graph. |
 | `src/components/until.tsx`, `wake.tsx` | What a wait is still for, in the viewer's own time, and drawing the screen again when that time comes. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
 | `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |

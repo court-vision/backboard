@@ -526,6 +526,16 @@ details[open] > summary .car {
 .main.list-hidden .grip {
   display: none;
 }
+/* The graph of every merge chain, with no row open beside it. */
+.main.solo .pane-list {
+  flex: 1;
+  width: auto !important;
+  max-width: none;
+}
+.main.solo .grip,
+.main.solo .pane-row {
+  display: none;
+}
 .empty {
   padding: 14px;
 }
@@ -995,6 +1005,315 @@ a.row.sel:hover {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/*
+ * Every merge chain as one graph (components/chain-map.tsx, which says where each box and line
+ * goes): a box for each chain, and a line to it from each chain it waits for. A box stands on the
+ * rows head, body and foot of the grid, with a gap under it. A line arrives at the middle of a head.
+ * In a narrow pane the boxes stand under each other, and the lines run down beside them.
+ */
+.map {
+  --head: 40px;
+  --foot: 28px;
+  --stroke: 2px;
+  padding: 16px 14px 4px;
+}
+.map + .map {
+  margin-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+.map > .h {
+  margin-bottom: 12px;
+}
+.fam-at + .fam-at {
+  margin-top: 14px;
+}
+.fam-at .note {
+  margin: 14px 0;
+}
+.fam {
+  display: grid;
+  grid-auto-rows: var(--head) auto var(--foot) 14px;
+  grid-template-columns: var(--rails) minmax(0, 640px);
+}
+.cbox {
+  --on: var(--panel);
+  position: relative;
+  grid-row: var(--place) / span 3;
+  grid-column: 2;
+  align-self: start;
+  min-width: 0;
+  min-height: calc(var(--head) + var(--foot));
+  padding: 9px 12px 11px;
+  border: 1px solid var(--tie);
+  border-radius: var(--r);
+  background: var(--on);
+  container-type: inline-size;
+}
+.cbox:hover {
+  --on: var(--idle);
+}
+.cbox.can {
+  border-color: var(--ink);
+}
+.cbox.sel {
+  --on: var(--sel);
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+.cbox-t {
+  display: block;
+  /* Brought into view, the open row's box stops below the search field, and shows more than its title. */
+  scroll-margin: calc(var(--find) + 16px) 0 160px;
+  color: inherit;
+  font-weight: 600;
+  line-height: 20px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+/* A click anywhere on the box opens the row. What has a place of its own to go to lies over it. */
+.cbox-t::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+.cbox-t:focus-visible {
+  outline: 0;
+}
+.cbox-t:focus-visible::after {
+  border-radius: var(--r);
+  outline: 2px solid var(--acc);
+}
+.cbox-s {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.cbox .why {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.cbox-b {
+  position: relative;
+  z-index: 1;
+  width: fit-content;
+  margin-top: 8px;
+}
+.cbox-b .note {
+  margin-top: 8px;
+}
+/* the steps of a chain, one on each line, and what ties them together */
+.csteps {
+  position: relative;
+  margin-top: 6px;
+}
+.csteps > svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.csteps .way {
+  stroke-width: var(--stroke);
+}
+.csteps .way.w-standing {
+  stroke: var(--waitline);
+  stroke-dasharray: 4 3;
+}
+.csteps ol {
+  padding: 0;
+  list-style: none;
+}
+.cstep {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  padding-left: calc(var(--lanes) + 6px);
+  border-radius: 3px;
+  color: inherit;
+  text-decoration: none;
+}
+.cstep:hover {
+  color: inherit;
+}
+.cstep:hover .gn-n,
+.cstep:hover .cstep-u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+/* A mark stands on the line, on a spot of the box's own color. */
+.cdot {
+  position: absolute;
+  top: 5px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--on);
+  color: var(--mut);
+}
+.k-done .cdot,
+.w-over .cdot {
+  color: var(--ok);
+}
+.k-ready .cdot,
+.k-live .cdot {
+  color: var(--ink);
+}
+.k-checking .cdot,
+.w-standing .cdot {
+  color: var(--wait);
+}
+.k-bad .cdot {
+  color: var(--bad);
+}
+.cstep .gn-n {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.cstep .gn-w {
+  flex: none;
+  margin-left: auto;
+}
+.cstep-t {
+  display: none;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mut);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@container (min-width: 380px) {
+  .cbox .cstep-t {
+    display: block;
+  }
+  .cbox .cstep .gn-n {
+    flex: none;
+  }
+}
+.cstep-u {
+  overflow: hidden;
+  color: var(--mut);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.w-standing .cstep-u {
+  color: var(--wait);
+}
+/* the lines between the chains */
+.l-standing {
+  --lc: var(--waitline);
+}
+.l-over {
+  --lc: var(--ok);
+}
+.l-skipped {
+  --lc: var(--tie);
+}
+.cbox.into::before {
+  position: absolute;
+  top: calc(var(--head) / 2 - 6px);
+  left: -8px;
+  width: 8px;
+  height: 10px;
+  background: var(--lc);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+}
+.rail {
+  position: relative;
+  grid-column: 1;
+  pointer-events: none;
+}
+.rail::before {
+  position: absolute;
+  top: calc(var(--foot) / 2);
+  right: 0;
+  bottom: calc(var(--head) / 2 - var(--stroke) / 2);
+  left: 2px;
+  border: var(--stroke) solid var(--lc);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  content: "";
+}
+.rail.l-standing::before {
+  border-style: dashed;
+}
+/* It carries on from where the line before it on this rail turned in to its chain. */
+.rail.branch::before {
+  top: calc(var(--head) / 2 - 8px);
+  border-top: 0;
+  border-top-left-radius: 0;
+}
+.across {
+  display: none;
+  pointer-events: none;
+}
+.across path {
+  fill: none;
+  stroke: var(--lc);
+  stroke-width: var(--stroke);
+  vector-effect: non-scaling-stroke;
+}
+.across.l-standing path {
+  stroke-dasharray: 6 5;
+}
+/* the chains with no line to them or from them */
+.alone {
+  display: grid;
+  gap: 14px;
+}
+.alone .cbox {
+  grid-row: auto;
+  grid-column: auto;
+  max-width: 640px;
+}
+.map:last-child {
+  padding-bottom: 40px;
+}
+/* With room for it, the chains stand from left to right, as the steps of one chain do on its row. More of them than fit scroll sideways. */
+@container (min-width: 880px) {
+  .map {
+    padding-right: 28px;
+    padding-left: 28px;
+  }
+  .fam-room {
+    margin: 0 -28px;
+    overflow-x: auto;
+    padding: 2px 28px;
+  }
+  .fam {
+    grid-template-columns: var(--wide);
+  }
+  .fam .cbox {
+    grid-row: var(--lane) / span 3;
+    grid-column: var(--column);
+  }
+  .rail {
+    display: none;
+  }
+  .across {
+    display: block;
+    align-self: center;
+    width: 100%;
+    height: calc(100% - var(--head));
+    overflow: visible;
+  }
+  .across.flat {
+    height: var(--stroke);
+  }
+  .alone {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 340px));
+    gap: 20px;
+  }
 }
 /* where a search found its words in a row */
 .under {

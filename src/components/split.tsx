@@ -3,6 +3,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { clampListWidth, LIST_HIDDEN_COOKIE, LIST_WIDTH, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, SECTIONS_COOKIE, sectionsValue, type Fold } from "@/lib/prefs";
+import type { Listed } from "@/lib/view";
 
 /**
  * The screen's two panes: the list, a divider that drags, and the open row. All this holds is how
@@ -21,7 +22,7 @@ let layout: Layout | null = null;
 const watchers = new Set<() => void>();
 
 const YEAR = 60 * 60 * 24 * 365;
-const SCROLL_KEY = "bb_list_scroll";
+const scrollKey = (view: Listed) => `bb_list_scroll_${view}`;
 const LIST_ID = "list-pane";
 /** How wide the divider is, in pixels. The stylesheet says the same. */
 const DIVIDER = 11;
@@ -66,17 +67,17 @@ function rememberSection(name: Fold, open: boolean): void {
 }
 
 // A browser may refuse session storage. The list then starts at its top, which is all that is lost.
-function scrolledTo(): number {
+function scrolledTo(view: Listed): number {
   try {
-    return Number(window.sessionStorage.getItem(SCROLL_KEY)) || 0;
+    return Number(window.sessionStorage.getItem(scrollKey(view))) || 0;
   } catch {
     return 0;
   }
 }
 
-function rememberScroll(top: number): void {
+function rememberScroll(view: Listed, top: number): void {
   try {
-    window.sessionStorage.setItem(SCROLL_KEY, String(Math.round(top)));
+    window.sessionStorage.setItem(scrollKey(view), String(Math.round(top)));
   } catch {
     // Nothing to do: see above.
   }
@@ -91,14 +92,18 @@ type Props = {
   /** The list's width and whether it is hidden, as the cookies said when the server drew the page. */
   width: number;
   hidden: boolean;
+  /** What the list shows. Each has its own place it was scrolled to. */
+  view: Listed;
+  /** The list has the whole screen: nothing is open beside it. */
+  solo: boolean;
   list: React.ReactNode;
   /** The open row. */
   children: React.ReactNode;
 };
 
-export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }: Props) {
+export function Split({ width: drawnWidth, hidden: drawnHidden, view, solo, list, children }: Props) {
   const width = useSyncExternalStore(watch, widthNow, () => drawnWidth);
-  const hidden = useSyncExternalStore(watch, hiddenNow, () => drawnHidden);
+  const hidden = useSyncExternalStore(watch, hiddenNow, () => drawnHidden) && !solo;
   const main = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number } | null>(null);
@@ -108,10 +113,10 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
   useLayoutEffect(() => {
     const el = pane.current;
     if (!el || hidden || el.clientHeight === 0) return;
-    el.scrollTop = scrolledTo();
+    el.scrollTop = scrolledTo(view);
     // While he searches, the list is still in the page behind what was found, with the open row in it.
     el.querySelector('[aria-current="true"]:not([hidden] *)')?.scrollIntoView({ block: "nearest" });
-  }, [hidden]);
+  }, [hidden, view]);
 
   /** A width the list may have in the window as it is now. */
   const fit = (wanted: number) => clampListWidth(wanted, main.current ? main.current.clientWidth - DIVIDER : undefined);
@@ -161,7 +166,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
   }
 
   return (
-    <div ref={main} className={`main${hidden ? " list-hidden" : ""}`}>
+    <div ref={main} className={`main${hidden ? " list-hidden" : ""}${solo ? " solo" : ""}`}>
       <div
         ref={pane}
         id={LIST_ID}
@@ -170,7 +175,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
         onClick={clicked}
         onScroll={(event) => {
           // A pane that is not shown reports the top, which is not where he left it.
-          if (event.currentTarget.clientHeight > 0) rememberScroll(event.currentTarget.scrollTop);
+          if (event.currentTarget.clientHeight > 0) rememberScroll(view, event.currentTarget.scrollTop);
         }}
       >
         {list}

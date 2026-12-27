@@ -199,6 +199,18 @@ function toStep(r: StepRecord): Step {
 }
 
 export const prName = (step: { repo: string; pr: number }) => `${step.repo}#${step.pr}`;
+export type Namer = (step: { repo: string; pr: number }) => string;
+
+/**
+ * How the screen names the pull requests of `steps`. When all of them are in one owner's
+ * repositories, the owner's name says nothing and is left off: `features#27`, not
+ * `court-vision/features#27`. The link still goes to the full address.
+ */
+export function namer(steps: Step[]): Namer {
+  const owners = new Set(steps.map((step) => step.repo.split("/")[0]));
+  return owners.size === 1 ? (step) => prName(step).slice(prName(step).indexOf("/") + 1) : prName;
+}
+
 export const prUrl = (step: { repo: string; pr: number }) => `https://github.com/${step.repo}/pull/${step.pr}`;
 
 /** "owner/repo#123" or a pull request URL, to its parts. */

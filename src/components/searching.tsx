@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyn
 
 import { parseQuery, type Query, type SearchIndex } from "@/lib/search";
 import { currentIndex, watchIndex } from "@/lib/text-copy";
-import { viewFrom, viewParams, type View } from "@/lib/view";
+import { viewFrom, viewParams, viewQuery, type Listed, type View } from "@/lib/view";
 
 /** How long he has to stop typing before the search goes into the page's address, in milliseconds. */
 const PAUSE_MS = 250;
@@ -42,7 +42,7 @@ const searchIn = (params: URLSearchParams) => viewFrom((name) => params.get(name
  * tab's copy of the text (lib/text-copy). Once he pauses, the search goes into the page's address, so
  * it can be reloaded and is still there after a row is opened from it.
  */
-export function Frame({ onlyMine, className, children }: { onlyMine: boolean; className: string; children: React.ReactNode }) {
+export function Frame({ list, className, children }: { list: Listed; className: string; children: React.ReactNode }) {
   const router = useRouter();
   const [, ask] = useTransition();
   const params = useSearchParams();
@@ -53,7 +53,7 @@ export function Frame({ onlyMine, className, children }: { onlyMine: boolean; cl
 
   const searching = useMemo(
     (): Searching => ({
-      view: { onlyMine, q: typed.trim() },
+      view: { list, q: typed.trim() },
       typed,
       query: parseQuery(typed),
       index,
@@ -75,7 +75,7 @@ export function Frame({ onlyMine, className, children }: { onlyMine: boolean; cl
       // The link that ends it leads to an address without it.
       end: () => set({ typed: "", ahead: false }),
     }),
-    [onlyMine, typed, ahead, index, router],
+    [list, typed, ahead, index, router],
   );
 
   const { settle } = searching;
@@ -121,29 +121,44 @@ export function EndLink(props: React.ComponentProps<typeof Link>) {
   return <Link prefetch={false} onNavigate={useSearching().end} {...props} />;
 }
 
-/** The two views of the list. While he searches neither is on, and a click on one ends the search. */
+/**
+ * The views of the left side. While he searches none is on, and a click on one ends the search. The
+ * list keeps the open row beside it. The chains start with none open, so that the graph has the
+ * whole screen.
+ */
 export function Views({ path, onYou }: { path: string; onYou: number }) {
   const { view, query } = useSearching();
-  const on = query ? null : view.onlyMine ? "mine" : "all";
+  const tab = (list: Listed, to: string, name: React.ReactNode, title?: string) => {
+    const on = !query && view.list === list;
+    return (
+      <EndLink href={`${to}${viewQuery({ list, q: "" })}`} className={`segb${on ? " on" : ""}`} aria-current={on ? "page" : undefined} title={title}>
+        {name}
+      </EndLink>
+    );
+  };
   return (
-    <nav className="seg" aria-label="Which rows">
-      <EndLink href={path} className={`segb${on === "all" ? " on" : ""}`} aria-current={on === "all" ? "page" : undefined}>
-        All rows
-      </EndLink>
-      <EndLink href={`${path}?on=you`} className={`segb${on === "mine" ? " on" : ""}`} aria-current={on === "mine" ? "page" : undefined} title="Everything on you, across all rows">
-        On you
-        {onYou > 0 && <span className="oy">{onYou}</span>}
-      </EndLink>
+    <nav className="seg" aria-label="What the list shows">
+      {tab("all", path, "All rows")}
+      {tab(
+        "you",
+        path,
+        <>
+          On you
+          {onYou > 0 && <span className="oy">{onYou}</span>}
+        </>,
+        "Everything on you, across all rows",
+      )}
+      {tab("chains", "/", "Chains", "Every merge chain, and which waits for which")}
     </nav>
   );
 }
 
 /** The view and the search as fields of a form, so the page a button leads back to has the list as it was. */
 export function ViewFields() {
-  const { onlyMine, q } = useSearching().view;
+  const { list, q } = useSearching().view;
   return (
     <>
-      {onlyMine && <input type="hidden" name="on" value="you" />}
+      {list !== "all" && <input type="hidden" name="on" value={list} />}
       {q && <input type="hidden" name="q" value={q} />}
     </>
   );

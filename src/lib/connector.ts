@@ -91,7 +91,7 @@ When the work ends in pull requests, declare them with chain instead of listing 
 A step can also be a wait: something the owner should hold off for before he merges the steps after it, and why. Declare one whenever a chain could merge today and should not yet, and say it there, not only in on_you or in chat. Do not put off declaring the chain instead. A wait has a key, which the steps after it name in after, and:
 - from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
 - why: the reason, in a sentence or two for the owner.
-The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
+The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. The screen also draws every chain on one graph, with a line for each wait that names another row's chain, so when a chain goes after another row's, say it with chain and not in the words of an event. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
 Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that, so do not write a line for it in on_you. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 The opening of a pull request's description
@@ -597,7 +597,7 @@ export function registerTools(
                 .object({
                   why: z.string().max(MAX_WHY).describe("Why the owner should hold off until then, in a sentence or two of plain prose."),
                   from: z.string().optional().describe('The earliest time to merge the steps after it, with its zone: "2026-12-26T09:00:00-06:00". The screen shows it in the owner\'s own zone.'),
-                  chain: z.string().optional().describe("The id of another row whose merge chain has to be done first. Backboard sees when it is."),
+                  chain: z.string().optional().describe("The id of another row whose merge chain has to be done first. Backboard sees when it is, and draws a line between the two in the graph of all chains."),
                   event: z
                     .string()
                     .max(MAX_EVENT)
