@@ -1,3 +1,4 @@
+import { PARTS, type Part } from "./asks";
 import { SECTION_ORDER, type SectionName } from "./sections";
 import { isSortName, type SortName } from "./sort";
 
@@ -42,30 +43,34 @@ export function parseSort(value: string | undefined): SortName {
   return isSortName(value) ? value : "placed";
 }
 
-/** The sections the owner opened (true) or closed (false) himself. A section he never touched is not in it. */
-export type SectionChoices = Partial<Record<SectionName, boolean>>;
+/** What opens and closes in the list: the sections of all rows, and the parts of what is on him. */
+export type Fold = SectionName | Part;
+const FOLDS: Fold[] = [...SECTION_ORDER, ...PARTS];
 
-const isSection = (name: string): name is SectionName => (SECTION_ORDER as string[]).includes(name);
+/** The sections the owner opened (true) or closed (false) himself. A section he never touched is not in it. */
+export type SectionChoices = Partial<Record<Fold, boolean>>;
+
+const isFold = (name: string): name is Fold => (FOLDS as string[]).includes(name);
 
 /** The cookie's form is `later-1_done-0`: a section's name, then 1 for open or 0 for closed. */
 export function parseSections(value: string | undefined): SectionChoices {
   const choices: SectionChoices = {};
   for (const part of (value ?? "").split("_")) {
     const match = /^([a-z]+)-([01])$/.exec(part);
-    if (match && isSection(match[1])) choices[match[1]] = match[2] === "1";
+    if (match && isFold(match[1])) choices[match[1]] = match[2] === "1";
   }
   return choices;
 }
 
 export function sectionsValue(choices: SectionChoices): string {
-  return SECTION_ORDER.flatMap((name) => (choices[name] === undefined ? [] : [`${name}-${choices[name] ? 1 : 0}`])).join("_");
+  return FOLDS.flatMap((name) => (choices[name] === undefined ? [] : [`${name}-${choices[name] ? 1 : 0}`])).join("_");
 }
 
 /**
  * Whether a section of the list is drawn open. The section that holds the open row is, so the row
  * he is reading is never out of sight in the list. Otherwise it is as he left it, and a section he
- * never touched starts as the screen has it: Live open, Later and Done closed.
+ * never touched starts as the screen has it: Later and Done closed, everything else open.
  */
-export function sectionOpen(name: SectionName, choices: SectionChoices, holdsOpenRow: boolean): boolean {
-  return holdsOpenRow || (choices[name] ?? name === "live");
+export function sectionOpen(name: Fold, choices: SectionChoices, holdsOpenRow: boolean): boolean {
+  return holdsOpenRow || (choices[name] ?? (name !== "later" && name !== "done"));
 }

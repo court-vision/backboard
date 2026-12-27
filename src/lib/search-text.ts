@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 
-import { allSteps, prName, type Step } from "./chain";
+import { readAsk } from "./asks";
+import { prName, readChains, type Step } from "./chain";
 import type { Sql } from "./db";
 import { docBlocks, splitDoc } from "./doc";
+import { countOnYou } from "./on-you";
 import { SearchIndex, SECTION, type Piece, type Place, type Query, type Result, type RowText } from "./search";
 import { docBodies, listRows, type TreeRow } from "./store";
-import { readWaits, type Wait } from "./waits";
+import type { Wait } from "./waits";
 
 /**
  * The text a search looks in, read from the database: everything a row says. That is its title, what
@@ -63,8 +65,9 @@ function rowPieces(row: TreeRow, steps: Step[], waits: Wait[]): Piece[] {
   const plain = (part: Place["part"], label: string, texts: string[]): Piece[] => texts.map((text, at) => ({ label, text, under: "", place: { part, at } }));
   return [
     ...plain("waiting", "Waiting on", row.waitingOn ? [row.waitingOn] : []),
-    ...plain("on-you", "On you", row.onYou),
-    ...plain("ticked", "Ticked off", row.ticked.map((entry) => entry.line)),
+    // Without the word that sorts a line, or a search for "press" or "try" would find every line of a kind.
+    ...plain("on-you", "On you", row.onYou.map((line) => readAsk(line).words)),
+    ...plain("ticked", "Ticked off", row.ticked.map((entry) => readAsk(entry.line).words)),
     ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary].filter(Boolean).join(" · "))),
     ...plain("wait", "Wait in the merge chain", waits.map((wait) => [wait.event, wait.chain?.title, wait.why].filter(Boolean).join(" · "))),
   ];
@@ -73,7 +76,7 @@ function rowPieces(row: TreeRow, steps: Step[], waits: Wait[]): Piece[] {
 /** The text of every row in the order of the list, archived rows too. */
 export async function searchText(db: Sql): Promise<StampedText[]> {
   const held = heldFor(db).docs;
-  const [rows, steps, waits] = await Promise.all([listRows(db, { includeArchived: true }), allSteps(db), readWaits(db)]);
+  const [rows, chains] = await Promise.all([listRows(db, { includeArchived: true }), readChains(db)]);
   // The docs of the rows as they were read here. They are not looked up in what is held once the
   // missing ones have arrived: another reading may have put a newer or an older version there.
   const docs = new Map<string, Piece[]>();
@@ -95,11 +98,12 @@ export async function searchText(db: Sql): Promise<StampedText[]> {
   const path: TreeRow[] = [];
   for (const row of rows) {
     path.length = row.depth;
+    const chain = chains.get(row.id);
     const own = {
-      row: { id: row.id, title: row.title, status: row.status, onYou: row.onYou.length, updatedAt: row.updatedAt },
+      row: { id: row.id, title: row.title, status: row.status, onYou: countOnYou(row, chain, Date.now()), updatedAt: row.updatedAt },
       above: path.map(({ id, title }) => ({ id, title })),
       archived: row.archived || path.some((other) => other.archived),
-      pieces: rowPieces(row, steps.get(row.id) ?? [], waits.filter((wait) => wait.rowId === row.id)),
+      pieces: rowPieces(row, chain?.steps ?? [], chain?.waits ?? []),
     };
     // The doc is in the stamp by its version, which is as good as its text and shorter.
     const stamp = createHash("sha1").update(JSON.stringify([own, row.docVersion])).digest("base64url").slice(0, 12);

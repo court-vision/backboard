@@ -10,7 +10,7 @@ import { testDb } from "./pglite";
 let db: Db;
 beforeAll(async () => {
   db = await testDb();
-  await setRow(db, { id: "top", title: "Top row", onYou: ["Press the button"] });
+  await setRow(db, { id: "top", title: "Top row", onYou: ["Press: Turn the key"] });
   await setRow(db, { id: "under", title: "Row under it", parent: "top" });
   await setRow(db, { id: "other", title: "Another row" });
   await writeDoc(db, { row: "under", body: "See [the notes](https://example.com/notes).\n\n## Plan\n- [ ] Pick a zebra" });
@@ -26,6 +26,7 @@ describe("the text of the rows", () => {
     const text = (await searchText(db)).map((each) => each.text);
     expect(text.map(({ row }) => row.id)).toEqual(["top", "under", "other"]);
     expect(text[0].row).toMatchObject({ title: "Top row", onYou: 1 });
+    expect(text[0].pieces).toEqual([{ label: "On you", text: "Turn the key", under: "", place: { part: "on-you", at: 0 } }]);
     expect(text[1].above).toEqual([{ id: "top", title: "Top row" }]);
     expect(text[1].pieces).toEqual([
       { label: "Plan, not done", text: "Pick a zebra", source: "- [ ] Pick a zebra", under: "Plan", place: { part: "plan", at: 1 } },
@@ -52,8 +53,8 @@ describe("the text of the rows", () => {
     await editDoc(db, { row: "under", old: "giraffe", new: "llama" });
     expect(await found("giraffe")).toEqual([]);
     expect(await found("llama")).toEqual(["under"]);
-    await ownerMove(db, { row: "top", move: "tick", line: "Press the button", by: "james" });
-    expect((await search(db, parseQuery("button")!))[0].passages[0].label).toBe("Ticked off");
+    await ownerMove(db, { row: "top", move: "tick", line: "Press: Turn the key", by: "james" });
+    expect((await search(db, parseQuery("key")!))[0].passages[0].label).toBe("Ticked off");
   });
 });
 

@@ -2,8 +2,7 @@
 
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
-import { clampListWidth, LIST_HIDDEN_COOKIE, LIST_WIDTH, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, SECTIONS_COOKIE, sectionsValue } from "@/lib/prefs";
-import type { SectionName } from "@/lib/sections";
+import { clampListWidth, LIST_HIDDEN_COOKIE, LIST_WIDTH, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, SECTIONS_COOKIE, sectionsValue, type Fold } from "@/lib/prefs";
 
 /**
  * The screen's two panes: the list, a divider that drags, and the open row. All this holds is how
@@ -62,7 +61,7 @@ function watch(tell: () => void): () => void {
 const widthNow = () => current().width;
 const hiddenNow = () => current().hidden;
 
-function rememberSection(name: SectionName, open: boolean): void {
+function rememberSection(name: Fold, open: boolean): void {
   writeCookie(SECTIONS_COOKIE, sectionsValue({ ...parseSections(readCookie(SECTIONS_COOKIE)), [name]: open }));
 }
 
@@ -158,7 +157,7 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, list, children }
     const section = line?.parentElement;
     if (!line || !(section instanceof HTMLDetailsElement)) return;
     // The click has not changed the section yet: it will be the opposite of what it is.
-    rememberSection(line.dataset.section as SectionName, !section.open);
+    rememberSection(line.dataset.section as Fold, !section.open);
   }
 
   return (

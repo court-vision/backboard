@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { sortRows, timeShown, type SortName } from "../sort";
+import { sortRows as sorted, timeShown, type SortName } from "../sort";
 import type { TreeRow } from "../store";
 
 const row = (id: string, depth: number, input: Partial<TreeRow> = {}) =>
   ({ id, depth, title: id, onYou: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", ...input }) as TreeRow;
 const day = (n: number) => `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`;
+const sortRows = (rows: TreeRow[], sort: SortName) => sorted(rows, sort, (one) => one.onYou.length);
 const order = (rows: TreeRow[], sort: SortName) => sortRows(rows, sort).map((one) => one.id);
 
 const ROWS = [

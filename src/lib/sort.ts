@@ -42,13 +42,16 @@ const ORDER: Record<Exclude<SortName, "placed">, (a: Node, b: Node) => number> =
   you: (a, b) => b.onYou - a.onYou,
 };
 
-/** `rows` as listRows gives them, every parent followed by the rows under it, in the order asked for. Rows that tie keep the order they came in. */
-export function sortRows(rows: TreeRow[], sort: SortName): TreeRow[] {
+/**
+ * `rows` as listRows gives them, every parent followed by the rows under it, in the order asked for.
+ * Rows that tie keep the order they came in. `onYou` is how many things a row has on the owner.
+ */
+export function sortRows(rows: TreeRow[], sort: SortName, onYou: (row: TreeRow) => number): TreeRow[] {
   if (sort === "placed") return rows;
   const top: Node[] = [];
   const path: Node[] = []; // the open row at each depth above the one being read
   for (const row of rows) {
-    const node: Node = { row, under: [], updated: row.updatedAt, onYou: row.onYou.length };
+    const node: Node = { row, under: [], updated: row.updatedAt, onYou: onYou(row) };
     path.length = Math.min(path.length, row.depth);
     (path.at(-1)?.under ?? top).push(node);
     for (const above of path) {

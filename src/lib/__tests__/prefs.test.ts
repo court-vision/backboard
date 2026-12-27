@@ -56,6 +56,13 @@ describe("the sections he opened and closed", () => {
     expect(sectionOpen("done", { done: true }, false)).toBe(true);
   });
 
+  test("the parts of what is on him are kept in the same cookie, and start open", () => {
+    expect(parseSections("done-1_try-0_unsorted-1")).toEqual({ done: true, try: false, unsorted: true });
+    expect(sectionsValue({ try: false, later: true, press: true })).toBe("later-1_press-1_try-0");
+    expect(sectionOpen("press", {}, false)).toBe(true);
+    expect(sectionOpen("try", { try: false }, false)).toBe(false);
+  });
+
   test("the section that holds the open row is open whatever he chose", () => {
     expect(sectionOpen("done", { done: false }, true)).toBe(true);
     expect(sectionOpen("later", {}, true)).toBe(true);

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
+import { CHAIN_ON_YOU_PREFIX } from "./asks";
 import {
   CHECK_AFTER,
   CheckError,
@@ -23,7 +24,7 @@ import { isBot, onlyCommented, reviewersOf, reviewingBots, type PullFacts, type 
 import { GitHubError, type GitHub, type Pull } from "./github";
 import { later } from "./later";
 import { announce } from "./live";
-import { CHAIN_ON_YOU_PREFIX, UserError } from "./store";
+import { UserError } from "./store";
 import { summaryOf } from "./summary";
 import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type DeclaredWait, type Wait, type WaitInput, type WaitRecord } from "./waits";
 
@@ -361,14 +362,6 @@ export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
 export async function readChains(db: Sql): Promise<Map<string, Chain>> {
   const records = await db.query<ChainRecord>(CHAINS_SQL);
   return new Map(records.map((record) => [record.id, toChain(record)]));
-}
-
-/** The steps of every row's chain, by the row's id, each chain in its own order. */
-export async function allSteps(db: Sql): Promise<Map<string, Step[]>> {
-  const records = await db.query<StepRecord>(`select * from chain_steps order by row_id, position, key`);
-  const byRow = new Map<string, Step[]>();
-  for (const record of records) byRow.set(record.row_id, [...(byRow.get(record.row_id) ?? []), toStep(record)]);
-  return byRow;
 }
 
 async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {

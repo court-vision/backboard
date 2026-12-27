@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
+import { readAsk } from "./asks";
 import { advance, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain } from "./chain";
 import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
@@ -51,7 +52,10 @@ Before you work
 While you work, keep your row true
 - status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Later, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
   The screen lists rows in three sections, and two status words decide where a top-level row sits, so write them exactly. Done, with every row under it Done too, puts it under Done. Later, with every row under it Later or Done, puts it under Later. Every other row is under Live. Later and Done stay closed until the owner opens them, so set Done only when the work is finished and nothing is left on the owner, set Later only for work nobody is on, and give any other state its own word.
-- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send. A line the owner ticked off on the screen stays off whatever you send: see below.
+- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. The owner reads the lines of all rows as one list, in parts, and the word a line starts with puts it in its part:
+  "Press: " for what only the owner can do and work waits for, such as a setting or a secret. "Decide: " for a question that needs an answer. "Try: " for something to look at or try, or an optional chore, that no work waits for.
+  A merge chain needs no line: the list shows it by itself once it is ready to start.
+  Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send. A line the owner ticked off on the screen stays off whatever you send: see below.
 - thread_url: the link to your thread.
 
 What the owner does on the screen
@@ -88,7 +92,7 @@ A step can also be a wait: something the owner should hold off for before he mer
 - from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
 - why: the reason, in a sentence or two for the owner.
 The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
-Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen: when it is ready for that, say so in on_you. From then on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that, so do not write a line for it in on_you. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 The opening of a pull request's description
 Under each step the screen shows what the pull request does, and that is the first paragraph of its description on GitHub. The owner reads that paragraph instead of opening the pull request, so open every description with a blurb written for them:
@@ -204,6 +208,15 @@ function ownerNotes({ leftOut, overrode }: Pick<SetRowResult, "leftOut" | "overr
     );
   }
   return notes;
+}
+
+/** The lines a thread put on the owner without the word that says what each asks. They are kept as they are. */
+function unsortedNote(row: Row): string[] {
+  const unsorted = row.onYou.filter((line) => readAsk(line).kind === null);
+  if (unsorted.length === 0) return [];
+  return [
+    `Not sorted in the owner's list: ${unsorted.map((line) => `"${line}"`).join(", ")}. Send on_you again with each line starting with "Press: " (only the owner can do it, and work waits for it), "Decide: " (a question that needs an answer) or "Try: " (to look at or try, or an optional chore; no work waits for it).`,
+  ];
 }
 
 function docBlock(row: Row, doc: Doc | null): string {
@@ -468,7 +481,9 @@ export function registerTools(
         on_you: z
           .array(z.string())
           .optional()
-          .describe("Everything the owner owes on this row, one line each. The whole list is replaced; an empty list clears it."),
+          .describe(
+            'Everything the owner owes on this row, one line each. Start each line with the word for its part of the owner\'s list. "Press: " is for what only the owner can do and work waits for. "Decide: " is for a question that needs an answer. "Try: " is for something to look at or try, or an optional chore, that no work waits for. Write no line for a merge chain that is ready to start: the screen shows it by itself. The whole list is replaced; an empty list clears it.',
+          ),
         thread_url: z.string().optional().describe("The link to the row's thread. An empty string clears it."),
         after: z.string().optional().describe("Place the row right after this sibling row."),
         first: z.boolean().optional().describe("Place the row first among its siblings."),
@@ -494,7 +509,8 @@ export function registerTools(
           archived: input.archived,
           by: input.by,
         });
-        return [`${created ? "Created" : "Changed"} the row "${row.id}".`, ...ownerNotes({ leftOut, overrode }), "", rowFacts(row)].join("\n");
+        const notes = [...ownerNotes({ leftOut, overrode }), ...(input.on_you ? unsortedNote(row) : [])];
+        return [`${created ? "Created" : "Changed"} the row "${row.id}".`, ...notes, "", rowFacts(row)].join("\n");
       }),
   );
 
@@ -628,7 +644,7 @@ export function registerTools(
         let chain = declared.chain;
         const lines = [chain ? `The merge chain of "${row}" is declared.` : `The row "${row}" has no merge chain now.`];
         if (declared.stopped) {
-          lines.push("It was running, and declaring it again stopped it. Nothing more is merged until the owner starts it again: put that in on_you.");
+          lines.push("It was running, and declaring it again stopped it. Nothing more is merged until the owner starts it again. The screen puts it on the owner by itself once it is ready to start.");
         }
         if (chain) {
           // Read GitHub now, so the screen says at once which pull requests are merged, ready or held up.
@@ -691,7 +707,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
-    serverInfo: { name: "backboard", version: "0.12.0" },
+    serverInfo: { name: "backboard", version: "0.13.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

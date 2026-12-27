@@ -14,6 +14,10 @@ nothing about Court Vision.
 - A **row** is one piece of work: a title, a status (a word the thread sets), and what is on the
   owner. It may also have a link to its thread, a doc, a merge chain, and rows under it. Rows nest
   to any depth.
+- A line that is **on the owner** starts with a word that says what it asks for: `Press:` (only the
+  owner can do it, and work waits for it), `Decide:` (a question that needs an answer) or `Try:`
+  (something to look at or try, or an optional chore; no work waits for it). The screen puts the
+  lines of all rows in one list by that word. See "What is on you" under The screen.
 - A **doc** is markdown a thread writes however the work needs. One section has a fixed form,
   because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
   total. Everything else in a doc is free text: rules, lessons, design notes.
@@ -214,7 +218,7 @@ on a shade of their own with a lighter title, and a line ties them to it (`src/l
 a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
 stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
-The switch in the top bar narrows the list to rows with something on you, and counts those things.
+The switch in the top bar changes the list to what is on you across all rows, and counts it.
 
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
@@ -254,9 +258,30 @@ with the rows under it:
 
 A row with live work under it is always under Live, so open work is never out of sight. A closed
 section's line counts its rows and says how much inside is on you. A section stays open or closed
-as you last left it. It opens by itself when the open row is in it, and in the view of what is on
-you every section is open. The two words are the only thing that decides where a row sits, and the
-connector's instructions tell threads to use them exactly.
+as you last left it, and opens by itself when the open row is in it. The two words are the only
+thing that decides where a row sits, and the connector's instructions tell threads to use them
+exactly.
+
+### What is on you
+
+One list of everything on you, across all rows (`src/lib/on-you.ts`), in parts:
+
+- **Press now**: the merge chains that are ready to start, and the lines that start with `Press:`.
+  A chain that was started and stopped has its line here too.
+- **Decide**: the lines that start with `Decide:`.
+- **Try when you like**: the lines that start with `Try:`.
+- **Not sorted**: the lines that start with none of the three. Nothing is guessed from the rest of a
+  line. A thread that writes one is told how to sort it, and the line is kept either way.
+
+No thread writes a line for a merge chain that is ready. Whether it is follows from its steps, so a
+chain is in the list from the moment it could go through, and out of it once you start it. The
+chains that are not started and could not go through now, or have a wait on them, stand under Press
+now as **Not yet**, with what holds them up. They are not counted. A row that is set aside for Later
+does not put its chain here.
+
+Each part lists the rows that ask, in the order the list is in. A click on a row opens it. The box
+before a line ticks it off (see "What you can change from the screen"), and the list then says what
+was ticked, with a button that puts it back. A part stays open or closed as you last left it.
 
 ### Diagrams
 
@@ -313,7 +338,8 @@ chart, a GIF. The images are kept in Backboard's own database, so there is nothi
 Two moves on the open row, each with its own undo (`ownerMove` in `src/lib/store.ts`):
 
 - **Tick off** a line that is on you: you did it, decided it or saw it. The line leaves the row and
-  sits under "Ticked off on the screen", where **Put back** returns it.
+  sits under "Ticked off on the screen", where **Put back** returns it. The box before a line in the
+  list of what is on you is the same move.
 - **Mark done**: the status becomes Done and every line on you is ticked off. **Undo** puts the row
   back as it was. The mark is made on the row as your page showed it: if a thread changed the row
   after the page was drawn, nothing is marked and the page shows the row as it is now, so a line
@@ -329,8 +355,8 @@ A move is stored as yours, with the time, and the connector shows it to every th
 writes the row. Two things then hold whatever a thread sends, so that a thread with an older picture
 of the row cannot quietly put it back:
 
-- A line you ticked off stays off. A thread that sends it again is told it was left out, and writes
-  a new line when something new is on you.
+- A line you ticked off stays off, also when it is sent again with another word for its kind. The
+  thread is told it was left out, and writes a new line when something new is on you.
 - A thread can write another status over your Done, because work can start again on your word in a
   thread. It is told that your mark stands unless you asked for that, and the row keeps a note of
   what you marked and who changed it, which the screen shows under the row's header.
@@ -471,6 +497,9 @@ bun run build
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
+| `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
+| `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |
+| `src/lib/ticked.ts` | Which line was just ticked off in that list, as the page's address says it. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
 | `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
@@ -484,6 +513,7 @@ bun run build
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
+| `src/components/on-you.tsx`, `ask-line.tsx` | The list of what is on you, and one line of it with its button, which the open row draws too. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
 | `src/components/until.tsx`, `wake.tsx` | What a wait is still for, in the viewer's own time, and drawing the screen again when that time comes. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |

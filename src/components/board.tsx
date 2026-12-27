@@ -1,14 +1,14 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
-import { Fragment } from "react";
 
 import { Logo } from "@/components/logo";
-import { prName, readChain, readChains, type Chain } from "@/lib/chain";
-import { chainStatus } from "@/lib/chain-status";
+import { lineKey } from "@/lib/asks";
+import { readChain, readChains, type Chain } from "@/lib/chain";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
 import { imageIds, imageSizes, type Size } from "@/lib/images";
+import { chainAsks, countOnYou, onYouList } from "@/lib/on-you";
 import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, type Place, type Result } from "@/lib/search";
@@ -16,22 +16,25 @@ import { search } from "@/lib/search-text";
 import { liveMark } from "@/lib/live";
 import { ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
-import { CHAIN_ON_YOU_PREFIX, docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type OwnerMove, type RowRead, type TreeRow } from "@/lib/store";
+import { docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
+import { justTicked } from "@/lib/ticked";
 import { FOUND_ID, viewQuery, type View } from "@/lib/view";
 import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
 
+import { AskLine } from "./ask-line";
 import { ChainSection } from "./chain";
-import { MiniGraph } from "./chain-graph";
+import { ChainLine } from "./chain-line";
 import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
+import { Move } from "./move";
+import { OnYouList } from "./on-you";
 import { Finder, RowMarks } from "./results";
-import { EndLink, Frame, ViewFields, ViewLink, Views } from "./searching";
+import { EndLink, Frame, ViewLink, Views } from "./searching";
 import { SortPicker } from "./sort-picker";
 import { ListToggle, Split } from "./split";
 import { tone } from "./tone";
-import { Until } from "./until";
 import { Wake } from "./wake";
 
 type Props = {
@@ -46,6 +49,8 @@ type Props = {
   chainProblem?: string;
   /** The last press of Mark done was not made, because the row had changed since the page was drawn. */
   rowChanged?: boolean;
+  /** Which line he just ticked off in the list of what is on him (see lib/ticked). */
+  tickedOn?: string;
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
@@ -60,15 +65,16 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * finished says where the chain stands. When a chain moves, the screen draws itself again (./live).
  *
  * The list has three sections. Live starts open, Later and Done start closed, and each stays the
- * way he last left it. Two things overrule that: the section that holds the open row is open, and
- * in the view of what is on the owner every row shown is there to be seen.
+ * way he last left it, but for one thing: the section that holds the open row is open.
+ *
+ * In the view of what is on him, the list is not of rows but of what they ask (./on-you).
  *
  * A search takes the list's place with what it found, over every row whatever the list was narrowed
  * to, and its words are marked in the open row. It runs in the browser on each key (./searching).
  * The server searches too, for a page whose address has a search: to show what it finds until the
  * browser can, and to know the place in the open row that answers it.
  */
-export async function Board({ user, selected, view, version, chainProblem, rowChanged }: Props) {
+export async function Board({ user, selected, view, version, chainProblem, rowChanged, tickedOn }: Props) {
   const { onlyMine } = view;
   const query = parseQuery(view.q);
   let rows: TreeRow[];
@@ -126,33 +132,27 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const wake = nextTime(chains.values(), now);
 
   const total = rows.length;
-  const onYou = rows.reduce((sum, row) => sum + row.onYou.length, 0);
-  // Where a row sits is settled on the whole list, so the narrowed view shows it in the same section.
-  let sections = sectionRows(sortRows(rows, sort));
-  if (onlyMine) {
-    const keep = withSomethingOnOwner(rows);
-    sections = sections.map((section) => ({ ...section, rows: section.rows.filter((row) => keep.has(row.id)) })).filter((section) => section.rows.length > 0);
-  }
+  const countOf = (row: TreeRow) => countOnYou(row, chains.get(row.id), now);
+  const sorted = sortRows(rows, sort, countOf);
+  const mine = onYouList(sorted, chains, now);
   // The list is what he sees when he is not searching, so its links have no search to keep.
   const href = (id: string) => `${rowPath(id)}${viewQuery({ onlyMine, q: "" })}`;
   // The place in the open row that answers the search best. It is a place in the newest doc.
   const found = shown === (open?.doc ?? null) ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
 
   const list =
-    sections.length === 0 ? (
-      <p className="mu empty">
-        {total === 0
-          ? "No rows yet. A thread creates the first one through the connector."
-          : "Nothing is on you."}
-      </p>
+    total === 0 ? (
+      <p className="mu empty">No rows yet. A thread creates the first one through the connector.</p>
+    ) : onlyMine ? (
+      <OnYouList list={mine} ticked={justTicked(rows, tickedOn)} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
     ) : (
-      sections.map((section) => (
+      sectionRows(sorted, countOf).map((section) => (
         <SectionList
           key={section.name}
           section={section}
-          startsOpen={onlyMine || sectionOpen(section.name, choices, section.rows.some((row) => row.id === open?.row.id))}
+          startsOpen={sectionOpen(section.name, choices, section.rows.some((row) => row.id === open?.row.id))}
           selected={open?.row.id}
-          onlyMine={onlyMine}
+          countOf={countOf}
           href={href}
           chains={chains}
           sort={sort}
@@ -161,7 +161,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
       ))
     );
   return (
-    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={onYou} hasOpen={open !== null || missing}>
+    <Shell user={user} onlyMine={onlyMine} selected={open?.row.id} onYou={mine.count} hasOpen={open !== null || missing}>
       <Live mark={mark} />
       {wake !== null && <Wake drawn={now} ms={wake - now} />}
       <Split
@@ -210,7 +210,7 @@ function SectionList({
   section,
   startsOpen,
   selected,
-  onlyMine,
+  countOf,
   href,
   chains,
   sort,
@@ -219,7 +219,8 @@ function SectionList({
   section: Section;
   startsOpen: boolean;
   selected?: string;
-  onlyMine: boolean;
+  /** How many things a row has on the owner. */
+  countOf: (row: TreeRow) => number;
   href: (id: string) => string;
   chains: Map<string, Chain>;
   sort: SortName;
@@ -229,8 +230,7 @@ function SectionList({
   const lines = ties(section.rows);
   return (
     <details className="section" open={startsOpen}>
-      {/* In the view of what is on him every section is open, so a click there is not kept as his choice. */}
-      <summary className="sech" data-section={onlyMine ? undefined : section.name}>
+      <summary className="sech" data-section={section.name}>
         <span className="car" aria-hidden="true" />
         {title} <span className="n">{section.rows.length}</span>
         {section.name !== "live" && section.onYou > 0 && <span className="n">· {section.onYou} on you</span>}
@@ -272,63 +272,20 @@ function SectionList({
                   <Ago iso={timeShown(row, sort)} now={now} what={timeShown(row, sort) === row.createdAt ? "Made" : "Updated"} />
                 </span>
               </span>
-              {row.onYou.length > 0 && (
+              {countOf(row) > 0 && (
                 <span className="oy" title="On you">
-                  {row.onYou.length}
+                  {countOf(row)}
                   <span className="vh"> on you</span>
                 </span>
               )}
               {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} now={now} />}
               {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
-              {onlyMine && row.onYou.length > 0 && (
-                <ul className="mine">
-                  {row.onYou.map((line, at) => (
-                    <li key={at}>{line}</li>
-                  ))}
-                </ul>
-              )}
             </Link>
           </div>
         ))}
       </div>
     </details>
   );
-}
-
-/** Where a row's merge chain stands, under the row. A chain that is done is behind the row and says nothing here. */
-function ChainLine({ chain, now }: { chain: Chain; now: number }) {
-  const { state, label, why, waits, done, total } = chainStatus(chain, prName, now);
-  if (state === "done") return null;
-  return (
-    <span className={`rowc s-${state}`} title={[...waits.map((wait) => wait.why), ...why].join("\n") || undefined}>
-      <MiniGraph chain={chain} now={now} />
-      <span>
-        <span className="mu">Merge chain:</span> {state !== "wait" && <b>{label}</b>}
-        {waits.map((wait, index) => (
-          <Fragment key={wait.key}>
-            {(index > 0 || state !== "wait") && ", "}
-            <b className="till">
-              {index === 0 && state === "wait" ? "Wait" : "wait"} until <Until wait={wait} now={now} />
-            </b>
-          </Fragment>
-        ))}{" "}
-        <span className="mu">· {done} of {total} done</span>
-      </span>
-    </span>
-  );
-}
-
-/** The ids of the rows with something on the owner, and of the rows above each, so the nesting still reads. */
-function withSomethingOnOwner(rows: TreeRow[]): Set<string> {
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const keep = new Set<string>();
-  for (const row of rows) {
-    if (row.onYou.length === 0) continue;
-    for (let at: TreeRow | undefined = row; at && !keep.has(at.id); at = at.parentId ? byId.get(at.parentId) : undefined) {
-      keep.add(at.id);
-    }
-  }
-  return keep;
 }
 
 function Shell({
@@ -342,7 +299,7 @@ function Shell({
   user: string;
   onlyMine: boolean;
   selected?: string;
-  /** How many lines are on the owner across every row. */
+  /** How many things are on the owner across every row. */
   onYou?: number;
   /** Whether the right side holds a row. A phone shows one side at a time: the row when there is one, the list when not. */
   hasOpen?: boolean;
@@ -365,24 +322,6 @@ function Shell({
       </header>
       {children}
     </Frame>
-  );
-}
-
-/**
- * One of the owner's moves on the open row, as a button. It posts to /api/row, which makes the
- * move and draws the row again. `line` is the on_you line a tick or a put-back is about.
- */
-function Move({ row, move, line, seen, label, about }: { row: string; move: OwnerMove["move"]; line?: string; seen?: string; label: string; about?: string }) {
-  return (
-    <form className="move" method="post" action="/api/row">
-      <input type="hidden" name="row" value={row} />
-      {line !== undefined && <input type="hidden" name="line" value={line} />}
-      {seen !== undefined && <input type="hidden" name="seen" value={seen} />}
-      <ViewFields />
-      <button className="btn" type="submit" name="do" value={move} aria-label={about}>
-        {label}
-      </button>
-    </form>
   );
 }
 
@@ -417,6 +356,9 @@ function Detail({
   const parts = shown ? splitDoc(shown.body) : null;
   const old = shown !== null && doc !== null && shown.version !== doc.version;
   const mark = row.ownerMark;
+  // A chain that is his to start is on him without a line that says so. Its button is right under the box.
+  const toStart = !row.archived && chain !== null && chainAsks(row, chain, now) === "now";
+  const onYou = row.onYou.length + (toStart ? 1 : 0);
   const marked = markStands(row);
   // Newest first: the line he just ticked is the one he may want back.
   const ticked = [...row.ticked].reverse();
@@ -489,21 +431,20 @@ function Detail({
           <div className="blk-h">
             <h3 className="h" id="on-you-h">
               On you
-              {row.onYou.length > 0 && <span className="oy">{row.onYou.length}</span>}
+              {onYou > 0 && <span className="oy">{onYou}</span>}
             </h3>
           </div>
-          {row.onYou.length > 0 ? (
+          {onYou > 0 ? (
             <ul className="box">
-              {row.onYou.map((line, index) => (
-                <li className="line" key={index} id={foundId("on-you", index)}>
-                  <p className="grow" data-words>
-                    {line}
+              {toStart && (
+                <li className="line">
+                  <p className="grow">
+                    <b className="kind">Press</b> The merge chain below is ready to start.
                   </p>
-                  {/* The merge chain's own lines follow the chain, so they are not his to tick. */}
-                  {!row.archived && !line.startsWith(CHAIN_ON_YOU_PREFIX) && (
-                    <Move row={row.id} move="tick" line={line} label="Tick off" about={`Tick off: ${line}`} />
-                  )}
                 </li>
+              )}
+              {row.onYou.map((line, index) => (
+                <AskLine key={lineKey(row.onYou, index)} row={row.id} line={line} still={row.archived} id={foundId("on-you", index)} />
               ))}
             </ul>
           ) : (
