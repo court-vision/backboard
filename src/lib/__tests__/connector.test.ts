@@ -6,7 +6,7 @@ import { connectorTokens, refuse } from "../connector-auth";
 import type { Db } from "../db";
 import { readPass } from "../image-pass";
 import { ownerMove } from "../store";
-import { FakeGitHub } from "./fake-github";
+import { FakeGitHub, failedRun, red } from "./fake-github";
 import { testDb } from "./pglite";
 
 const TOKEN = "test-token-that-is-long-enough-0001";
@@ -382,6 +382,36 @@ describe("the connector", () => {
     expect(said.text).toContain("  1. hold: a wait [over]\n     from: 2025-12-26T15:00:00.000Z (it has come)\n     event: the job has run one clean night (happened, said ");
     expect((await call("chain", { row: "waiting", steps: steps({ from: "tomorrow" }) })).text).toContain("is not a time with its zone");
     for (const row of ["waiting", "first"]) await call("set", { row, archived: true });
+  });
+
+  test("a thread says which check needs another step, and read says it back", async () => {
+    await call("set", { id: "registered", title: "A new service" });
+    github = new FakeGitHub();
+    github.add("court-vision/registry#30");
+    github.add("court-vision/service#5", { ci: red(failedRun("contract", 7, "2026-12-27T20:00:00Z")) });
+    const why = "The registry learns of this service with that merge.";
+    const declare = (check: string) =>
+      call("chain", {
+        row: "registered",
+        steps: [
+          { key: "registry", pr: "court-vision/registry#30", done: [], plan: "Register it" },
+          { key: "service", pr: "court-vision/service#5", after: ["registry"], done: [], plan: "Check it", needs: [{ check, step: "registry", why }] },
+        ],
+      });
+    try {
+      const { text } = await declare("contract");
+      expect((await call("tree", { under: "registered" })).text).toContain("chain 0 of 2, ready to merge");
+      expect(text).toContain(`     needs: the check "contract" needs registry (${why})\n     ready: ci, threads; done: nothing`);
+      expect(text).toContain("contract waits for registry#30");
+      expect(text).not.toContain("no check of that name");
+      expect((await call("read", { row: "registered", above: false })).text).toContain('needs: the check "contract" needs registry');
+      // A name that no check has would do nothing, and nobody would know before the check is red.
+      expect((await declare("contracts")).text).toContain('service says what the check "contracts" needs, and court-vision/service#5 has no check of that name now. It has: lint, contract.');
+    } finally {
+      github = null;
+      await call("chain", { row: "registered", steps: [] });
+      await call("set", { row: "registered", archived: true });
+    }
   });
 
   test("a chain that cannot work is refused in words, and the one before it stays", async () => {

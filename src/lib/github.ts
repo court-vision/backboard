@@ -1,9 +1,10 @@
-import type { CiFacts, Deployment, Review } from "./checks";
+import type { CiFacts, Deployment, FailedRun, Review } from "./checks";
 import type { CiCheck, PullAbout, Reaction, Thread } from "./facts";
 
 /**
  * What the merge chain asks of GitHub: the facts its checks are answered
- * from, and the one thing Backboard does there, merging a pull request.
+ * from, and the two things Backboard does there: merging a pull request, and
+ * having a check run again.
  * The chain is written against this interface, so tests hand it a stand-in.
  */
 
@@ -28,6 +29,7 @@ export type Pull = {
 };
 
 export type MergeResult = { ok: true; sha: string } | { ok: false; message: string };
+export type RunAgainResult = { ok: true } | { ok: false; message: string };
 
 export interface GitHub {
   /** null when there is no such pull request, or the token cannot see it. */
@@ -44,6 +46,8 @@ export interface GitHub {
   /** The deployments recorded for a commit, each with its newest status. */
   deployments(repo: string, sha: string): Promise<Deployment[]>;
   merge(repo: string, pr: number, input: { sha: string; method: string }): Promise<MergeResult>;
+  /** Has a job of GitHub Actions run again, and the jobs that need it. `id` is its check run's. */
+  runAgain(repo: string, id: number): Promise<RunAgainResult>;
 }
 
 /** GitHub could not be read: the network, a bad token, or its own failure. */
@@ -68,8 +72,10 @@ const SUITE_FAILED = new Set(["failure", "startup_failure", "timed_out"]);
 const BASE_MOVED_WAIT_MS = 2_000;
 
 type CheckRun = {
+  id?: number;
   name: string;
   status: string;
+  started_at?: string | null;
   conclusion: string | null;
   html_url?: string | null;
   details_url?: string | null;
@@ -225,7 +231,9 @@ export function githubClient(
         all<CheckSuite>(`${repoPath(repo)}/commits/${ref}/check-suites`, (body) => (body as { check_suites: CheckSuite[] }).check_suites),
       ]);
       const checks: CiCheck[] = [];
+      const failedRuns: FailedRun[] = [];
       const running = new Set<number>(); // suites with a check run that has not finished
+      const unfinished = new Set(suites.filter((suite) => suite.status !== "completed").map((suite) => suite.id));
       const busyApps = new Set<string>();
       for (const run of runs) {
         const url = link(run.html_url, run.details_url);
@@ -233,12 +241,17 @@ export function githubClient(
           checks.push({ name: run.name, state: "running", url });
           if (run.check_suite?.id !== undefined) running.add(run.check_suite.id);
           if (run.app?.slug && run.app.slug !== "github-actions") busyApps.add(run.app.slug);
-        } else if (!PASSED.has(run.conclusion ?? "")) checks.push({ name: run.name, state: "failed", url });
-        else checks.push({ name: run.name, state: run.conclusion === "skipped" ? "skipped" : "passed", url });
+        } else if (!PASSED.has(run.conclusion ?? "")) {
+          checks.push({ name: run.name, state: "failed", url });
+          // GitHub runs a job again only once all of its workflow has finished.
+          const again = run.app?.slug !== "github-actions" ? "no" : unfinished.has(run.check_suite?.id ?? 0) ? "busy" : "yes";
+          failedRuns.push({ name: run.name, id: run.id ?? null, startedAt: run.started_at ?? null, again });
+        } else checks.push({ name: run.name, state: run.conclusion === "skipped" ? "skipped" : "passed", url });
       }
       for (const status of combined) {
         const state = status.state === "pending" ? "running" : status.state === "success" ? "passed" : "failed";
         checks.push({ name: status.context, state, url: link(status.target_url) });
+        if (state === "failed") failedRuns.push({ name: status.context, id: null, startedAt: null, again: "no" });
       }
       // A workflow makes a job's check run only when the job's turn comes, so for a moment every run
       // there is can have passed while more are still to come. The suite knows: it is not completed.
@@ -257,7 +270,7 @@ export function githubClient(
         }
       }
       const named = (state: CiCheck["state"]) => checks.filter((check) => check.state === state).map((check) => check.name);
-      return { total: checks.length, pending: named("running"), failed: named("failed"), checks, busyApps: [...busyApps] };
+      return { total: checks.length, pending: named("running"), failed: named("failed"), checks, failedRuns, busyApps: [...busyApps] };
     },
 
     async reviews(repo, pr) {
@@ -365,6 +378,14 @@ export function githubClient(
         result = await once();
       }
       return result.ok ? { ok: true, sha: result.sha } : { ok: false, message: result.message };
+    },
+
+    async runAgain(repo, id) {
+      // A job of GitHub Actions and its check run have the same number.
+      const response = await send(`${repoPath(repo)}/actions/jobs/${id}/rerun`, { method: "POST" });
+      if (response.ok) return { ok: true };
+      if ([403, 404, 409, 422].includes(response.status)) return { ok: false, message: await message(response) };
+      throw new GitHubError(`GitHub answered ${response.status} to running job ${id} of ${repo} again: ${await message(response)}`);
     },
   };
 }

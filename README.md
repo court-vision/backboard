@@ -40,6 +40,8 @@ steps. Each step is one pull request, with:
 - `after`: the steps that must be done before this one is merged. Steps that do not wait for each
   other merge in any order.
 - `ready`: the checks that must pass before the merge.
+- `needs`: the checks of this pull request that cannot pass before another step is done, and why. See
+  "A check that needs another step" below.
 - `done`: the checks that must pass after the merge for the step to count as done.
 - `plan`: the plan step the pull request belongs to, in the words of that line of the row's plan.
 
@@ -129,6 +131,39 @@ What it cannot see:
   review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
   unread and leaves the step where it stood, rather than judge it on part of the list.
 
+### A check that needs another step
+
+A pull request can be red for a reason the chain itself takes away: its contract is compared with a
+registry, say, that another step has yet to bring it to. Someone who only sees the red has to know that,
+and nothing says when it stops being the reason. So a thread declares it on the step whose check it is
+(`src/lib/needs.ts`):
+
+```json
+{ "key": "service", "pr": "acme/service#5", "after": ["registry"],
+  "needs": [{ "check": "contract", "step": "registry", "why": "The registry learns of this service with that merge." }] }
+```
+
+What a red `contract` comes to then depends on the other step, and on nothing anyone has to remember:
+
+| The other step | The red check |
+| --- | --- |
+| is not done | Waits for it, as the step does. It is not shown as failed, and the chain can be started. |
+| is done, and the check ran before that | GitHub is asked to run it again, once, and the step waits for the answer. This also happens in a chain nobody has started, since it merges nothing. |
+| is done, and the check ran after that | Failed, like any other check. |
+
+A red check that no need names has failed, whatever the needs beside it say. The step has to come after
+the one its check needs, and has to have `ci` in its `ready`. Whether a red is from before or after is read
+off the time GitHub gives for it, and what was run again is kept with the step (`reruns`), so two reports
+that arrive together ask once. What it cannot do:
+
+- Only a job of GitHub Actions can be run again from here, and only once the rest of its workflow has
+  finished. For a check of another app the step says so, and someone runs it again where it runs.
+- A job that is run again runs on the commit it ran on before. That helps a check that reads something
+  outside its repository. One that needs a newer base branch of its own needs a new commit.
+
+Where a check can be made to pass before the merge, that is better than any need: it then says that the
+two fit while they are both still open.
+
 ### Waits
 
 A chain can be ready to merge and still have to wait, for a reason no check knows: the merge restarts a
@@ -165,7 +200,7 @@ The connector is an MCP server at `/api/mcp` with eight calls:
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
 | `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
 | `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
-| `chain` | Declares a row's merge chain, its waits too, replacing the one it had. An empty list removes it. |
+| `chain` | Declares a row's merge chain, its waits and what its checks need too, replacing the one it had. An empty list removes it. |
 
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
@@ -404,7 +439,7 @@ At the top is the status of the chain as a whole (`src/lib/chain-status.ts`), re
 | Wait | Not started, and a wait tells you to hold off. Something that is blocked is said first, with the wait beside it. |
 | Waiting on checks | Not started, and a check is still running. |
 | Waiting for reviews | The same, when reviews are all it waits for. |
-| Ready to merge | Not started, and every step would go through as things stand, the later ones too. |
+| Ready to merge | Not started, and every step would go through as things stand, the later ones too. A red check that needs an earlier step does not count against that. |
 | Running | Started, and nothing is in its way. |
 | Done | Every step is done. |
 
@@ -420,7 +455,8 @@ Each step below has its pull request, where it stands, its title, what it does (
 paragraph of its description), and what GitHub says of it (`src/lib/facts.ts`):
 
 - **Size:** lines added and removed, and files. The chain's total is above the steps.
-- **CI:** each check on its last commit, linked to its page.
+- **CI:** each check on its last commit, linked to its page. One that waits for another step of the chain
+  has a clock in place of a cross, and "Needs" under it says which step, and why.
 - **Reviews:** who reviewed it, the last side each took (approved, asked for changes), and how many
   of the review threads they opened are open and resolved. A bot still at work says "reviewing now",
   in yellow. Then who was asked and has not answered, and who only commented.
@@ -475,8 +511,8 @@ Beyond these and the two moves above, the screen is read-only: threads write thr
 The merge chain needs two more things. Without them a chain is stored and shown, and cannot run.
 
 6. **A GitHub token**, in `BACKBOARD_GITHUB_TOKEN`. Backboard reads pull requests, checks, reviews
-   and deployments with it, and merges with it, so a merge is made as the token's owner, under the
-   same branch rules. Use a personal access token (classic) with the `repo` scope, and the
+   and deployments with it, merges with it and has checks run again with it, so a merge is made as
+   the token's owner, under the same branch rules. Use a personal access token (classic) with the `repo` scope, and the
    `workflow` scope if a pull request may change a workflow file. A fine-grained token does not
    work: GitHub does not let one read check runs.
 7. **A webhook**, so GitHub reports to Backboard. On the organization (or on each repository), add a

@@ -108,7 +108,7 @@ describe("the GitHub client", () => {
             { name: "build", status: "completed", conclusion: "success", html_url: "https://github.com/court-vision/backend/runs/1", check_suite: { id: 1 } },
             { name: "lint", status: "completed", conclusion: "skipped", check_suite: { id: 1 } },
             { name: "tests", status: "in_progress", conclusion: null, check_suite: { id: 1 } },
-            { name: "deploy preview", status: "completed", conclusion: "failure", html_url: "javascript:alert(1)", check_suite: { id: 2 } },
+            { id: 14, name: "deploy preview", status: "completed", conclusion: "failure", started_at: "2026-12-27T20:00:00Z", html_url: "javascript:alert(1)", check_suite: { id: 2 } },
           ],
         },
       },
@@ -140,8 +140,34 @@ describe("the GitHub client", () => {
         { name: "CodeRabbit", state: "running", url: null },
         { name: "old-ci", state: "failed", url: null },
       ],
+      failedRuns: [
+        { name: "deploy preview", id: 14, startedAt: "2026-12-27T20:00:00Z", again: "no" },
+        { name: "old-ci", id: null, startedAt: null, again: "no" },
+      ],
       busyApps: [],
     });
+  });
+
+  test("a failed job can be run again once all of its workflow has finished, and only a job of GitHub Actions can", async () => {
+    const run = (id: number, name: string, suite: number, slug: string) => ({ id, name, status: "completed", conclusion: "failure", started_at: "2026-12-27T20:00:00Z", app: { slug }, check_suite: { id: suite } });
+    const { github } = stub({
+      [CI("h7").runs]: { body: { check_runs: [run(1, "contract", 1, "github-actions"), run(2, "tests", 2, "github-actions"), run(3, "review", 3, "reviewer-a")] } },
+      [CI("h7").statuses]: { body: { statuses: [] } },
+      [CI("h7").suites]: {
+        body: {
+          check_suites: [
+            { id: 1, status: "completed", conclusion: "failure", latest_check_runs_count: 1, app: { slug: "github-actions", name: "GitHub Actions" } },
+            { id: 2, status: "in_progress", conclusion: null, latest_check_runs_count: 2, app: { slug: "github-actions", name: "GitHub Actions" } },
+            { id: 3, status: "completed", conclusion: "failure", latest_check_runs_count: 1, app: { slug: "reviewer-a", name: "A" } },
+          ],
+        },
+      },
+    });
+    expect((await github.ci("court-vision/backend", "h7")).failedRuns.map((one) => [one.name, one.again])).toEqual([
+      ["contract", "yes"],
+      ["tests", "busy"],
+      ["review", "no"],
+    ]);
   });
 
   test("names the apps with a check run still going, apart from GitHub Actions", async () => {
@@ -325,6 +351,18 @@ describe("the GitHub client", () => {
     // Still refused the second time: that is the answer, and there is no third try.
     expect(await github.merge("court-vision/backend", 227, { sha: "h1", method: "merge" })).toEqual({ ok: false, message: moved.body.message });
     expect(calls).toHaveLength(4);
+  });
+
+  test("a job is run again by its number, and a refusal comes back with GitHub's words", async () => {
+    const { github, calls } = stub({
+      [`POST ${R}/actions/jobs/7/rerun`]: { status: 201, body: {} },
+      [`POST ${R}/actions/jobs/8/rerun`]: { status: 403, body: { message: "The workflow run containing this job is already running" } },
+      [`POST ${R}/actions/jobs/9/rerun`]: { status: 502, body: {} },
+    });
+    expect(await github.runAgain("court-vision/backend", 7)).toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+    expect(await github.runAgain("court-vision/backend", 8)).toEqual({ ok: false, message: "The workflow run containing this job is already running" });
+    await expect(github.runAgain("court-vision/backend", 9)).rejects.toThrow(GitHubError);
   });
 
   test("a failure on GitHub's side, a bad token or no network is an error, not an answer", async () => {

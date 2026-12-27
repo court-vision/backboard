@@ -24,6 +24,7 @@ import { isBot, onlyCommented, reviewersOf, reviewingBots, type PullFacts, type 
 import { GitHubError, type GitHub, type Pull } from "./github";
 import { later } from "./later";
 import { announce } from "./live";
+import { asJudged, checkNeeds, judge, refused, type Judged, type Need, type NeedInput, type Rerun, type Standing } from "./needs";
 import { UserError } from "./store";
 import { summaryOf } from "./summary";
 import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type DeclaredWait, type Wait, type WaitInput, type WaitRecord } from "./waits";
@@ -41,6 +42,10 @@ import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type De
  *
  * Between them a chain can have waits (waits.ts), which merge nothing and hold
  * nothing: they tell the owner to hold off, and why.
+ *
+ * A step can say that one of its checks cannot pass before another step is
+ * done (needs.ts). That check is then no failure until then, and is run again
+ * once it is.
  *
  * One thing makes no report: a deploy that never finishes, or one GitHub is
  * never told of. So a step that waits for its deploy has a time (`dueAt`) by
@@ -73,6 +78,10 @@ export type Step = {
   /** The waits it comes after. They hold nothing. */
   waits: string[];
   ready: string[];
+  /** The checks that cannot pass before another step is done. */
+  needs: Need[];
+  /** Those of them that Backboard had run again. */
+  reruns: Rerun[];
   done: string[];
   method: MergeMethod;
   /** The plan step the pull request belongs to, in the words of that line of the row's plan. A thread says it. */
@@ -117,6 +126,7 @@ export type StepInput = {
   wait?: WaitInput;
   after?: string[];
   ready?: string[];
+  needs?: NeedInput[];
   done?: string[];
   method?: string;
   plan?: string;
@@ -149,6 +159,8 @@ type StepRecord = {
   after: unknown;
   waits: unknown;
   ready: unknown;
+  needs: unknown;
+  reruns: unknown;
   done: unknown;
   method: string;
   plan: string | null;
@@ -181,6 +193,8 @@ function toStep(r: StepRecord): Step {
     after: list<string>(r.after),
     waits: list<string>(r.waits),
     ready: list<string>(r.ready),
+    needs: list<Need>(r.needs),
+    reruns: list<Rerun>(r.reruns),
     done: list<string>(r.done),
     method: (METHODS as string[]).includes(r.method) ? (r.method as MergeMethod) : "merge",
     plan: r.plan ?? null,
@@ -250,7 +264,7 @@ export function inOrder<T extends { key: string; after: string[] }>(steps: T[]):
 }
 
 /** A step as it was declared. Its `after` names pull requests and waits alike. */
-type DeclaredPull = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "done" | "method" | "plan">;
+type DeclaredPull = Pick<Step, "key" | "repo" | "pr" | "after" | "ready" | "needs" | "done" | "method" | "plan">;
 type Declared = DeclaredPull | { key: string; after: string[]; wait: DeclaredWait };
 
 /** A line of words as it is kept: on one line, or null when there is nothing in it. */
@@ -266,6 +280,7 @@ function words(key: string, name: string, value: string | undefined, max: number
 export function checkSteps(inputs: StepInput[]): Declared[] {
   if (inputs.length > MAX_STEPS) throw new UserError(`A chain holds at most ${MAX_STEPS} steps.`);
   const steps: Declared[] = [];
+  const needs = new Map<string, NeedInput[]>();
   const add = (key: string, step: Declared) => {
     if (!KEY_SHAPE.test(key)) {
       throw new UserError(`"${key}" cannot be a step's key. Use lowercase letters, digits, dots, hyphens and underscores.`);
@@ -281,8 +296,8 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
     if (input.wait !== undefined) {
       const key = input.key?.trim().toLowerCase();
       if (!key) throw new UserError("A wait needs a key, so that the steps it comes before can name it in after.");
-      if (input.ready ?? input.done ?? input.method ?? input.plan) {
-        throw new UserError(`Wait "${key}" has ready, done, method or plan. Those are a pull request's: a wait merges nothing.`);
+      if (input.ready ?? input.needs ?? input.done ?? input.method ?? input.plan) {
+        throw new UserError(`Wait "${key}" has ready, needs, done, method or plan. Those are a pull request's: a wait merges nothing.`);
       }
       add(key, { key, after, wait: checkWait(key, input.wait) });
       continue;
@@ -306,7 +321,9 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
       throw error;
     }
     const plan = words(key, "plan", input.plan, MAX_PLAN);
-    add(key, { key, repo, pr, after, ready, done, method: method as MergeMethod, plan });
+    // What its checks need is settled below, once every step is known.
+    add(key, { key, repo, pr, after, ready, needs: [], done, method: method as MergeMethod, plan });
+    needs.set(key, input.needs ?? []);
   }
   for (const step of steps) {
     for (const name of step.after) {
@@ -317,6 +334,7 @@ export function checkSteps(inputs: StepInput[]): Declared[] {
     }
   }
   inOrder(steps);
+  for (const step of steps) if ("pr" in step) step.needs = checkNeeds(step, needs.get(step.key) ?? [], steps);
   for (const step of steps) {
     if ("wait" in step && !steps.some((other) => other.after.includes(step.key))) {
       throw new UserError(`No step comes after the wait "${step.key}", so it would say nothing. Name it in the after of each step the owner should hold off merging.`);
@@ -432,8 +450,8 @@ export async function declareChain(
       // A step that was mid-merge is read again from GitHub the next time the chain is looked at.
       const state: StepState = !same ? "pending" : reopened ? "merged" : old.state === "merging" ? "pending" : old.state;
       await sql.query(
-        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts, due_at, waits)
-         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb, $20, $21::jsonb)`,
+        `insert into chain_steps (row_id, key, position, repo, pr, after, ready, done, method, state, note, checks, head_sha, merge_sha, checked_at, plan, title, summary, facts, due_at, waits, needs, reruns)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19::jsonb, $20, $21::jsonb, $22::jsonb, $23::jsonb)`,
         [
           input.row,
           step.key,
@@ -457,6 +475,8 @@ export async function declareChain(
           same && old.facts ? JSON.stringify(old.facts) : null,
           reopened ? dueFrom(Date.now()) : same ? old.dueAt : null,
           JSON.stringify(waits),
+          JSON.stringify(step.needs),
+          JSON.stringify(same ? old.reruns : []),
         ],
       );
     }
@@ -577,7 +597,7 @@ function reviewingIn(pull: Pull, { ci, reviews, commenters, reactions }: Reading
  * nothing up: it stays as it was read before when the pull request is still at
  * the same commit, and is null otherwise.
  */
-function factsFrom(step: Step, pull: Pull, reading: Reading): PullFacts {
+function factsFrom(step: Step, pull: Pull, reading: Reading, judged: Judged[] = []): PullFacts {
   const { ci, reviews, commenters, threads } = reading;
   const before = step.headSha === pull.headSha ? step.facts : null;
   const reviewing = reviewingIn(pull, reading);
@@ -594,7 +614,7 @@ function factsFrom(step: Step, pull: Pull, reading: Reading): PullFacts {
   const commented = commenters instanceof GitHubError || reviewers === null ? null : onlyCommented(pull.about.author, commenters, reviewers);
   return {
     ...pull.about,
-    ci: ci instanceof GitHubError ? (before?.ci ?? null) : ci.checks,
+    ci: ci instanceof GitHubError ? (before?.ci ?? null) : asJudged(ci.checks, judged),
     reviewers: reviewers ?? before?.reviewers ?? null,
     commented: commented ?? before?.commented ?? null,
   };
@@ -617,7 +637,7 @@ function reviewedBy(check: string, login: string, pull: Pull, reading: Reading):
   return begun ? byReview : reviewedVerdict(check, login, reviews, comments);
 }
 
-function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: string[]): Verdict[] {
+function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: string[], judged: Judged[]): Verdict[] {
   const verdicts: Verdict[] = [];
   if (waitsFor.length) {
     verdicts.push({ check: CHECK_AFTER, label: "After", state: "waiting", note: `waits for ${waitsFor.join(", ")}` });
@@ -630,7 +650,7 @@ function readyVerdicts(step: Step, pull: Pull, reading: Reading, waitsFor: strin
   for (const text of step.ready) {
     const check = parseCheck(text);
     if (check.name === "ci") {
-      verdicts.push(ciVerdict(needed(reading.ci)));
+      verdicts.push(ciVerdict(needed(reading.ci), judged));
     } else if (check.name === "threads") {
       const open = needed(reading.threads).filter((thread) => !thread.resolved).length;
       verdicts.push(threadsVerdict(open, open > 0 ? [] : needed(reviewingIn(pull, reading))));
@@ -787,8 +807,54 @@ export type Advance = {
   errors: string[];
 };
 
-/** Reads GitHub for one step, merges it if its turn has come, and writes where it stands. */
-async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: Advance): Promise<{ outcome: Outcome; saved: boolean } | null> {
+/**
+ * Has GitHub run again the checks that are due for it (`ask`). Which ones is
+ * written down first, by one caller only and only if nobody wrote the step
+ * since it was read, so two reports arriving together ask once. Gives what the
+ * checks come to now, and the step's new `seq`, or null when someone else had
+ * it.
+ */
+async function runAgain(db: Sql, gh: GitHub, step: Step, sha: string, judged: Judged[]): Promise<{ judged: Judged[]; seq: number } | null> {
+  const at = new Date().toISOString();
+  const asked = judged.filter((one) => one.ask).map((one): Rerun => ({ check: one.run.name, sha, id: one.run.id!, at }));
+  // What was run again on another commit says nothing about this one.
+  const reruns = [...step.reruns.filter((rerun) => rerun.sha === sha), ...asked];
+  const [taken] = await db.query<{ seq: number }>(
+    `update chain_steps set reruns = $4::jsonb, seq = nextval('chain_step_seq')
+      where row_id = $1 and key = $2 and seq = $3 and state not in ('merging', 'merged', 'stuck', 'done')
+      returning seq`,
+    [step.rowId, step.key, step.seq, JSON.stringify(reruns)],
+  );
+  if (!taken) return null;
+  const seq = Number(taken.seq);
+  const after: Judged[] = [];
+  for (const one of judged) {
+    const answer = !one.ask
+      ? { ok: true as const }
+      : await gh.runAgain(step.repo, one.run.id!).catch((error: unknown) => {
+          if (error instanceof GitHubError) return { ok: false as const, message: error.message };
+          throw error;
+        });
+    after.push(answer.ok ? one : refused(one, answer.message));
+  }
+  const no = after.filter((one, index) => judged[index].ask && one.as === "red").map((one) => one.run.id);
+  if (no.length) {
+    // It was not run again after all, so the next look may ask once more.
+    await db.query(`update chain_steps set reruns = $4::jsonb where row_id = $1 and key = $2 and seq = $3`, [
+      step.rowId,
+      step.key,
+      seq,
+      JSON.stringify(reruns.filter((rerun) => !(rerun.at === at && no.includes(rerun.id)))),
+    ]);
+  }
+  return { judged: after, seq };
+}
+
+/**
+ * Reads GitHub for one step, merges it if its turn has come, and writes where
+ * it stands. `steps` are the steps that a check of it may need.
+ */
+async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], steps: Map<string, Standing>, result: Advance): Promise<{ outcome: Outcome; saved: boolean } | null> {
   let outcome: Outcome;
   let seq = step.seq;
   let settled = false;
@@ -808,8 +874,13 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], result: 
       outcome = { state: "failed", note: "closed without being merged", checks: [], headSha: pull.headSha, mergeSha: null };
     } else {
       const reading = await readAll(gh, step, pull.headSha);
-      const verdicts = readyVerdicts(step, pull, reading, waitsFor);
-      said = saidBy(pull, factsFrom(step, pull, reading));
+      let judged = reading.ci instanceof GitHubError ? [] : judge(step, pull.headSha, reading.ci.failedRuns, steps, Date.now());
+      if (judged.some((one) => one.ask)) {
+        const ran = await runAgain(db, gh, step, pull.headSha, judged);
+        if (ran) ({ judged, seq } = ran);
+      }
+      const verdicts = readyVerdicts(step, pull, reading, waitsFor, judged);
+      said = saidBy(pull, factsFrom(step, pull, reading, judged));
       const base = { checks: verdicts, headSha: pull.headSha, mergeSha: null };
       const failed = notes(verdicts, "failed");
       const waiting = notes(verdicts, "waiting");
@@ -928,7 +999,7 @@ export async function advance(
   const turned = new Set<string>(); // steps that became done in this call
 
   for (const first of inOrder(chain.steps)) {
-    const wanted = refresh === "all" || refresh.has(first.key) || first.after.some((key) => turned.has(key));
+    const wanted = refresh === "all" || refresh.has(first.key) || [...first.after, ...first.needs.map((need) => need.step)].some((key) => turned.has(key));
     if (!wanted || first.state === "done") continue;
     if (options.deadline !== undefined && Date.now() >= options.deadline) {
       result.errors.push(`${prName(first)}: ${OUT_OF_TIME}`);
@@ -938,8 +1009,9 @@ export async function advance(
 
     // If another report wrote the step while GitHub was being read, read it again: its facts are newer.
     let step = first;
+    let steps = first.needs.length ? standings(await stepsOf(db, rowId)) : NOBODY;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const looked = await look(db, gh, step, waitsFor, result);
+      const looked = await look(db, gh, step, waitsFor, steps, result);
       if (!looked) break;
       if (looked.saved) {
         if (looked.outcome.state !== first.state) result.changed.push(`${first.key}: ${first.state} to ${looked.outcome.state}`);
@@ -959,6 +1031,7 @@ export async function advance(
       // for other steps. Go by what is declared now, not by what this call read when it began.
       const standing = new Map(now.map((other) => [other.key, other.state]));
       waitsFor = fresh.after.filter((key) => standing.get(key) !== "done");
+      steps = standings(now);
       step = fresh;
     }
   }
@@ -975,6 +1048,16 @@ export async function advance(
   await watchDeploys(db, gh, rowId);
   await syncOnYou(db, rowId);
   return result;
+}
+
+const NOBODY: Map<string, Standing> = new Map();
+
+/** Each step as a check that needs it goes by it: its name, and since when it is done. */
+function standings(steps: Step[]): Map<string, Standing> {
+  const name = namer(steps);
+  // Where the merge is all there is to a step, GitHub's own time for it is the exact one. Otherwise it was done by the time it was last read.
+  const doneAt = (step: Step) => (step.state !== "done" ? null : ((step.done.length === 0 && step.facts?.mergedAt) || step.checkedAt));
+  return new Map(steps.map((step) => [step.key, { name: name(step), doneAt: doneAt(step) }]));
 }
 
 /** True when a merged step's deploy should have been heard of by now. */

@@ -211,6 +211,12 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
                       unread={step.mergeSha ? MERGED_UNREAD : "not read yet"}
                     />
                   </dd>
+                  {step.needs.length > 0 && (
+                    <>
+                      <dt>Needs</dt>
+                      <dd><Needs step={step} chain={chain} name={name} /></dd>
+                    </>
+                  )}
                   {/* With no check declared, the merge is all there is to it. */}
                   {(step.done.length > 0 || step.mergeSha) && (
                     <>
@@ -306,6 +312,27 @@ function ConditionLine({ wait, condition: { kind, met } }: { wait: Wait; conditi
 const CHECK_MARK: Record<CheckState, Mark> = { met: "yes", waiting: "running", failed: "no" };
 const CHECK_CLASS: Record<CheckState, string> = { met: "c-passed", waiting: "c-running", failed: "c-failed" };
 
+/** The checks of a step that cannot pass before another step is done: which, and why. It is what a red check there means, so it is written out. */
+function Needs({ step, chain, name }: { step: Step; chain: Chain; name: Namer }) {
+  return (
+    <ul className="marks each">
+      {step.needs.map((need, index) => {
+        const other = chain.steps.find((one) => one.key === need.step);
+        const done = other?.state === "done";
+        return (
+          <li key={index} className={done ? "c-passed" : undefined}>
+            <Glyph mark={done ? "yes" : "clock"} />
+            <span>
+              <b>{need.check}</b> passes only once {other ? name(other) : need.step} is done{done ? ", which it is" : ", and Backboard runs it again then"}.{" "}
+              <span className="mu">{need.why}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** The declared checks of one list with what each said last, plus the built-in ones that had something to say. */
 function Checks({ step, declared, extra, unread }: { step: Step; declared: string[]; extra: string[]; unread: string }) {
   const said = new Map(step.checks.map((verdict) => [verdict.check, verdict]));
@@ -322,9 +349,11 @@ function Checks({ step, declared, extra, unread }: { step: Step; declared: strin
   return (
     <ul className="marks">
       {shown.map(({ label, verdict }, index) => (
-        <li key={index} className={verdict && CHECK_CLASS[verdict.state]}>
-          <Glyph mark={verdict ? CHECK_MARK[verdict.state] : "empty"} />
-          {label}: {!verdict ? <span className="mu">{unread}</span> : verdict.state === "met" ? verdict.note : <b>{verdict.note}</b>}
+        <li key={index} className={verdict && (verdict.turn ? "c-later" : CHECK_CLASS[verdict.state])}>
+          <Glyph mark={!verdict ? "empty" : verdict.turn ? "clock" : CHECK_MARK[verdict.state]} />
+          <span>
+            {label}: {!verdict ? <span className="mu">{unread}</span> : verdict.state === "met" ? verdict.note : <b>{verdict.note}</b>}
+          </span>
         </li>
       ))}
     </ul>

@@ -1,6 +1,6 @@
-import type { CiFacts, Deployment, Review } from "../checks";
+import type { CiFacts, Deployment, FailedRun, Review } from "../checks";
 import type { PullAbout, Reaction, Thread } from "../facts";
-import { GitHubError, type GitHub, type MergeResult, type Pull } from "../github";
+import { GitHubError, type GitHub, type MergeResult, type Pull, type RunAgainResult } from "../github";
 
 /** One pull request as the stand-in GitHub holds it. Tests change these fields to say what happened. */
 export type FakePull = {
@@ -11,7 +11,7 @@ export type FakePull = {
   headSha: string;
   mergeSha: string | null;
   /** The tests that only care whether CI passed leave out the list of its checks. */
-  ci: Omit<CiFacts, "checks" | "busyApps"> & Partial<CiFacts>;
+  ci: Omit<CiFacts, "checks" | "failedRuns" | "busyApps"> & Partial<CiFacts>;
   reviews: Review[];
   commenters: string[];
   reactions: Reaction[];
@@ -43,6 +43,16 @@ export const ABOUT: PullAbout = {
   commits: 1,
 };
 
+/** One failed check run of GitHub Actions, and what CI says of a commit that has it and one check that passed. */
+export const failedRun = (name: string, id: number, startedAt: string, again: FailedRun["again"] = "yes"): FailedRun => ({ name, id, startedAt, again });
+export const red = (...runs: FailedRun[]): Omit<CiFacts, "busyApps"> => ({
+  total: runs.length + 1,
+  pending: [],
+  failed: runs.map((run) => run.name),
+  checks: [{ name: "lint", state: "passed", url: null }, ...runs.map((run) => ({ name: run.name, state: "failed" as const, url: null }))],
+  failedRuns: runs,
+});
+
 /** `n` review threads that are still open. */
 export const openThreads = (n: number, by = "coderabbitai"): Thread[] => Array.from({ length: n }, () => ({ by, resolved: false }));
 
@@ -53,6 +63,10 @@ export class FakeGitHub implements GitHub {
   merges: string[] = [];
   /** How many times a merge was asked for, whether or not it landed. */
   mergeAttempts = 0;
+  /** Every check that was run again, in order, as "owner/repo:id". */
+  ranAgain: string[] = [];
+  /** When set, GitHub refuses to run a check again with this message. */
+  refuseRunAgain: string | null = null;
   /** How many times each kind of fact was read. */
   reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
@@ -127,7 +141,7 @@ export class FakeGitHub implements GitHub {
   async ci(repo: string, sha: string): Promise<CiFacts> {
     this.check("ci");
     this.reads.ci += 1;
-    return { checks: [], busyApps: [], ...(this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] }) };
+    return { checks: [], failedRuns: [], busyApps: [], ...(this.bySha(repo, sha)?.ci ?? { total: 0, pending: [], failed: [] }) };
   }
 
   async reviews(repo: string, pr: number): Promise<Review[]> {
@@ -174,5 +188,12 @@ export class FakeGitHub implements GitHub {
     pull.state = "closed";
     pull.mergeSha = `merge-${repo}#${pr}`;
     return { ok: true, sha: pull.mergeSha };
+  }
+
+  async runAgain(repo: string, id: number): Promise<RunAgainResult> {
+    this.check();
+    if (this.refuseRunAgain) return { ok: false, message: this.refuseRunAgain };
+    this.ranAgain.push(`${repo}:${id}`);
+    return { ok: true };
   }
 }

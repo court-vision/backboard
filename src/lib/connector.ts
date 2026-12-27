@@ -3,7 +3,7 @@ import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
 import { readAsk } from "./asks";
-import { advance, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain } from "./chain";
+import { advance, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain, type Step } from "./chain";
 import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
@@ -12,6 +12,7 @@ import { githubFromEnv, type GitHub } from "./github";
 import { baseUrl } from "./github-oauth";
 import { newPass, PASS_MINUTES } from "./image-pass";
 import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
+import { MAX_NEEDS } from "./needs";
 import { excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
 import {
@@ -86,8 +87,13 @@ The merge chain
 When the work ends in pull requests, declare them with chain instead of listing them in the doc. A chain is a small graph of steps, and each step is one pull request with:
 - after: the steps that must be done before this one is merged. Steps that do not wait for each other may merge in any order.
 - ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open, and no review bot is still at work on the pull request), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
+- needs: the checks of this pull request that cannot pass before another step is done, each with the step it needs and why. See below.
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
 - plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
+A check can be red for a reason that another step of the chain takes away: a contract that is compared with a registry another step brings it to, say. First see whether that has to be so, since a check that can be green before the merge says more than one that cannot. Where it has to, never leave it to be known, in chat or in the doc: declare it in needs, on the step whose check it is.
+- check: its name, as GitHub shows it on the pull request. step: the key of the step that has to be done first. This step comes after it.
+- why: why it cannot pass before, in a sentence for the owner.
+Until that step is done the screen says that the check waits for it, not that it failed, and the chain can be started. Once it is done, Backboard has GitHub run the check again, so do not do that yourself. A red check that no need names holds its step as ever, and so does one that is red again after that.
 A step can also be a wait: something the owner should hold off for before he merges the steps after it, and why. Declare one whenever a chain could merge today and should not yet, and say it there, not only in on_you or in chat. Do not put off declaring the chain instead. A wait has a key, which the steps after it name in after, and:
 - from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
 - why: the reason, in a sentence or two for the owner.
@@ -243,9 +249,18 @@ function chainBlock(chain: Chain | null): string {
     ...(step.title ? [`     title: ${step.title}`] : []),
     `     summary: ${step.summary ?? (step.title ? NO_SUMMARY : "not read from GitHub yet")}`,
     `     plan: ${step.plan ?? "not said"}`,
+    ...step.needs.map((need) => `     needs: the check "${need.check}" needs ${need.step} (${need.why})`),
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
   ]));
   return [head, ...lines].join("\n");
+}
+
+/** What a step says a check needs, where its pull request has no check of that name: a slip of the pen would show only once the check is red. */
+function unknownChecks(step: Step): string[] {
+  const names = [...new Set((step.facts?.ci ?? []).map((check) => check.name))];
+  if (step.state === "done" || names.length === 0) return [];
+  const missing = step.needs.filter((need) => !names.some((name) => name.toLowerCase() === need.check.toLowerCase()));
+  return missing.map((need) => `${step.key} says what the check "${need.check}" needs, and ${prName(step)} has no check of that name now. It has: ${names.join(", ")}.`);
 }
 
 const afterWords = (keys: string[]) => (keys.length ? `, after ${keys.join(", ")}` : "");
@@ -606,7 +621,7 @@ export function registerTools(
                   happened: z.boolean().optional().describe("true once the event has happened. Left out, it stays as it was."),
                 })
                 .optional()
-                .describe("Instead of pr: something the owner should hold off for before the steps that name this one in after. It has from, chain or event, or more than one when all have to be so. It needs a key, and takes no ready, done, method or plan."),
+                .describe("Instead of pr: something the owner should hold off for before the steps that name this one in after. It has from, chain or event, or more than one when all have to be so. It needs a key, and takes no ready, needs, done, method or plan."),
               key: z
                 .string()
                 .optional()
@@ -619,6 +634,19 @@ export function registerTools(
                 .array(z.string())
                 .optional()
                 .describe('The checks that must pass before the merge: "ci", "threads", "reviewed:<login>". Left out, it is ["ci", "threads"]. An empty list means none. Leave "ci" out where no check runs on pull requests.'),
+              needs: z
+                .array(
+                  z.object({
+                    check: z.string().describe("The check's name, as GitHub shows it on the pull request."),
+                    step: z.string().describe("The key of the step that has to be done first. This step comes after it, by its after."),
+                    why: z.string().max(MAX_WHY).describe("Why the check cannot pass before that, in a sentence of plain prose for the owner."),
+                  }),
+                )
+                .max(MAX_NEEDS)
+                .optional()
+                .describe(
+                  'The checks of this pull request that are red only until another step of the chain is done. Until then the screen says that the check waits for that step, not that it failed, and once it is done Backboard has the check run again. Every other red check still holds the step. Needs "ci" in ready.',
+                ),
               done: z
                 .array(z.string())
                 .optional()
@@ -664,6 +692,7 @@ export function registerTools(
               `No opening paragraph was found in the description of ${names(noSummary)}, so the screen shows only the title there. Open the description with a short blurb on what the pull request does and why the owner should care.`,
             );
           }
+          lines.push(...steps.flatMap(unknownChecks));
           const noPlan = steps.filter((step) => !step.plan);
           if (noPlan.length) {
             lines.push(`No plan step is said on ${names(noPlan)}. Give plan when the row's doc has a plan, so the owner sees which step each merge finishes.`);
@@ -707,7 +736,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
-    serverInfo: { name: "backboard", version: "0.13.0" },
+    serverInfo: { name: "backboard", version: "0.14.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

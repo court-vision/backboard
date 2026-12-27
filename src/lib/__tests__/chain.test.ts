@@ -83,7 +83,7 @@ describe("declaring a chain", () => {
       { pr: "court-vision/backend#226" },
       { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" },
     ]);
-    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], done: ["deployed"], method: "merge", plan: null });
+    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], needs: [], done: ["deployed"], method: "merge", plan: null });
     expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" });
   });
 
