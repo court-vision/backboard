@@ -323,7 +323,7 @@ function Needs({ step, chain, name }: { step: Step; chain: Chain; name: Namer })
           <li key={index} className={done ? "c-passed" : undefined}>
             <Glyph mark={done ? "yes" : "clock"} />
             <span>
-              <b>{need.check}</b> passes only once {other ? name(other) : need.step} is done{done ? ", which it is" : ", and Backboard runs it again then"}.{" "}
+              <b>{need.check}</b> passes only once {other ? name(other) : need.step} is done{done && ", which it is"}.{" "}
               <span className="mu">{need.why}</span>
             </span>
           </li>

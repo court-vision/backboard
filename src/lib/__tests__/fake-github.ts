@@ -67,6 +67,8 @@ export class FakeGitHub implements GitHub {
   ranAgain: string[] = [];
   /** When set, GitHub refuses to run a check again with this message. */
   refuseRunAgain: string | null = null;
+  /** Runs while GitHub is asked to run a check again, before it answers. */
+  duringRunAgain: (() => Promise<void>) | null = null;
   /** How many times each kind of fact was read. */
   reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
@@ -192,6 +194,7 @@ export class FakeGitHub implements GitHub {
 
   async runAgain(repo: string, id: number): Promise<RunAgainResult> {
     this.check();
+    if (this.duringRunAgain) await this.duringRunAgain();
     if (this.refuseRunAgain) return { ok: false, message: this.refuseRunAgain };
     this.ranAgain.push(`${repo}:${id}`);
     return { ok: true };

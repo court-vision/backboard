@@ -158,6 +158,10 @@ that arrive together ask once. What it cannot do:
 
 - Only a job of GitHub Actions can be run again from here, and only once the rest of its workflow has
   finished. For a check of another app the step says so, and someone runs it again where it runs.
+- The time a step was deployed is taken as the time Backboard read it, some seconds after GitHub knew. A red run
+  from between the two counts as from before, and is run once more than it had to be.
+- A run that GitHub was asked for and never makes keeps its step waiting, like any check that never comes.
+  **Check again** asks once more after five minutes.
 - A job that is run again runs on the commit it ran on before. That helps a check that reads something
   outside its repository. One that needs a newer base branch of its own needs a new commit.
 

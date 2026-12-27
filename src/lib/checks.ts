@@ -100,7 +100,7 @@ export type CiFacts = {
   pending: string[];
   failed: string[];
   checks: CiCheck[];
-  /** The failed ones again, with what it takes to run each once more. */
+  /** The failed ones again, in the same order, with what it takes to run each once more. */
   failedRuns: FailedRun[];
   /** The apps with a check run that has not finished, as GitHub's short name for them. GitHub Actions is left out: its runs are CI. */
   busyApps: string[];
@@ -108,7 +108,7 @@ export type CiFacts = {
 /** One failed check. */
 export type FailedRun = {
   name: string;
-  /** GitHub's number for this run of the check. null for a commit status, which has none. */
+  /** GitHub's number for this run of the check. null for what has none: a commit status, or a workflow that failed before it had a job. */
   id: number | null;
   startedAt: string | null;
   /** Whether GitHub can be asked to run it again: only a job of GitHub Actions, and not while its workflow is still running. */

@@ -12,7 +12,7 @@ import { githubFromEnv, type GitHub } from "./github";
 import { baseUrl } from "./github-oauth";
 import { newPass, PASS_MINUTES } from "./image-pass";
 import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
-import { MAX_NEEDS } from "./needs";
+import { MAX_NEEDS, sameCheck } from "./needs";
 import { excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
 import {
@@ -259,7 +259,7 @@ function chainBlock(chain: Chain | null): string {
 function unknownChecks(step: Step): string[] {
   const names = [...new Set((step.facts?.ci ?? []).map((check) => check.name))];
   if (step.state === "done" || names.length === 0) return [];
-  const missing = step.needs.filter((need) => !names.some((name) => name.toLowerCase() === need.check.toLowerCase()));
+  const missing = step.needs.filter((need) => !names.some((name) => sameCheck(name, need.check)));
   return missing.map((need) => `${step.key} says what the check "${need.check}" needs, and ${prName(step)} has no check of that name now. It has: ${names.join(", ")}.`);
 }
 

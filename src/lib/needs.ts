@@ -46,7 +46,9 @@ const SHOWS_WITHIN_MS = 5 * 60_000;
 /** How often one check is run again on one commit. Once is the rule; this only bounds what a clock that is off could do. */
 const MAX_RERUNS = 3;
 
-const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const plain = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Whether two spellings name one check. */
+export const sameCheck = (a: string, b: string) => plain(a).toLowerCase() === plain(b).toLowerCase();
 
 type Before = { key: string; after: string[] };
 
@@ -59,9 +61,9 @@ export function checkNeeds(step: Before & { ready: string[] }, inputs: NeedInput
   const before = reach(step.after, (key) => steps.find((other) => other.key === key)?.after ?? []);
   const out: Need[] = [];
   for (const input of inputs) {
-    const check = (input.check ?? "").replace(/\s+/g, " ").trim();
+    const check = plain(input.check ?? "");
     const key = (input.step ?? "").trim().toLowerCase();
-    const why = (input.why ?? "").replace(/\s+/g, " ").trim();
+    const why = plain(input.why ?? "");
     if (!check || check.length > MAX_CHECK) throw new UserError(`Step "${step.key}": a need names its check as GitHub shows it on the pull request, in at most ${MAX_CHECK} characters.`);
     const other = steps.find((one) => one.key === key);
     if (!other || other.wait !== undefined) {
@@ -72,7 +74,7 @@ export function checkNeeds(step: Before & { ready: string[] }, inputs: NeedInput
     }
     if (!why) throw new UserError(`Step "${step.key}": the need of "${check}" has no why. Say in a sentence why it cannot pass before "${key}" is done.`);
     if (why.length > MAX_WHY) throw new UserError(`Step "${step.key}": the why of "${check}" is ${why.length} characters, and it holds at most ${MAX_WHY}.`);
-    if (out.some((need) => same(need.check, check) && need.step === key)) throw new UserError(`Step "${step.key}" says twice that "${check}" needs "${key}".`);
+    if (out.some((need) => sameCheck(need.check, check) && need.step === key)) throw new UserError(`Step "${step.key}" says twice that "${check}" needs "${key}".`);
     out.push({ check, step: key, why });
   }
   return out;
@@ -109,17 +111,20 @@ export function judge(
   now: number,
 ): Judged[] {
   return failed.flatMap((run): Judged[] => {
-    const keys = needs.filter((need) => same(need.check, run.name)).map((need) => need.step);
+    const keys = needs.filter((need) => sameCheck(need.check, run.name)).map((need) => need.step);
     if (keys.length === 0) return [];
     const others = keys.flatMap((key) => steps.get(key) ?? []);
     const left = others.filter((other) => other.doneAt === null);
-    if (left.length) return [{ run, as: "later", ask: false, words: `${run.name} waits for ${and(left.map((other) => other.name))}` }];
+    if (left.length) {
+      const then = run.again === "no" ? "and someone has to run it again then" : "and is run again then";
+      return [{ run, as: "later", ask: false, words: `${run.name} waits for ${and(left.map((other) => other.name))}, ${then}` }];
+    }
 
     const done = `${and(others.map((other) => other.name))} ${others.length === 1 ? "is" : "are"} done`;
     const again = (ask: boolean, words = `${run.name} is run again, now that ${done}`): Judged[] => [{ run, as: "again", ask, words }];
     const red = (words: string): Judged[] => [{ run, as: "red", ask: false, words: `${run.name}, ${words}` }];
 
-    const before = reruns.filter((rerun) => rerun.sha === sha && same(rerun.check, run.name));
+    const before = reruns.filter((rerun) => rerun.sha === sha && sameCheck(rerun.check, run.name));
     const asked = before.filter((rerun) => rerun.id === run.id).at(-1);
     if (asked && now - Date.parse(asked.at) < SHOWS_WITHIN_MS) return again(false);
     const doneAt = Math.max(...others.map((other) => Date.parse(other.doneAt!)));
@@ -134,13 +139,16 @@ export function judge(
 /** The same, for a check that GitHub would not run again. */
 export const refused = (one: Judged, message: string): Judged => ({ ...one, as: "red", ask: false, words: `${one.run.name}, and GitHub would not run it again: ${message}` });
 
-/** The checks of a commit as the screen lists them: one that waits for another step, or is run again, is not shown as failed. */
+/**
+ * The checks of a commit as the screen lists them: one that waits for another step, or is run again, is not shown as failed.
+ * `judged` is in the order of the checks, which is what tells two of one name apart.
+ */
 export function asJudged(checks: CiCheck[], judged: Judged[]): CiCheck[] {
-  const held = judged.filter((one) => one.as !== "red");
+  const left = [...judged];
   return checks.map((check) => {
-    const at = check.state === "failed" ? held.findIndex((one) => one.run.name === check.name) : -1;
-    if (at === -1) return check;
-    const [one] = held.splice(at, 1);
+    const at = check.state === "failed" ? left.findIndex((one) => one.run.name === check.name) : -1;
+    const one = at === -1 ? undefined : left.splice(at, 1)[0];
+    if (!one || one.as === "red") return check;
     return { ...check, state: one.as === "later" ? "later" : "running" };
   });
 }

@@ -402,7 +402,7 @@ describe("the connector", () => {
       const { text } = await declare("contract");
       expect((await call("tree", { under: "registered" })).text).toContain("chain 0 of 2, ready to merge");
       expect(text).toContain(`     needs: the check "contract" needs registry (${why})\n     ready: ci, threads; done: nothing`);
-      expect(text).toContain("contract waits for registry#30");
+      expect(text).toContain("contract waits for registry#30, and is run again then");
       expect(text).not.toContain("no check of that name");
       expect((await call("read", { row: "registered", above: false })).text).toContain('needs: the check "contract" needs registry');
       // A name that no check has would do nothing, and nobody would know before the check is red.

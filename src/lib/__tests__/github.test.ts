@@ -219,7 +219,12 @@ describe("the GitHub client", () => {
     });
     expect(await github.ci("court-vision/backend", "h2")).toMatchObject({ total: 2, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
     expect(await github.ci("court-vision/backend", "h3")).toMatchObject({ total: 1, pending: ["GitHub Actions (more jobs to come)"], failed: [] });
-    expect(await github.ci("court-vision/backend", "h4")).toMatchObject({ total: 1, pending: [], failed: ["GitHub Actions (startup_failure)"] });
+    expect(await github.ci("court-vision/backend", "h4")).toMatchObject({
+      total: 1,
+      pending: [],
+      failed: ["GitHub Actions (startup_failure)"],
+      failedRuns: [{ name: "GitHub Actions (startup_failure)", id: null, again: "no" }],
+    });
     expect(await github.ci("court-vision/backend", "h5")).toMatchObject({ total: 0, pending: [], failed: [] });
   });
 

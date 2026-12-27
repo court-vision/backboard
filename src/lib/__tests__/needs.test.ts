@@ -67,7 +67,8 @@ describe("what a red check comes to", () => {
   const rerun = (id: number, clock: string, sha = "head"): Rerun => ({ check: "contract", sha, id, at: time(clock) });
 
   test("nothing, until the other step is done", () => {
-    expect(one(old, open)).toEqual(["later", false, "contract waits for registry#1"]);
+    expect(one(old, open)).toEqual(["later", false, "contract waits for registry#1, and is run again then"]);
+    expect(one({ ...old, again: "no" }, open)).toEqual(["later", false, "contract waits for registry#1, and someone has to run it again then"]);
   });
 
   test("a new run, once it is, if it is from before", () => {
@@ -96,8 +97,21 @@ describe("what a red check comes to", () => {
   test("a check can need two steps, and waits for the ones that are left", () => {
     const two = [...needs, { check: "contract", step: "web", why: WHY }];
     const words = (web: string | null) => judge({ needs: two, reruns: [] }, "head", [old], new Map([...done, ["web", { name: "web#3", doneAt: web }]]), now)[0].words;
-    expect(words(null)).toBe("contract waits for web#3");
+    expect(words(null)).toBe("contract waits for web#3, and is run again then");
     expect(words(time("11:45"))).toBe("contract is run again, now that registry#1 and web#3 are done");
+  });
+
+  test("two checks of one name are each judged for themselves, and shown so", () => {
+    const [after, before] = [failedRun("contract", 8, time("11:31")), old];
+    const ci = red(after, before);
+    const judged = judge({ needs, reruns: [] }, "head", ci.failedRuns, done, now);
+    expect(judged.map((judgment) => judgment.as)).toEqual(["red", "again"]);
+    expect(asJudged(ci.checks, judged).map((check) => check.state)).toEqual(["passed", "failed", "running"]);
+  });
+
+  test("a name matches however it is spaced and written", () => {
+    const [need] = checkSteps([REGISTRY, { ...API, needs: [{ check: "Contract  (api)", step: "registry", why: WHY }] }]).flatMap((one) => ("needs" in one ? one.needs : []));
+    expect(judge({ needs: [need], reruns: [] }, "head", [failedRun("contract  (API)", 7, time("11:00"))], open, now)).toHaveLength(1);
   });
 
   test("a red check that no need names is a failure beside it, and says so alone", () => {
@@ -107,9 +121,9 @@ describe("what a red check comes to", () => {
     expect(asJudged(ci.checks, judged).map((check) => check.state)).toEqual(["passed", "later", "failed"]);
 
     const only = { ...red(old), busyApps: [] };
-    expect(ciVerdict(only, judged)).toEqual({ check: "ci", label: "CI", state: "waiting", note: "contract waits for registry#1", turn: true });
+    expect(ciVerdict(only, judged)).toEqual({ check: "ci", label: "CI", state: "waiting", note: "contract waits for registry#1, and is run again then", turn: true });
     // A check that is still running can fail yet, so that is not only a matter of its turn.
-    expect(ciVerdict({ ...only, total: 3, pending: ["build"] }, judged)).toEqual({ check: "ci", label: "CI", state: "waiting", note: "1 of 3 still running: build. contract waits for registry#1" });
+    expect(ciVerdict({ ...only, total: 3, pending: ["build"] }, judged)).toEqual({ check: "ci", label: "CI", state: "waiting", note: "1 of 3 still running: build. contract waits for registry#1, and is run again then" });
   });
 });
 
@@ -140,7 +154,7 @@ describe("a chain with a check that needs another step", () => {
     await declare();
     expect(await status()).toMatchObject({ state: "ready" });
     expect(await step("api")).toMatchObject({ state: "pending", facts: { ci: [{ name: "lint", state: "passed" }, { name: "contract", state: "later" }] } });
-    expect((await step("api")).note).toContain("contract waits for registry#1");
+    expect((await step("api")).note).toContain("contract waits for registry#1, and is run again then");
     expect(gh.ranAgain).toEqual([]);
   });
 
@@ -235,6 +249,19 @@ describe("a chain with a check that needs another step", () => {
     await advance(db, gh, "work", new Set(["api"]));
     expect(gh.ranAgain).toEqual(["acme/api:7"]);
     expect(await step("api")).toMatchObject({ state: "waiting" });
+  });
+
+  test("says so too when another report comes in while GitHub makes up its mind", async () => {
+    gh.refuseRunAgain = "Not now";
+    gh.duringRunAgain = async () => {
+      gh.duringRunAgain = null;
+      await advance(db, gh, "work", new Set(["api"]));
+    };
+    await declare();
+    await startChain(db, "work", "owner");
+    await advance(db, gh, "work", "all");
+    expect(await step("api")).toMatchObject({ state: "blocked", reruns: [] });
+    expect(await onYou()).toEqual([expect.stringContaining("GitHub would not run it again: Not now")]);
   });
 
   test("two reports arriving together have it run again once", async () => {

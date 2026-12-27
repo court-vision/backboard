@@ -136,7 +136,7 @@ describe("how one step is drawn", () => {
     expect(stepLook(step("a", { checks: [waits, verdict("ci", "failed", "failed: build")] }))).toMatchObject({ look: "bad", word: "Blocked" });
     expect(stepLook(step("a", { checks: [waits, verdict("ci", "waiting", "still running")] }))).toMatchObject({ look: "checking" });
     // A check that waits for the step before it, too, holds nothing up once that one is done.
-    expect(stepLook(step("a", { checks: [waits, { ...verdict("ci", "waiting", "contract waits for registry#1"), turn: true }] }))).toMatchObject({ look: "idle", word: "Waits its turn" });
+    expect(stepLook(step("a", { checks: [waits, { ...verdict("ci", "waiting", "contract waits for registry#1, and is run again then"), turn: true }] }))).toMatchObject({ look: "idle", word: "Waits its turn" });
     expect(stepLook(step("a", { checkedAt: null }))).toMatchObject({ look: "idle", word: "Not read yet" });
   });
 });

@@ -267,6 +267,7 @@ export function githubClient(
           }
         } else if (ran === 0 && SUITE_FAILED.has(suite.conclusion ?? "")) {
           checks.push({ name: `${app} (${suite.conclusion})`, state: "failed", url: null });
+          failedRuns.push({ name: `${app} (${suite.conclusion})`, id: null, startedAt: null, again: "no" });
         }
       }
       const named = (state: CiCheck["state"]) => checks.filter((check) => check.state === state).map((check) => check.name);

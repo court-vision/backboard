@@ -814,17 +814,21 @@ export type Advance = {
  * checks come to now, and the step's new `seq`, or null when someone else had
  * it.
  */
-async function runAgain(db: Sql, gh: GitHub, step: Step, sha: string, judged: Judged[]): Promise<{ judged: Judged[]; seq: number } | null> {
+async function runAgain(db: Db, gh: GitHub, step: Step, sha: string, judged: Judged[]): Promise<{ judged: Judged[]; seq: number } | null> {
   const at = new Date().toISOString();
   const asked = judged.filter((one) => one.ask).map((one): Rerun => ({ check: one.run.name, sha, id: one.run.id!, at }));
   // What was run again on another commit says nothing about this one.
   const reruns = [...step.reruns.filter((rerun) => rerun.sha === sha), ...asked];
-  const [taken] = await db.query<{ seq: number }>(
-    `update chain_steps set reruns = $4::jsonb, seq = nextval('chain_step_seq')
-      where row_id = $1 and key = $2 and seq = $3 and state not in ('merging', 'merged', 'stuck', 'done')
-      returning seq`,
-    [step.rowId, step.key, step.seq, JSON.stringify(reruns)],
-  );
+  const [taken] = await db.tx(async (sql) => {
+    // With the row locked, as declaring a chain has it: declared again in this moment, the chain either keeps this or was there first.
+    await sql.query(`select id from rows where id = $1 for update`, [step.rowId]);
+    return sql.query<{ seq: number }>(
+      `update chain_steps set reruns = $4::jsonb, seq = nextval('chain_step_seq')
+        where row_id = $1 and key = $2 and seq = $3 and state not in ('merging', 'merged', 'stuck', 'done')
+        returning seq`,
+      [step.rowId, step.key, step.seq, JSON.stringify(reruns)],
+    );
+  });
   if (!taken) return null;
   const seq = Number(taken.seq);
   const after: Judged[] = [];
@@ -839,13 +843,16 @@ async function runAgain(db: Sql, gh: GitHub, step: Step, sha: string, judged: Ju
   }
   const no = after.filter((one, index) => judged[index].ask && one.as === "red").map((one) => one.run.id);
   if (no.length) {
-    // It was not run again after all, so the next look may ask once more.
-    await db.query(`update chain_steps set reruns = $4::jsonb where row_id = $1 and key = $2 and seq = $3`, [
-      step.rowId,
-      step.key,
-      seq,
-      JSON.stringify(reruns.filter((rerun) => !(rerun.at === at && no.includes(rerun.id)))),
-    ]);
+    // It was not run again after all, so the next look may ask once more. Another report may have
+    // written the step while GitHub answered, so this takes out its own entries, whatever the `seq`.
+    await db.query(
+      `update chain_steps
+          set reruns = (select coalesce(jsonb_agg(one order by nr), '[]'::jsonb)
+                          from jsonb_array_elements(reruns) with ordinality as list(one, nr)
+                         where not (one->>'at' = $3 and (one->>'id')::bigint = any($4::bigint[])))
+        where row_id = $1 and key = $2`,
+      [step.rowId, step.key, at, no],
+    );
   }
   return { judged: after, seq };
 }
