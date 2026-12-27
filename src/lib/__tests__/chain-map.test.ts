@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { Chain, Step } from "../chain";
-import { chainMap, type ChainMap } from "../chain-map";
+import { chainMap, nextToGo, type ChainMap } from "../chain-map";
 import type { TreeRow } from "../store";
 import type { Wait } from "../waits";
 
@@ -53,6 +53,20 @@ describe("which chains are drawn, and the lines between them", () => {
     expect(ids(found.alone)).toBe("new");
   });
 
+  test("a wait that is over has no line once the row it was for has another chain", () => {
+    const found = map([chain("before"), chain("next", ["before!"])]);
+    expect(found.families).toEqual([]);
+    expect(ids(found.alone)).toBe("before next");
+    // Nor is that row brought in when it is archived, or has no chain now.
+    expect(ids(map([chain("before"), chain("next", ["before!", "none!"])], ["next", "none"]).alone)).toBe("next");
+  });
+
+  test("the graph is drawn again when the next chain that is done has had its day", () => {
+    const done = (id: string, hours: number) => chain(id, [], { state: "done", checkedAt: ago(hours) });
+    expect(nextToGo([done("gone", 30), done("a", 3), done("b", 5), chain("left", [], { checkedAt: ago(20) })], NOW)).toBe(NOW + 19 * 3_600_000);
+    expect(nextToGo([done("gone", 30), chain("left")], NOW)).toBe(null);
+  });
+
   test("a line says when he went ahead without the other chain", () => {
     expect(lines(map([chain("a"), chain("b", ["a"], { started: true })]))).toEqual(["a > b skipped"]);
   });
@@ -91,6 +105,14 @@ describe("the order of a family", () => {
 
   test("waiting for a chain and for the one before it draws only the nearer line", () => {
     expect(lines(map([chain("a"), chain("b", ["a"]), chain("c", ["a", "b"])]))).toEqual(["a > b standing", "b > c standing"]);
+  });
+
+  test("the line to the one further back is drawn as well when he went ahead with the nearer one", () => {
+    const running = map([chain("a"), chain("b", ["a"], { started: true }), chain("c", ["a", "b"])]);
+    expect(lines(running)).toEqual(["a > b skipped", "a > c standing", "b > c standing"]);
+    const through = map([chain("a"), chain("b", ["a"], { started: true, state: "done" }), chain("c", ["a", "b!"])]);
+    expect(lines(through)).toEqual(["a > b skipped", "a > c standing", "b > c over"]);
+    expect(through.families[0].graph).toMatchObject({ columns: 3, lanes: 2 });
   });
 
   test("two chains that wait for each other are both drawn, and it says that a line is missing", () => {

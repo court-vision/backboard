@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Logo } from "@/components/logo";
 import { lineKey } from "@/lib/asks";
 import { readChain, readChains, type Chain } from "@/lib/chain";
-import { chainMap } from "@/lib/chain-map";
+import { chainMap, nextToGo } from "@/lib/chain-map";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
@@ -132,7 +132,8 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const sort = parseSort(jar.get(SORT_COOKIE)?.value);
   const now = clock();
 
-  const wake = nextTime(chains.values(), now);
+  const wakes = [nextTime(chains.values(), now), view.list === "chains" ? nextToGo(chains.values(), now) : null].filter((time) => time !== null);
+  const wake = wakes.length ? Math.min(...wakes) : null;
 
   const total = rows.length;
   const countOf = (row: TreeRow) => countOnYou(row, chains.get(row.id), now);

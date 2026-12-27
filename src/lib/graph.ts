@@ -11,7 +11,8 @@
 import { inOrder, type Chain } from "./chain";
 import { everyStep, isWait } from "./waits";
 
-type Input = { key: string; after: string[] };
+/** `keep` names the steps in `after` that have a line of their own even where a longer way leads from them too. */
+type Input = { key: string; after: string[]; keep?: string[] };
 
 export type GraphNode = { key: string; column: number; lane: number };
 /** A line across a column that holds no step in that lane: it carries `from` on to a later column. */
@@ -31,7 +32,7 @@ export function levels(steps: Input[]): { column: Map<string, number>; parents: 
   const parents = new Map<string, string[]>();
   for (const step of steps) {
     const after = step.after.filter((key) => column.has(key));
-    const near = after.filter((key) => !after.some((other) => other !== key && above.get(other)!.has(key)));
+    const near = after.filter((key) => step.keep?.includes(key) || !after.some((other) => other !== key && above.get(other)!.has(key)));
     parents.set(step.key, near);
     above.set(step.key, new Set(after.flatMap((key) => [key, ...above.get(key)!])));
     column.set(step.key, after.length ? Math.max(...after.map((key) => column.get(key)!)) + 1 : 0);

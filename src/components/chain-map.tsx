@@ -167,7 +167,7 @@ function Box({ node: { id, title, row, chain }, into, after = [], style, selecte
       <ViewLink path={`/r/${encodeURIComponent(id)}`} className="cbox-t" aria-current={open ? "true" : undefined}>
         {title}
       </ViewLink>
-      {after.length > 0 && <span className="vh">Waits for {after.join(", ")}</span>}
+      {after.length > 0 && <span className="vh">Comes after {after.join(", ")}</span>}
       <p className="cbox-s">
         {status ? (
           <>
@@ -201,11 +201,12 @@ function Box({ node: { id, title, row, chain }, into, after = [], style, selecte
   );
 }
 
-/** The height of a step's line and the width of a lane, in pixels. The stylesheet shares the first (.cstep). */
+/** The height of a step's line and the width of a lane, in pixels. The stylesheet shares the first (.cstep) and the size of a mark (.cdot). */
 const LINE = 26;
 const LANE = 16;
+/** The most that all lanes take. With more of them than fit, they are closer together, and the text keeps its room in the box. */
+const LANES = 96;
 
-const x = (lane: number) => lane * LANE + LANE / 2;
 const y = (line: number) => line * LINE + LINE / 2;
 
 /** The steps of a chain, one on each line, tied together by what waits for what. */
@@ -215,7 +216,9 @@ function Steps({ chain, name, now }: { chain: Chain; name: Namer; now: number })
   const byKey = new Map(everyStep(chain).map((step) => [step.key, step]));
   const ways = openWays(chain, now);
   const holds = new Set(chain.waits.filter((wait) => waitState(wait, chain, now) === "standing").map((wait) => wait.key));
-  const wide = graph.lanes * LANE;
+  const apart = Math.min(LANE, LANES / graph.lanes);
+  const wide = (graph.lanes - 1) * apart + LANE;
+  const x = (lane: number) => lane * apart + LANE / 2;
   const look = ({ from }: Stroke) => (from.every((key) => ways.has(key)) ? " open" : from.some((key) => holds.has(key)) ? " w-standing" : "");
   return (
     <div className="csteps" style={vars({ "--lanes": `${wide}px` })}>
@@ -235,7 +238,7 @@ function Steps({ chain, name, now }: { chain: Chain; name: Namer; now: number })
             return (
               <li key={key}>
                 <ViewLink {...at} className={`cstep w-${state}`} title={step.why}>
-                  <span className="cdot" style={{ left: lane * LANE }}>
+                  <span className="cdot" style={{ left: lane * apart }}>
                     <Glyph mark={WAIT_MARK[state]} />
                   </span>
                   <span className="cstep-u">
@@ -249,7 +252,7 @@ function Steps({ chain, name, now }: { chain: Chain; name: Namer; now: number })
           return (
             <li key={key}>
               <ViewLink {...at} className={`cstep k-${look}`} title={step.title ?? undefined}>
-                <span className="cdot" style={{ left: lane * LANE }}>
+                <span className="cdot" style={{ left: lane * apart }}>
                   <Glyph mark={MARK[look]} />
                 </span>
                 <span className="gn-n">{name(step)}</span>

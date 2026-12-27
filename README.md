@@ -299,7 +299,9 @@ wait is.
   **In any order** are the rest, the ones you can start first.
 - **A line** is dashed and yellow while it tells you to hold off, green once the chain it comes from is
   done, and gray when you went ahead without it. A wait for a time or an event is a step inside its box.
-  When a chain waits for A and for B, and B waits for A, only the line from B is drawn.
+  When a chain waits for A and for B, and B waits for A, only the line from B is drawn, unless you went
+  ahead with B while the wait for A still stands. A wait that is over has no line once the row it names
+  has another chain, since nothing waited for that one.
 - **Each chain is started by itself.** One that is yours to start now has its Merge chain button on its
   box, and one that runs has Stop. For any other chain, and to read GitHub again, open its row. There
   is no button for all of them.

@@ -60,10 +60,16 @@ const STAYS_MS = 24 * 3_600_000;
 
 const isDone = (chain: Chain) => chain.steps.every((step) => step.state === "done");
 
-/** A step that is done is not checked again, so its last check is when it was done. That can be long after its merge. */
-function doneLately(chain: Chain, now: number): boolean {
-  const done = chain.steps.flatMap((step) => (step.checkedAt ? [Date.parse(step.checkedAt)] : []));
-  return done.length > 0 && now - Math.max(...done) < STAYS_MS;
+/**
+ * Until when a chain that is done stays. A step that is done is not checked again, so its last check
+ * is when it was done, and that can be long after its merge.
+ */
+const staysUntil = (chain: Chain) => Math.max(...chain.steps.map((step) => (step.checkedAt ? Date.parse(step.checkedAt) : 0))) + STAYS_MS;
+
+/** The next time at which one of these chains has been done for a day, so that the graph has to be drawn again, or null. */
+export function nextToGo(chains: Iterable<Chain>, now: number): number | null {
+  const coming = [...chains].filter(isDone).map(staysUntil).filter((time) => time > now);
+  return coming.length ? Math.min(...coming) : null;
 }
 
 const WORST: LineState[] = ["standing", "skipped", "over"];
@@ -74,22 +80,28 @@ export const together = (states: LineState[]): LineState => WORST.find((state) =
 export function chainMap(rows: TreeRow[], chains: ReadonlyMap<string, Chain>, now: number): ChainMap {
   const byId = new Map(rows.map((row) => [row.id, row]));
   const nodes = new Map<string, MapNode>();
+  // A wait stays over when the row it was for gets another chain. That one was never waited for, so no line leads from it.
+  const others = (chain: Chain) =>
+    chain.waits.filter((wait) => {
+      const first = wait.chain && chains.get(wait.chain.rowId);
+      return wait.chain && (!wait.chainDoneAt || (first && isDone(first)));
+    });
   const add = (id: string, title: string) => nodes.set(id, { id, title, row: byId.get(id) ?? null, chain: chains.get(id) ?? null });
 
   for (const row of rows) {
     const chain = chains.get(row.id);
-    if (chain && (!isDone(chain) || doneLately(chain, now))) add(row.id, row.title);
+    if (chain && (!isDone(chain) || staysUntil(chain) > now)) add(row.id, row.title);
   }
   // This also gets to the nodes it adds, so what an archived row's chain waits for is drawn too.
   for (const { chain } of nodes.values()) {
     if (!chain || isDone(chain)) continue;
-    for (const { chain: first } of chain.waits) if (first && !nodes.has(first.rowId)) add(first.rowId, first.title);
+    for (const { chain: first } of others(chain)) if (first && !nodes.has(first.rowId)) add(first.rowId, first.title);
   }
 
   const lines: MapLine[] = [];
   for (const { id, chain } of nodes.values()) {
     const said = new Map<string, LineState[]>(); // two waits of one chain can be for the same other one
-    for (const wait of chain?.waits ?? []) {
+    for (const wait of chain ? others(chain) : []) {
       const from = wait.chain?.rowId;
       if (from === undefined || from === id || !nodes.has(from)) continue;
       const state = wait.chainDoneAt ? "over" : waitState(wait, chain!, now) === "standing" ? "standing" : "skipped";
@@ -119,7 +131,14 @@ export function chainMap(rows: TreeRow[], chains: ReadonlyMap<string, Chain>, no
 
 function family(nodes: MapNode[], all: MapLine[]): Family {
   const order = followed(nodes.map(({ id }) => id), all);
-  const steps = order.map((key) => ({ key, after: all.filter(({ to }) => to === key).map(({ from }) => from) }));
+  // Waiting for A and for B, where B waits for A, takes only the line from B. But once he went ahead with B, that way no
+  // longer says to hold off for A, so a line that still stands is left out only where another way stands all along it.
+  const holding = (id: string) => all.filter(({ to, state }) => to === id && state === "standing").map(({ from }) => from);
+  const steps = order.map((key) => ({
+    key,
+    after: all.filter(({ to }) => to === key).map(({ from }) => from),
+    keep: holding(key).filter((from) => !reach(holding(key).filter((other) => other !== from), holding).has(from)),
+  }));
   const { parents } = levels(steps);
   const lines = order.flatMap((key) => parents.get(key)!.map((from) => all.find((line) => line.from === from && line.to === key)!));
   const place = new Map(order.map((id, at) => [id, at]));
