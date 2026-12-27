@@ -1,5 +1,5 @@
 import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
-import { prName, prUrl, type Chain, type Step, type StepState } from "@/lib/chain";
+import { namer, prName, prUrl, type Chain, type Namer, type Step, type StepState } from "@/lib/chain";
 import { chainStatus, waitsFor, type ChainState } from "@/lib/chain-status";
 import { FOUND_ID } from "@/lib/view";
 import { conditions, conditionWords, everyStep, isWait, isWaitedFor, waitState, type Condition, type Wait, type WaitState } from "@/lib/waits";
@@ -66,18 +66,6 @@ type Props = {
   foundWait?: number;
 };
 
-type Namer = (step: Step) => string;
-
-/**
- * How the screen names a step's pull request. When every step of the chain is in one owner's
- * repositories, the owner's name says nothing and is left off: `features#27`, not
- * `court-vision/features#27`. The link still goes to the full address.
- */
-function namer(chain: Chain): Namer {
-  const owners = new Set(chain.steps.map((step) => step.repo.split("/")[0]));
-  return owners.size === 1 ? (step) => prName(step).slice(prName(step).indexOf("/") + 1) : prName;
-}
-
 /**
  * Where a step stands, in the owner's words. A step that was never read says
  * so: until GitHub is read, Backboard does not know whether its pull request
@@ -97,7 +85,7 @@ function standing(step: Step, chain: Chain, name: Namer): string {
 
 /** A row's merge chain: its status, its graph, its buttons, and its steps with what GitHub says of each pull request. */
 export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, foundWait }: Props) {
-  const name = namer(chain);
+  const name = namer(chain.steps);
   const { state, label, why, waits, done, total } = chainStatus(chain, name, now);
   const finished = state === "done";
   const started = chain.startedAt !== null;

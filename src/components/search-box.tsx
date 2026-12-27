@@ -22,7 +22,7 @@ export function SearchBox() {
         if (window.matchMedia("(pointer: coarse)").matches) event.currentTarget.querySelector("input")?.blur();
       }}
     >
-      {view.onlyMine && <input type="hidden" name="on" value="you" />}
+      {view.list !== "all" && <input type="hidden" name="on" value={view.list} />}
       <svg className="find-i" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
         <path d="M7 12.2A5.2 5.2 0 1 0 7 1.8a5.2 5.2 0 0 0 0 10.4ZM10.8 10.8l3.6 3.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
       </svg>

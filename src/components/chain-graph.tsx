@@ -29,13 +29,13 @@ const GAP = 24;
 const COLUMN = 92;
 const WAIT_COLUMN = 140;
 
-const MARK: Record<StepLook["look"], Mark> = { idle: "empty", checking: "running", ready: "ready", live: "running", done: "yes", bad: "no" };
+export const MARK: Record<StepLook["look"], Mark> = { idle: "empty", checking: "running", ready: "ready", live: "running", done: "yes", bad: "no" };
 
 /** The steps and the waits of a chain by key, and how they are laid out. */
 const drawing = (chain: Chain) => ({ byKey: new Map(everyStep(chain).map((step) => [step.key, step])), graph: chainGraph(chain) });
 
 const WAIT_WORD: Record<WaitState, string> = { standing: "Wait until", over: "The wait is over", skipped: "Went ahead" };
-const WAIT_MARK: Record<WaitState, Mark> = { standing: "clock", over: "yes", skipped: "skipped" };
+export const WAIT_MARK: Record<WaitState, Mark> = { standing: "clock", over: "yes", skipped: "skipped" };
 
 export function ChainGraph({ chain, name, now }: { chain: Chain; name: (step: Step) => string; now: number }) {
   const { byKey, graph } = drawing(chain);
