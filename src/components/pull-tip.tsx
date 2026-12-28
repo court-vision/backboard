@@ -29,6 +29,19 @@ async function ask(name: string): Promise<Said> {
   }
 }
 
+/** Cuts the description by the lines a card is too tall for its window, so that the facts under it all show. */
+function fit(card: HTMLElement) {
+  const words = card.querySelector<HTMLElement>(".pull-s");
+  if (!words) return;
+  words.style.display = "";
+  words.style.webkitLineClamp = "none";
+  const over = card.scrollHeight - card.clientHeight;
+  if (over <= 0) return;
+  const lines = Math.floor((words.clientHeight - over) / parseFloat(getComputedStyle(words).lineHeight));
+  if (lines < 1) words.style.display = "none";
+  else words.style.webkitLineClamp = String(lines);
+}
+
 type Tip = {
   name: string;
   /** null until the server has answered. */
@@ -146,6 +159,7 @@ export function PullTip() {
 
   useLayoutEffect(() => {
     if (!tip || !box.current) return;
+    fit(box.current);
     const { left, top } = placeTip(tip.anchor, box.current.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight });
     box.current.style.left = `${left}px`;
     box.current.style.top = `${top}px`;
@@ -181,8 +195,8 @@ function About({ card: { title, summary, why, facts, row }, near }: { card: Pull
   return (
     <>
       {title && <p className="pull-t">{title}</p>}
-      {summary && <p>{summary}</p>}
-      {why && <p className="c-failed">{why}</p>}
+      {summary && <p className="pull-s">{summary}</p>}
+      {why && <p className="pull-w c-failed">{why}</p>}
       {(facts || elsewhere) && (
         <dl className="checks">
           {facts && (

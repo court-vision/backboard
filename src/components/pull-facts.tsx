@@ -79,7 +79,7 @@ const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", r
 const CI_ORDER: CiState[] = ["failed", "running", "later", "passed", "skipped"];
 
 /** How many checks or reviewers a brief list names. It is for the card over a link, which cannot be scrolled, so it says how many more there are. */
-const BRIEF = 6;
+const BRIEF = 5;
 const andMore = (n: number) => n > 0 && <li className="mu">and {number.format(n)} more</li>;
 
 /** The checks on the last commit: how many came out which way, and each by its name. `brief` names only those that have not passed, the failed ones first. */

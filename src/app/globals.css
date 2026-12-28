@@ -238,6 +238,44 @@ mark {
 .pull .threads {
   margin-left: 0;
 }
+/* The card cannot be scrolled, so nothing in it may push the rest out of the window: a check and a
+   reviewer keep to one line each, and the description is cut by the lines that do not fit (pull-tip.tsx). */
+.pull-t,
+.pull-s,
+.pull-w {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+}
+.pull-t {
+  -webkit-line-clamp: 2;
+}
+.pull-w {
+  -webkit-line-clamp: 3;
+}
+.pull .marks li,
+.pull .revs b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pull .marks,
+.pull .marks li {
+  max-width: 100%;
+}
+.pull .marks li {
+  display: block;
+}
+.pull .marks .gly {
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+.pull .revs li {
+  flex-wrap: nowrap;
+}
+.pull .revs li > :not(b) {
+  flex: none;
+}
 
 /* buttons, chips, the on-you count, a plan's bar */
 .btn {
