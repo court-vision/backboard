@@ -4,7 +4,7 @@ import { advance, declareChain, prAt } from "../chain";
 import type { Db } from "../db";
 import { GitHubError } from "../github";
 import { pullCard, type PullCard } from "../pull-card";
-import { setRow } from "../store";
+import { setRow, writeDoc } from "../store";
 import { FakeGitHub, openThreads, red, failedRun } from "./fake-github";
 import { testDb } from "./pglite";
 
@@ -109,6 +109,25 @@ describe("the card of a pull request that a merge chain has", () => {
 });
 
 describe("the card of any other pull request", () => {
+  beforeEach(async () => {
+    await writeDoc(db, { row: "work", body: "It came after [the route](https://github.com/acme/api/pull/7/files)." });
+  });
+
+  test("is there only for one that Backboard leads to", async () => {
+    for (const name of ["acme/api#70", "acme/api#8", "acme/web#7", "acme/web.app#7"]) gh.add(name);
+    gh.add("acme/api#7");
+    expect(await card()).toMatchObject({ word: "Open" });
+    expect(await card({ repo: "Acme/API", pr: 7 })).toMatchObject({ word: "Open" });
+    await writeDoc(db, { row: "work", body: "Moved to https://github.com/acme/api/pull/70 and https://github.com/acme/webXapp/pull/7, not acme/api#8." });
+    expect(await card({ repo: "acme/api", pr: 70 })).toMatchObject({ word: "Open" });
+    expect(await card()).toMatchObject({ word: "Open" }); // an earlier version of a doc can still be read
+    const reads = { ...gh.reads };
+    for (const name of [{ repo: "acme/api", pr: 8 }, { repo: "acme/web", pr: 7 }, { repo: "acme/web.app", pr: 7 }]) {
+      expect(await pullCard(db, gh, name)).toBeNull();
+    }
+    expect(gh.reads).toEqual(reads);
+  });
+
   test("is read from GitHub, and nothing of it is kept", async () => {
     gh.add("acme/api#7", { title: "Add  the route", body: "People can now see it.", ci: red(failedRun("test", 1, "2026-12-14T00:00:00Z")) });
     const said = await card();

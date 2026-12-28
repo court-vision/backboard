@@ -304,7 +304,8 @@ and on every link in a doc that leads to a pull request on GitHub, whoever's it 
 having the pull request's name in `data-pull`. The page asks the server for a card when the pointer rests on
 the link (`src/lib/pull-card.ts`). A pull request in a merge chain is answered from what is kept with its
 step, which GitHub's reports keep true. Any other is read from GitHub at that moment and kept nowhere, and
-that takes about a second. Like a tooltip, a card shows for a pointer and not for a touch.
+that takes about a second. The server's token may see more than who is signed in does, so it reads only a pull
+request that a chain has or a doc links to. Like a tooltip, a card shows for a pointer and not for a touch.
 
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:

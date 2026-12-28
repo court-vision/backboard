@@ -24,7 +24,7 @@ export async function GET(request: Request) {
   }
   try {
     const card = await pullCard(await getDb(), githubFromEnv(), name);
-    if (card === null) return no("GitHub has no such pull request, or Backboard cannot see it.", 404);
+    if (card === null) return no("There is no such pull request, or Backboard cannot see it.", 404);
     if (card === "no token") return no("Backboard cannot read GitHub until BACKBOARD_GITHUB_TOKEN is set on the server.", 503);
     return Response.json(card, { headers: { "cache-control": "no-store" } });
   } catch (error) {
