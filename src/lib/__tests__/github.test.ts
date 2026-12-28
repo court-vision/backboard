@@ -241,6 +241,7 @@ describe("the GitHub client", () => {
           { user: { login: "maya" }, state: "COMMENTED", submitted_at: "2026-12-14T07:02:00Z", commit_id: "c1", author_association: "MEMBER", body: "## The second reader\r\n\r\n**Verdict:** fix first\r\n\r\nWhy." },
         ],
       },
+      [`GET ${R}/collaborators/maya/permission`]: { body: { permission: "write" } },
       [`GET ${R}/issues/226/comments?per_page=100&page=1`]: { body: [{ user: { login: "a" } }, { user: { login: "a" } }, { user: null }, { user: { login: "b" } }] },
       [`GET ${R}/issues/226/reactions?per_page=100&page=1`]: {
         body: [{ user: { login: "reviewer-a[bot]", type: "User" }, content: "eyes", created_at: "2026-12-14T07:00:10Z" }, { user: null, content: "+1" }],
@@ -263,6 +264,25 @@ describe("the GitHub client", () => {
     ]);
   });
 
+  test("takes a signed review only from someone who can write to the repository", async () => {
+    const signed = (login: string, author_association?: string) => ({ user: { login }, state: "COMMENTED", author_association, body: "## The second reader\n\n**Verdict:** clear" });
+    const reviews = `GET ${R}/pulls/226/reviews?per_page=100&page=1`;
+    const { github, calls } = stub({
+      [reviews]: { body: [signed("stranger", "NONE"), signed("helper", "CONTRIBUTOR"), signed("nobody"), signed("reader", "MEMBER"), signed("gone", "COLLABORATOR"), signed("maya", "MEMBER"), signed("maya", "MEMBER"), signed("pat", "OWNER")] },
+      [`GET ${R}/collaborators/reader/permission`]: { body: { permission: "read" } },
+      [`GET ${R}/collaborators/maya/permission`]: { body: { permission: "write" } },
+      [`GET ${R}/collaborators/pat/permission`]: { body: { permission: "admin" } },
+    });
+    const list = await github.reviews("court-vision/backend", 226);
+    expect(list).toHaveLength(8);
+    expect(list.filter((review) => review.signed).map((review) => review.login)).toEqual(["maya", "maya", "pat"]);
+    expect(calls).toHaveLength(5); // the list, and each of the four it could be from, once
+
+    // Whether the sender can write is not guessed when GitHub does not say.
+    const refused = stub({ [reviews]: { body: [signed("maya", "MEMBER")] }, [`GET ${R}/collaborators/maya/permission`]: { status: 403, body: { message: "Resource not accessible" } } });
+    expect(refused.github.reviews("court-vision/backend", 226)).rejects.toThrow(/403 .*collaborators\/maya\/permission: Resource not accessible/);
+  });
+
   test("lists a pull request's commits, and what the apps that are not CI said of one", async () => {
     const run = (slug: string, status: string, conclusion: string | null, title: string | null) => ({ status, conclusion, app: { slug }, output: { title } });
     const { github } = stub({
@@ -270,7 +290,7 @@ describe("the GitHub client", () => {
       [`GET ${R}/commits/c1/check-runs?filter=latest&per_page=100&page=1`]: {
         body: {
           check_runs: [
-            run("reviewer-a", "completed", "neutral", "Review limit reached"),
+            { ...run("reviewer-a", "completed", "neutral", "Review limit reached"), pull_requests: [{ number: 226 }, { number: 230 }] },
             run("reviewer-b", "completed", "success", ""),
             run("reviewer-c", "in_progress", null, "Reviewing"),
             run("github-actions", "completed", "success", "build"),
@@ -281,8 +301,8 @@ describe("the GitHub client", () => {
     });
     expect(await github.commits("court-vision/backend", 226)).toEqual(["c1", "c2"]);
     expect(await github.appRuns("court-vision/backend", "c1")).toEqual([
-      { app: "reviewer-a", conclusion: "neutral", title: "Review limit reached" },
-      { app: "reviewer-b", conclusion: "success", title: null },
+      { app: "reviewer-a", conclusion: "neutral", title: "Review limit reached", prs: [226, 230] },
+      { app: "reviewer-b", conclusion: "success", title: null, prs: [] },
     ]);
   });
 

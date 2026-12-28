@@ -23,7 +23,7 @@ import { GitHubError, type GitHub, type Pull } from "./github";
 import { later } from "./later";
 import { announce } from "./live";
 import { asJudged, checkNeeds, judge, refused, type Judged, type Need, type NeedInput, type Rerun, type Standing } from "./needs";
-import { answered, checkReviews, quietly, quietBots, reviewVerdict, unaskedVerdict, wentPast, type AppRun, type ReviewAsk, type ReviewAskInput, type Seen } from "./reviews";
+import { checkReviews, quietly, quietBots, reviewVerdict, unaskedVerdict, wantsRuns, wentPast, type AppRun, type ReviewAsk, type ReviewAskInput, type Seen } from "./reviews";
 import { UserError } from "./store";
 import { summaryOf } from "./summary";
 import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type DeclaredWait, type Wait, type WaitInput, type WaitRecord } from "./waits";
@@ -534,17 +534,21 @@ async function insertWait(sql: Sql, rowId: string, position: number, { key, afte
 
 /**
  * The owner's press: from now on the chain merges each step as it becomes
- * ready. With `waive` he goes ahead past the reviews as they stand, of a
- * running chain too: the ones that are missing, the ones that ask for a fix
- * and the threads that are open. Every other check holds as ever, and so does
- * what a reviewer finds after the press.
+ * ready. With `waive` he goes ahead past the reviews as the screen shows them,
+ * of a running chain too: the ones that are missing, the ones that ask for a
+ * fix and the threads that are open. Every other check holds as ever, and so
+ * does what a reviewer found after GitHub was last read, which he has not seen.
  */
 export async function startChain(db: Db, rowId: string, by: string, { waive = false } = {}): Promise<void> {
   await db.tx(async (sql) => {
     await lockRow(sql, rowId);
     if ((await stepsOf(sql, rowId)).length === 0) throw new UserError(`The row "${rowId}" has no chain to start.`);
     await sql.query(
-      `update rows set chain_started_at = now(), chain_started_by = $2, chain_waived_at = case when $3::boolean then now() else chain_waived_at end where id = $1`,
+      `update rows set chain_started_at = now(), chain_started_by = $2,
+         chain_waived_at = case when $3::boolean
+           then coalesce((select max(checked_at) from chain_steps where row_id = $1 and state <> 'done'), now())
+           else chain_waived_at end
+       where id = $1`,
       [rowId, by, waive],
     );
   });
@@ -587,7 +591,7 @@ type Reading = {
 /** A bot with nothing to say can have read an early commit, and say so only on that one. How many commits back is looked. */
 const MAX_COMMITS_READ = 30;
 
-async function readAll(gh: GitHub, step: Step, { about, headSha }: Pull): Promise<Reading> {
+async function readAll(gh: GitHub, step: Step, { state, about, headSha }: Pull): Promise<Reading> {
   const part = <T>(read: Promise<T>): Promise<T | GitHubError> =>
     read.catch((error: unknown) => {
       if (error instanceof GitHubError) return error;
@@ -604,8 +608,10 @@ async function readAll(gh: GitHub, step: Step, { about, headSha }: Pull): Promis
   const said = { author: about.author, reviews: reviews instanceof GitHubError ? [] : reviews, reactions: reactions instanceof GitHubError ? [] : reactions };
   const asks = commits instanceof GitHubError || !step.reviews ? [] : step.reviews;
   // One request for each commit, so only for a review that nothing else answers.
-  const older = commits instanceof GitHubError || answered(asks, said) ? [] : commits.slice(-MAX_COMMITS_READ);
-  const runs = await part(Promise.all(older.map(async (sha): Promise<[string, AppRun[]]> => [sha, await gh.appRuns(step.repo, sha)])));
+  const older = commits instanceof GitHubError || !wantsRuns(asks, said) ? [] : commits.slice(-MAX_COMMITS_READ);
+  // A commit can have come from another pull request, with what a bot said of that one. GitHub names the open ones, and none once they are closed.
+  const isAbout = (run: AppRun) => run.prs.includes(step.pr) || (state === "closed" && run.prs.length === 0);
+  const runs = await part(Promise.all(older.map(async (sha): Promise<[string, AppRun[]]> => [sha, (await gh.appRuns(step.repo, sha)).filter(isAbout)])));
   return { ci, reviews, commenters, reactions, threads, commits, runs: runs instanceof GitHubError ? runs : new Map(runs) };
 }
 
@@ -1184,7 +1190,8 @@ async function syncOnYou(db: Db, rowId: string): Promise<void> {
 
 export type Report =
   | { kind: "pr"; repo: string; pr: number }
-  | { kind: "head"; repo: string; sha: string }
+  /** `prs`: the pull requests an app's check is about, whichever of their commits it read. */
+  | { kind: "head"; repo: string; sha: string; prs?: number[] }
   | { kind: "deploy"; repo: string; sha: string };
 
 /**
@@ -1203,9 +1210,11 @@ export async function stepsFor(db: Sql, report: Report): Promise<Map<string, Set
       : report.kind === "head"
         ? await db.query<{ row_id: string; key: string }>(
             // A step never read has no head commit on file, so any report from its repo may be about it.
+            // A step that asks for reviews takes one of an older commit, so an app's check on one counts.
             `select row_id, key from chain_steps
-              where lower(repo) = lower($1) and state not in ('done', 'merged', 'stuck') and (head_sha = $2 or head_sha is null)`,
-            [report.repo, report.sha],
+              where lower(repo) = lower($1) and state not in ('done', 'merged', 'stuck')
+                and (head_sha = $2 or head_sha is null or (pr = any($3::int[]) and reviews <> '[]'::jsonb))`,
+            [report.repo, report.sha, report.prs ?? []],
           )
         : await db.query<{ row_id: string; key: string }>(
             `select row_id, key from chain_steps

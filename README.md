@@ -161,15 +161,15 @@ reviewer that has no login of its own and posts under somebody else's, the autho
 ```
 
 It is then a review by "The second reader", here and in the list of reviewers, and not by the login. It
-counts only from a login that GitHub says can write to the repository, since anybody can review a pull
-request of a public one. No reviewer is named in the code or in a setting, so one is added or dropped by
+counts only from a login that can write to the repository, which GitHub is asked, since anybody can review
+a pull request of a public one. No reviewer is named in the code or in a setting, so one is added or dropped by
 naming it or not. One that gets a login of its own later is named by that.
 
 | On GitHub | Here |
 | --- | --- |
 | A review that approves, only comments, or is signed `clear` | The review is there. |
 | A review that asks for changes, or is signed `fix first` | It holds the step, whatever the other names of the entry said, until the same reviewer approves, says `clear`, or has the review dismissed. A reviewer nobody named holds it too. |
-| A bot's 👍 on the pull request, or its own check run that ended in success on any of the commits | The review is there: the bot had nothing to say. |
+| A bot's 👍 on the pull request, or its own check run for it that ended in success on any of the commits | The review is there: the bot had nothing to say. A check run on a commit that came from another pull request is about that one, and does not count here. |
 | A comment, or a check run that was skipped or ended "neutral" | No review. A bot that ran into a limit of its own shows itself like this, and the step says so in the bot's words. |
 
 A review stays good when more commits come after it, and the step says how many did ("2 commits ago").
@@ -183,10 +183,10 @@ What it cannot see:
 
 **Going ahead past the reviews.** The merge is the owner's to make, so while a review holds one up the screen
 has another button, **Skip reviews and merge**. It starts the chain, or carries on one that runs, past the
-reviews as they stand at the press: the missing ones, a fix that was asked for, open threads. The step says
-that the owner went ahead. Everything else still has to pass, CI for one, and so does what comes after the
-press: a new thread or a new ask for a fix holds the step again. It lasts until the chain is stopped or
-declared again.
+reviews as the screen shows them: the missing ones, a fix that was asked for, open threads. The step says
+that the owner went ahead. Everything else still has to pass, CI for one, and so does what the owner has not
+seen: a thread or an ask for a fix that came after GitHub was last read holds the step again. It lasts until
+the chain is stopped or declared again.
 
 ### A check that needs another step
 

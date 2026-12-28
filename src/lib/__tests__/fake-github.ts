@@ -19,8 +19,8 @@ export type FakePull = {
   threads: Thread[];
   /** Its commits, oldest first. Left out, it has the one it is at. */
   commits?: string[];
-  /** The apps' check runs, by commit. */
-  runs: Record<string, AppRun[]>;
+  /** The apps' check runs that are about it, by commit. */
+  runs: Record<string, Omit<AppRun, "prs">[]>;
   about: PullAbout;
   asked: string[];
   askedBots: string[];
@@ -186,7 +186,11 @@ export class FakeGitHub implements GitHub {
   async appRuns(repo: string, sha: string): Promise<AppRun[]> {
     this.check("appRuns");
     this.reads.appRuns += 1;
-    return [...this.pulls].flatMap(([name, pull]) => (name.startsWith(`${repo.toLowerCase()}#`) ? (pull.runs[sha] ?? []) : []));
+    const of = `${repo.toLowerCase()}#`;
+    // Every run on the commit, whichever pull request it is about. GitHub names the open ones.
+    return [...this.pulls].flatMap(([name, pull]) =>
+      name.startsWith(of) ? (pull.runs[sha] ?? []).map((run) => ({ ...run, prs: pull.state === "open" ? [Number(name.slice(of.length))] : [] })) : [],
+    );
   }
 
   async deployments(repo: string, sha: string): Promise<Deployment[]> {

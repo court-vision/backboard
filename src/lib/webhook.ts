@@ -32,13 +32,15 @@ export function signedBy(secret: string, body: string, signature: string | null)
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
+type Checked = { head_sha?: unknown; app?: { slug?: unknown } | null; pull_requests?: { number?: unknown }[] | null };
+
 type Payload = {
   repository?: { full_name?: unknown };
   pull_request?: { number?: unknown };
   issue?: { number?: unknown; pull_request?: unknown };
   comment?: { user?: { login?: unknown } | null };
-  check_run?: { head_sha?: unknown };
-  check_suite?: { head_sha?: unknown };
+  check_run?: Checked;
+  check_suite?: Checked;
   sha?: unknown;
   deployment?: { sha?: unknown };
 };
@@ -62,13 +64,14 @@ export function reportOf(event: string, payload: Payload): Report | null {
       const pr = payload.issue?.pull_request ? whole(payload.issue.number) : null;
       return pr ? { kind: "pr", repo, pr } : null;
     }
-    case "check_run": {
-      const sha = text(payload.check_run?.head_sha);
-      return sha ? { kind: "head", repo, sha } : null;
-    }
+    case "check_run":
     case "check_suite": {
-      const sha = text(payload.check_suite?.head_sha);
-      return sha ? { kind: "head", repo, sha } : null;
+      const about = event === "check_run" ? payload.check_run : payload.check_suite;
+      const sha = text(about?.head_sha);
+      if (!sha) return null;
+      // An app's check can be its review of an older commit, so it is a report about the pull request too.
+      const prs = about?.app?.slug === "github-actions" ? [] : (about?.pull_requests ?? []).map((pull) => whole(pull.number)).filter((pr) => pr !== null);
+      return { kind: "head", repo, sha, ...(prs.length > 0 && { prs }) };
     }
     case "status": {
       const sha = text(payload.sha);

@@ -58,9 +58,6 @@ export function checkReviews(key: string, inputs: ReviewAskInput[]): ReviewAsk[]
 /** Who a review's text says it is by, and what it comes to. */
 export type Signed = { name: string; clear: boolean };
 
-/** Whom GitHub lets write to the repository. In a public one anybody can leave a review, under any heading. */
-const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
-
 /**
  * A review whose text opens with a heading and a verdict is by the reviewer
  * the heading names, whoever's login it was sent with:
@@ -69,11 +66,12 @@ const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
  *
  *   **Verdict:** clear
  *
- * The verdict is "clear" or "fix first". What follows is free. `standing` is
- * what GitHub says the sender is to the repository.
+ * The verdict is "clear" or "fix first". What follows is free. This reads the
+ * text alone: github.ts takes a signature only from who can write to the
+ * repository, because in a public one anybody can leave a review under any
+ * heading.
  */
-export function signedAs(text: string, standing: string): Signed | null {
-  if (!WRITERS.includes(standing)) return null;
+export function signedAs(text: string): Signed | null {
   const [first = "", second = ""] = text.split(/\r?\n/).map(plain).filter(Boolean);
   const name = /^#{1,6} (.+?)(?: #+)?$/.exec(first)?.[1];
   const verdict = /^verdict: ?(clear|fix first)\b/i.exec(second.replace(/[*_]/g, ""))?.[1];
@@ -88,8 +86,8 @@ export function writtenBy(review: Review, author: string | null): string | null 
 
 /* ---- where an asked review stands -------------------------------------- */
 
-/** One finished check run of an app that is not CI: the app's login, how it ended, and what the app says of it. */
-export type AppRun = { app: string; conclusion: string; title: string | null };
+/** One finished check run of an app that is not CI: the app's login, how it ended, what the app says of it, and the open pull requests it is about. */
+export type AppRun = { app: string; conclusion: string; title: string | null; prs: number[] };
 
 /** What GitHub shows of the reviews of a pull request. */
 export type Seen = {
@@ -101,7 +99,7 @@ export type Seen = {
   reviewing: string[];
   /** The commits of the pull request, oldest first. */
   commits: string[];
-  /** The apps' check runs on those commits, where they were read. */
+  /** The apps' check runs on those commits that are about this pull request, where they were read. */
   runs: Map<string, AppRun[]>;
   /** When the owner chose to go ahead past the reviews as they stood. null when he has not. */
   waivedAt: string | null;
@@ -126,19 +124,20 @@ export function quietly(name: string, seen: Pick<Seen, "reactions" | "commits" |
 export const quietBots = (reactions: Reaction[]): string[] => reactions.filter((one) => one.content === "+1" && /\[bot\]$/i.test(one.login)).map((one) => plainLogin(one.login));
 
 function saidBy(name: string, seen: Seen): Said {
-  let stands: Said | null = null;
-  let side = false; // the last review that took a side is the one that stands
+  let side: Said | null = null; // the last review that took a side stands over one that only comments
+  let comment: Said | null = null;
   for (const review of seen.reviews) {
     const by = writtenBy(review, seen.author);
-    if (by === null || !sameName(by, name) || review.state === "DISMISSED") continue;
+    if (by === null || !sameName(by, name)) continue;
     const from = { sha: review.sha ?? null, at: review.at };
-    if (review.signed) stands = { state: review.signed.clear ? "clear" : "fix", how: review.signed.clear ? "says clear" : "says fix first", ...from };
-    else if (review.state === "APPROVED") stands = { state: "clear", how: "approved", ...from };
-    else if (review.state === "CHANGES_REQUESTED") stands = { state: "fix", how: "asks for changes", ...from };
-    else if (!side) stands = { state: "clear", how: "reviewed", ...from };
-    side ||= review.signed != null || review.state !== "COMMENTED";
+    // A dismissed review took the place of the side before it, so with it gone neither stands.
+    if (review.state === "DISMISSED") side = null;
+    else if (review.signed) side = { state: review.signed.clear ? "clear" : "fix", how: review.signed.clear ? "says clear" : "says fix first", ...from };
+    else if (review.state === "APPROVED") side = { state: "clear", how: "approved", ...from };
+    else if (review.state === "CHANGES_REQUESTED") side = { state: "fix", how: "asks for changes", ...from };
+    else comment = { state: "clear", how: "reviewed", ...from };
   }
-  stands ??= quietly(name, seen);
+  const stands = side ?? comment ?? quietly(name, seen);
   if (stands) return stands;
   if (seen.reviewing.some((bot) => sameName(bot, name))) return { state: "working", how: "is reviewing now" };
   // Why there is none, in the bot's own words: "Review rate limited".
@@ -184,10 +183,10 @@ export function reviewVerdict(ask: ReviewAsk, seen: Seen): Verdict {
   return { ...base, state: "waiting", note: why ? `none yet (${why})` : "none yet" };
 }
 
-/** Whether what was read already answers every asked review, so that the check runs of old commits need no reading. */
-export function answered(asks: ReviewAsk[], read: Pick<Seen, "author" | "reviews" | "reactions">): boolean {
+/** Whether an asked review is still missing that a check run on an old commit could give. An app's login has no space in it, as most headings do. */
+export function wantsRuns(asks: ReviewAsk[], read: Pick<Seen, "author" | "reviews" | "reactions">): boolean {
   const seen: Seen = { ...read, reviewing: [], commits: [], runs: new Map(), waivedAt: null };
-  return asks.every((ask) => reviewVerdict(ask, seen).state !== "waiting");
+  return asks.some((ask) => ask.anyOf.some((name) => !name.includes(" ")) && reviewVerdict(ask, seen).state === "waiting");
 }
 
 /** The reviewers nobody asked for who want something fixed. They hold a step as well, in one verdict. */

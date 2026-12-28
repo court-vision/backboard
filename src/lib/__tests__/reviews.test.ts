@@ -20,7 +20,7 @@ const signed = (verdict: string, name = SIGNER) => `## ${name}\n\n**Verdict:** $
 /** A review as the client gives it, of a commit, sent by the author's own login when it is signed. */
 const review = (state: string, input: Partial<Review> = {}): Review => ({ login: BOT, state, at: minutes(-10), ...input });
 const signedReview = (verdict: "clear" | "fix first", input: Partial<Review> = {}): Review =>
-  review("COMMENTED", { login: AUTHOR, signed: signedAs(signed(verdict), "MEMBER"), ...input });
+  review("COMMENTED", { login: AUTHOR, signed: signedAs(signed(verdict)), ...input });
 
 const ask = (...anyOf: string[]): ReviewAsk => ({ anyOf, why: null });
 const seen = (input: Partial<Seen> = {}): Seen => ({ author: AUTHOR, reviews: [], reactions: [], reviewing: [], commits: ["a", "b", "c"], runs: new Map(), waivedAt: null, ...input });
@@ -57,18 +57,14 @@ describe("declaring which reviews a pull request needs", () => {
 
 describe("a review that is signed in its text", () => {
   test("is by the reviewer its heading names, with the verdict under it", () => {
-    expect(signedAs(signed("clear"), "MEMBER")).toEqual({ name: SIGNER, clear: true });
-    expect(signedAs(signed("fix first"), "OWNER")).toEqual({ name: SIGNER, clear: false });
-    expect(signedAs(`\r\n# ${SIGNER} ##\r\nVerdict: Clear.\r\n`, "COLLABORATOR")).toEqual({ name: SIGNER, clear: true });
-  });
-
-  test("counts only from someone who can write to the repository", () => {
-    for (const standing of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", ""]) expect(signedAs(signed("clear"), standing)).toBeNull();
+    expect(signedAs(signed("clear"))).toEqual({ name: SIGNER, clear: true });
+    expect(signedAs(signed("fix first"))).toEqual({ name: SIGNER, clear: false });
+    expect(signedAs(`\r\n# ${SIGNER} ##\r\nVerdict: Clear.\r\n`)).toEqual({ name: SIGNER, clear: true });
   });
 
   test("is no signature without both lines, in that order", () => {
     for (const text of ["", "Looks good", `## ${SIGNER}`, `## ${SIGNER}\n\nAll fine.\n\n**Verdict:** clear`, "**Verdict:** clear", signed("unclear"), signed("clearly not"), `> ## ${SIGNER}\n> **Verdict:** clear`]) {
-      expect(signedAs(text, "MEMBER")).toBeNull();
+      expect(signedAs(text)).toBeNull();
     }
   });
 });
@@ -84,7 +80,7 @@ describe("where an asked review stands", () => {
   });
 
   test("a heading typed with a curly apostrophe is the same name", () => {
-    const by = review("COMMENTED", { login: AUTHOR, signed: signedAs(signed("clear", "Pat’s review"), "MEMBER") });
+    const by = review("COMMENTED", { login: AUTHOR, signed: signedAs(signed("clear", "Pat’s review")) });
     expect(says(ask("Pat's review"), { reviews: [by] })).toBe("met: says clear");
   });
 
@@ -98,6 +94,11 @@ describe("where an asked review stands", () => {
     expect(says(ask("reviewer-a"), { reviews: [no, review("COMMENTED")] })).toBe("failed: asks for changes");
     expect(says(ask("reviewer-a"), { reviews: [no, review("APPROVED")] })).toBe("met: approved");
     expect(says(ask("reviewer-a"), { reviews: [review("DISMISSED")] })).toBe("waiting: none yet");
+    // What a dismissed review had taken the place of does not come back.
+    expect(says(ask("reviewer-a"), { reviews: [no, review("DISMISSED")] })).toBe("waiting: none yet");
+    expect(says(ask("reviewer-a"), { reviews: [review("COMMENTED"), no, review("DISMISSED")] })).toBe("met: reviewed");
+    expect(says(ask("reviewer-a"), { reviews: [no, review("DISMISSED"), no] })).toBe("failed: asks for changes");
+    expect(unaskedVerdict([], seen({ reviews: [no, review("DISMISSED")] }))).toEqual([]);
     expect(says(ask(SIGNER), { reviews: [signedReview("fix first")] })).toBe("failed: says fix first");
     expect(says(ask(SIGNER), { reviews: [signedReview("fix first"), signedReview("clear")] })).toBe("met: says clear");
     expect(says(ask(SIGNER), { reviews: [signedReview("clear"), signedReview("fix first")] })).toBe("failed: says fix first");
@@ -117,7 +118,7 @@ describe("where an asked review stands", () => {
 
   test("a bot with nothing to say has reviewed by its thumb, or by its own check that passed", () => {
     const of = ask("reviewer-a");
-    const run = (conclusion: string, title: string | null = null) => new Map([["b", [{ app: "reviewer-a", conclusion, title }]]]);
+    const run = (conclusion: string, title: string | null = null) => new Map([["b", [{ app: "reviewer-a", conclusion, title, prs: [1] }]]]);
     expect(says(of, { reactions: [{ login: BOT, content: "+1", at: minutes(-5) }] })).toBe("met: had nothing to say");
     expect(says(of, { reactions: [{ login: BOT, content: "eyes", at: minutes(-5) }] })).toBe("waiting: none yet");
     expect(says(of, { runs: run("success") })).toBe("met: had nothing to say, 1 commit ago");
@@ -128,7 +129,7 @@ describe("where an asked review stands", () => {
 
   test("while it waits it says who is at work, and what a bot says of why it did not review", () => {
     expect(says(ask("reviewer-a", "maya"), { reviewing: ["reviewer-a"] })).toBe("waiting: none yet (reviewer-a is reviewing now)");
-    const runs = new Map([["c", [{ app: "reviewer-a", conclusion: "neutral", title: "Review limit reached" }]]]);
+    const runs = new Map([["c", [{ app: "reviewer-a", conclusion: "neutral", title: "Review limit reached", prs: [1] }]]]);
     expect(says(ask("reviewer-a", "maya"), { runs })).toBe("waiting: none yet (reviewer-a says: Review limit reached)");
   });
 
@@ -234,6 +235,36 @@ describe("a chain whose pull request needs a review", () => {
     expect(gh.reads).toMatchObject({ commits: 3, appRuns: 2 });
   });
 
+  test("a check on a commit that came from another pull request is about that one", async () => {
+    const quiet = { app: "reviewer-a", conclusion: "success", title: "Review done" };
+    const other = gh.add("acme/api#2", { runs: { shared: [quiet] } });
+    pull.commits = ["shared", pull.headSha];
+    await declare({ reviews: [{ any_of: ["reviewer-a"] }] });
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "waiting", note: "Review by reviewer-a: none yet" });
+
+    // Once the other one is closed, GitHub no longer says whose the check was.
+    other.state = "closed";
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "waiting" });
+
+    pull.runs.shared = [quiet];
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "ready" });
+
+    // Of a merged one nothing is decided any more, and the screen goes on showing who had nothing to say.
+    Object.assign(pull, { state: "closed", merged: true, mergeSha: "m1" });
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "done", facts: { reviewers: [{ login: "reviewer-a", said: "quiet" }] } });
+  });
+
+  test("no commit's checks are read for a reviewer that can have none", async () => {
+    await declare({ reviews: [{ any_of: [SIGNER] }] });
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "waiting", note: `Review by ${SIGNER}: none yet` });
+    expect(gh.reads).toMatchObject({ commits: 1, appRuns: 0 });
+  });
+
   test("with a review that cannot be read, the step stays as it stood", async () => {
     await declare();
     gh.broken.add("reviews");
@@ -271,6 +302,22 @@ describe("a chain whose pull request needs a review", () => {
       { state: "met", note: `you went ahead without it (${SIGNER} says fix first)`, waived: true },
       { check: "merged" },
     ]);
+  });
+
+  test("what came in since the screen was last told holds too", async () => {
+    await declare();
+    await advance(db, gh, "work");
+    expect(await held()).toBe(true);
+    await db.query(`update chain_steps set checked_at = now() - interval '5 minutes'`);
+    pull.reviews = [signedReview("fix first", { at: minutes(-2) })];
+    await startChain(db, "work", "maya", { waive: true });
+    await advance(db, gh, "work");
+    expect(await step()).toMatchObject({ state: "blocked" });
+
+    // Now he has seen it.
+    await startChain(db, "work", "maya", { waive: true });
+    await advance(db, gh, "work");
+    expect(gh.merges).toEqual(["acme/api#1"]);
   });
 
   test("he can say so of a chain that already runs, and it does not outlast the start", async () => {
