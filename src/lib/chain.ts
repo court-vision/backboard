@@ -236,16 +236,21 @@ export function namer(steps: Step[]): Namer {
 
 export const prUrl = (step: { repo: string; pr: number }) => `https://github.com/${step.repo}/pull/${step.pr}`;
 
+/** A pull request as people name it: its repository and its number. */
+export type PrName = Pick<Step, "repo" | "pr">;
+
+const PR_NAME = /^([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)#(\d{1,9})$/;
+const PR_URL = /^https?:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/i;
+const toPrName = (match: RegExpExecArray | null): PrName | null => (match && Number(match[2]) > 0 ? { repo: match[1], pr: Number(match[2]) } : null);
+
+/** The pull request an address leads to, or to a page of, or null when it leads somewhere else. */
+export const prAt = (url: string): PrName | null => toPrName(PR_URL.exec(url.trim()));
+
 /** "owner/repo#123" or a pull request URL, to its parts. */
-export function parsePr(text: string): { repo: string; pr: number } {
-  const trimmed = text.trim();
-  const match =
-    /^([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)#(\d{1,9})$/.exec(trimmed) ??
-    /^https?:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/i.exec(trimmed);
-  if (!match || Number(match[2]) < 1) {
-    throw new UserError(`"${text}" is not a pull request. Write it as owner/repo#123, or give its GitHub URL.`);
-  }
-  return { repo: match[1], pr: Number(match[2]) };
+export function parsePr(text: string): PrName {
+  const found = toPrName(PR_NAME.exec(text.trim())) ?? prAt(text);
+  if (!found) throw new UserError(`"${text}" is not a pull request. Write it as owner/repo#123, or give its GitHub URL.`);
+  return found;
 }
 
 /**
@@ -403,6 +408,22 @@ export async function readChain(db: Sql, rowId: string): Promise<Chain | null> {
 export async function readChains(db: Sql): Promise<Map<string, Chain>> {
   const records = await db.query<ChainRecord>(CHAINS_SQL);
   return new Map(records.map((record) => [record.id, toChain(record)]));
+}
+
+/**
+ * The step that merges a pull request, with the row its chain is on. When more
+ * than one chain has it, the one GitHub was read for last. null when none has
+ * it, or GitHub has yet to be read for it.
+ */
+export async function stepOf(db: Sql, { repo, pr }: PrName): Promise<{ step: Step; row: { id: string; title: string } } | null> {
+  const [record] = await db.query<StepRecord & { row_title: string }>(
+    `select s.*, r.title as row_title
+       from chain_steps s join rows r on r.id = s.row_id
+      where lower(s.repo) = lower($1) and s.pr = $2 and s.checked_at is not null
+      order by s.checked_at desc limit 1`,
+    [repo, pr],
+  );
+  return record ? { step: toStep(record), row: { id: record.row_id, title: record.row_title } } : null;
 }
 
 async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {
@@ -591,7 +612,7 @@ type Reading = {
 /** A bot with nothing to say can have read an early commit, and say so only on that one. How many commits back is looked. */
 const MAX_COMMITS_READ = 30;
 
-async function readAll(gh: GitHub, step: Step, { state, about, headSha }: Pull): Promise<Reading> {
+async function readAll(gh: GitHub, step: PrName & Pick<Step, "reviews">, { state, about, headSha }: Pull): Promise<Reading> {
   const part = <T>(read: Promise<T>): Promise<T | GitHubError> =>
     read.catch((error: unknown) => {
       if (error instanceof GitHubError) return error;
@@ -631,12 +652,12 @@ function reviewingIn(pull: Pull, { ci, reviews, commenters, reactions }: Reading
   return reviewingBots({ asked: pull.askedBots, reactions, reviews, commenters, busyApps: ci.busyApps, now: Date.now() });
 }
 
-/** The bots that read the pull request and had nothing to say. Which apps review is known only of those the step names, since CI and deploys have checks too. */
-function quietIn(step: Step, reading: Reading): string[] {
+/** The bots that read the pull request and had nothing to say. Which apps review is known only of those a step names, since CI and deploys have checks too. */
+function quietIn(asks: ReviewAsk[], reading: Reading): string[] {
   const reactions = reading.reactions instanceof GitHubError ? [] : reading.reactions;
   const { commits, runs } = reading;
   if (commits instanceof GitHubError || runs instanceof GitHubError) return quietBots(reactions);
-  const named = (step.reviews ?? []).flatMap((ask) => ask.anyOf).filter((name) => quietly(name, { reactions, commits, runs }));
+  const named = asks.flatMap((ask) => ask.anyOf).filter((name) => quietly(name, { reactions, commits, runs }));
   return [...quietBots(reactions), ...named];
 }
 
@@ -645,9 +666,9 @@ function quietIn(step: Step, reading: Reading): string[] {
  * nothing up: it stays as it was read before when the pull request is still at
  * the same commit, and is null otherwise.
  */
-function factsFrom(step: Step, pull: Pull, reading: Reading, judged: Judged[] = []): PullFacts {
+function factsFrom(step: Pick<Step, "headSha" | "facts" | "reviews"> | null, pull: Pull, reading: Reading, judged: Judged[] = []): PullFacts {
   const { ci, reviews, commenters, threads } = reading;
-  const before = step.headSha === pull.headSha ? step.facts : null;
+  const before = step?.headSha === pull.headSha ? step.facts : null;
   const reviewing = reviewingIn(pull, reading);
   const reviewers =
     reviews instanceof GitHubError || threads instanceof GitHubError
@@ -655,7 +676,7 @@ function factsFrom(step: Step, pull: Pull, reading: Reading, judged: Judged[] = 
       : reviewersOf({
           author: pull.about.author,
           asked: pull.asked,
-          quiet: quietIn(step, reading),
+          quiet: quietIn(step?.reviews ?? [], reading),
           reviewing: reviewing instanceof GitHubError ? [] : reviewing,
           reviews,
           threads,
@@ -766,6 +787,12 @@ const saidBy = (pull: Pull, facts: PullFacts): Said => ({
   summary: summaryOf(pull.body),
   facts,
 });
+
+/** A pull request that is a step of no chain, read from GitHub now and kept nowhere. null when there is no such one, or the token cannot see it. */
+export async function readPull(gh: GitHub, name: PrName): Promise<(Said & { pull: Pull }) | null> {
+  const pull = await gh.pull(name.repo, name.pr);
+  return pull && { pull, ...saidBy(pull, factsFrom(null, pull, await readAll(gh, { ...name, reviews: null }, pull))) };
+}
 
 /**
  * Writes where a step stands, unless someone else wrote it since `seq` was

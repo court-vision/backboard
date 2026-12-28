@@ -199,6 +199,83 @@ mark {
   white-space: pre-line;
   pointer-events: none;
 }
+/* The card over a link to a pull request (components/pull-tip.tsx): the same box, with room for what it does. */
+.tip.pull {
+  display: grid;
+  gap: 6px;
+  width: min(440px, calc(100vw - 16px));
+  max-width: none;
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  padding: 10px 12px 11px;
+  font-size: 12.5px;
+  white-space: normal;
+}
+.pull-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pull-h .mono {
+  font-size: 12px;
+}
+.pull-h .chip {
+  flex: none;
+}
+.pull-t {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.pull .checks {
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-top: 2px;
+  padding-top: 7px;
+  border-top: 1px solid var(--hair);
+}
+.pull .threads {
+  margin-left: 0;
+}
+/* The card cannot be scrolled, so nothing in it may push the rest out of the window: a check and a
+   reviewer keep to one line each, and the description is cut by the lines that do not fit (pull-tip.tsx). */
+.pull-t,
+.pull-s,
+.pull-w {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+}
+.pull-t {
+  -webkit-line-clamp: 2;
+}
+.pull-w {
+  -webkit-line-clamp: 3;
+}
+.pull .marks li,
+.pull .revs b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pull .marks,
+.pull .marks li {
+  max-width: 100%;
+}
+.pull .marks li {
+  display: block;
+}
+.pull .marks .gly {
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+.pull .revs li {
+  flex-wrap: nowrap;
+}
+.pull .revs li > :not(b) {
+  flex: none;
+}
 
 /* buttons, chips, the on-you count, a plan's bar */
 .btn {
@@ -695,21 +772,71 @@ details[open] > summary .car {
   letter-spacing: 0;
   text-transform: none;
 }
+/* A row's place in the list: the row, and over its left edge the button that collapses the rows under it. */
+.nest {
+  --edge: 14px;
+  /* How far a row under another one stands in, for each step of depth. */
+  --step: 22px;
+  --at: calc(var(--depth) * var(--step));
+  /* A title starts after the room for the button, which every row keeps, so rows beside each other line up. */
+  --in: calc(var(--at) + 18px);
+  position: relative;
+  /* The button lies over the row, and under the lines that stay at the top while the list scrolls. */
+  isolation: isolate;
+}
+.fold {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  /* It ends where the title starts, and its middle is over the line down to the rows under it. */
+  left: calc(var(--at) + var(--edge) - 8px);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  /* As high as the row's first line, so the triangle stands beside the title's. */
+  height: 39px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mut);
+  cursor: pointer;
+}
+.fold:hover {
+  color: var(--ink);
+}
+.fold:focus-visible {
+  outline-offset: -6px;
+  border-radius: 10px;
+}
+.fold .car {
+  transform: rotate(90deg);
+}
+.nest[data-collapsed] .fold .car {
+  transform: none;
+}
+/* What a collapsed row says for the rows under it, and what it says for itself when it is not. */
+.nest:not([data-collapsed]) > .row .put,
+.nest[data-collapsed] > .row .own {
+  display: none;
+}
+.row-t .put {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
 /*
  * A row is one link from edge to edge. It reads as a row, not as a link: the pointer and the shade
  * say it opens. In a narrow list a row takes two lines: its title, then its status and plan. In a
  * list 500px wide or more the same things sit in columns on one line.
  */
 .row {
-  /* How far a row under another one stands in, for each step of depth. */
-  --step: 22px;
-  --in: calc(var(--depth, 0) * var(--step));
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 5px 10px;
   align-items: center;
-  padding: 9px 14px;
+  padding: 9px var(--edge, 14px);
   color: inherit;
   text-decoration: none;
   /* Brought into view, a row stops below the two lines that stay at the top. */
@@ -740,7 +867,7 @@ details[open] > summary .car {
   background: var(--well);
 }
 .row.sub::before {
-  left: calc(14px + var(--in));
+  left: calc(var(--edge) + var(--at));
   border-color: var(--well-line);
 }
 a.row:hover {
@@ -754,6 +881,10 @@ a.row:focus-visible {
 a.row.sel:hover {
   background: var(--sel);
   box-shadow: inset 3px 0 0 var(--ink);
+}
+/* The open row is under this one, and out of sight. */
+.nest[data-collapsed] > .row.holds {
+  background: var(--sel);
 }
 .row-t {
   grid-column: 1;
@@ -804,7 +935,7 @@ a.row.sel:hover {
 /* The lines from a row to the rows under it (lib/nesting), one column for each step of depth. */
 .ties {
   position: absolute;
-  inset: 0 auto 0 14px;
+  inset: 0 auto 0 var(--edge);
   display: flex;
   pointer-events: none;
 }
@@ -837,6 +968,10 @@ a.row.sel:hover {
   border-bottom: 1.5px solid var(--tie);
   border-left: 1.5px solid var(--tie);
   border-bottom-left-radius: 5px;
+}
+/* A row with no button has nothing between the line and its title, so the line goes on to the title. */
+.nest:not(:has(> .fold)) .ties i::after {
+  width: 24px;
 }
 /* Where the row's merge chain stands: the chain drawn small, then its status in words. */
 .rowc {
@@ -2222,7 +2357,16 @@ body:has(.page.narrow) {
     min-height: 44px;
   }
   .row {
-    padding: 12px 16px;
+    padding: 12px var(--edge, 16px);
+  }
+  .nest {
+    --edge: 16px;
+  }
+  .fold {
+    left: calc(var(--at) + var(--edge) - 15px);
+    width: 33px;
+    height: 45px;
+    padding-left: 7px;
   }
   .ask {
     padding: 12px 16px 13px;

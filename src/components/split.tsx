@@ -8,7 +8,8 @@ import type { Listed } from "@/lib/view";
 /**
  * The screen's two panes: the list, a divider that drags, and the open row. All this holds is how
  * he laid the screen out: the list's width, whether the list is hidden, where he scrolled it to and
- * which sections he opened. What the rows and the chains say is drawn by the server.
+ * which sections he opened (the rows he collapsed are in ./nested-row). What the rows and the chains
+ * say is drawn by the server.
  *
  * The server draws every page from the cookies these are kept in, so a page loads the way he left
  * it. Every click on a row draws the whole screen again, so nothing kept only in the page itself
@@ -29,7 +30,7 @@ const DIVIDER = 11;
 /** How far one press of an arrow key moves the divider, in pixels. */
 const KEY_STEP = 24;
 
-function readCookie(name: string): string | undefined {
+export function readCookie(name: string): string | undefined {
   const found = document.cookie.split("; ").find((part) => part.startsWith(`${name}=`));
   return found?.slice(name.length + 1);
 }
@@ -115,7 +116,8 @@ export function Split({ width: drawnWidth, hidden: drawnHidden, view, solo, list
     if (!el || hidden || el.clientHeight === 0) return;
     el.scrollTop = scrolledTo(view);
     // While he searches, the list is still in the page behind what was found, with the open row in it.
-    el.querySelector('[aria-current="true"]:not([hidden] *)')?.scrollIntoView({ block: "nearest" });
+    // When the open row is under a collapsed one, that one stands for it.
+    el.querySelector('[aria-current="true"]:not([hidden] *), [data-collapsed]:not([hidden], [hidden] *) > .holds')?.scrollIntoView({ block: "nearest" });
   }, [hidden, view]);
 
   /** A width the list may have in the window as it is now. */

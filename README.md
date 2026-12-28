@@ -317,6 +317,12 @@ the rest of its doc with a line of links to the doc's sections. A click anywhere
 The switch in the top bar changes the list to what is on you across all rows, and counts it, or to
 every merge chain as one graph.
 
+The triangle before a row's title collapses the rows under it (`src/components/nested-row.tsx`), and
+expands them again. A collapsed row says how many rows are under it and how many of those are live,
+which is neither Done nor Later, and its count of what is on you takes in theirs. It stays collapsed
+until you expand it, also when you open a row under it from a search or a link: the collapsed row is
+then shaded in that row's place.
+
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
 marked. A moment after you stop typing, the search is part of the page's address (`?q=`), so it is
@@ -331,10 +337,11 @@ time shown is when the row was made. What a search finds keeps its own order, th
 
 The divider between the panes drags (the arrow keys move it too, and a double-click puts it back),
 and **Hide list** in the row's header gives the row the whole width. The list's width, whether it
-is hidden, its order, and which sections you opened or closed are kept in cookies of your browser
-(`src/lib/prefs.ts`), so the server draws every page the way you left it. They are how one browser
-shows the screen, not part of the project: nothing about them is stored with the rows. On a phone
-the screen shows one pane at a time: the list, or the open row with a way back to the list.
+is hidden, its order, the rows you collapsed, and which sections you opened or closed are kept in
+cookies of your browser (`src/lib/prefs.ts`), so the server draws every page the way you left it.
+They are how one browser shows the screen, not part of the project: nothing about them is stored
+with the rows. On a phone the screen shows one pane at a time: the list, or the open row with a way
+back to the list.
 
 The look is plain on purpose: one type family, hairlines, and colour only where it says something.
 A status is tinted by its word (On you, Done, and the idle ones: Later, Waiting, Not started) and
@@ -345,6 +352,17 @@ the browser's away. It is the tooltip of Court Vision's
 [frontend](https://github.com/court-vision/frontend), and no copy of it is kept here:
 `scripts/take-tooltip.ts` downloads it at the commit it names, before `bun run dev`, `build`,
 `typecheck` and `test`, and only when that commit is not here yet.
+
+A link to a pull request has more to say than a line, so it gets a **card** (`src/components/pull-tip.tsx`):
+the pull request's title, the first paragraph of its description, where it stands and what is in its way,
+its checks, its reviews with their open threads, its size, when it was opened and merged, and the row whose
+merge chain it is in. It is on the bars of a chain's graph, on the steps in **Chains** and in the open row,
+and on every link in a doc that leads to a pull request on GitHub, whoever's it is. A new place gets one by
+having the pull request's name in `data-pull`. The page asks the server for a card when the pointer rests on
+the link (`src/lib/pull-card.ts`). A pull request in a merge chain is answered from what is kept with its
+step, which GitHub's reports keep true. Any other is read from GitHub at that moment and kept nowhere, and
+that takes about a second. The server's token may see more than who is signed in does, so it reads only a pull
+request that a chain has or a doc links to. Like a tooltip, a card shows for a pointer and not for a touch.
 
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:
@@ -627,14 +645,15 @@ bun run build
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
+| `src/lib/pull-card.ts`, `src/app/api/pull` | What the card over a link to a pull request says. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
 | `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |
 | `src/lib/ticked.ts` | Which line was just ticked off in that list, as the page's address says it. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
-| `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
-| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
+| `src/lib/nesting.ts` | The rows above and under each row, and the lines that tie the rows under a row to it. |
+| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened, the rows he collapsed. |
 | `src/lib/body.ts` | Reading what a request sends, up to a limit. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, and when a deploy has been silent for too long. |
@@ -646,11 +665,13 @@ bun run build
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/on-you.tsx`, `ask-line.tsx` | The list of what is on you, and one line of it with its button, which the open row draws too. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
+| `src/components/pull-tip.tsx` | The card over a link to a pull request. |
 | `src/components/chain-map.tsx` | The drawing of every chain as one graph. |
 | `src/components/until.tsx`, `wake.tsx` | What a wait is still for, in the viewer's own time, and drawing the screen again when that time comes. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
 | `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |
 | `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |
+| `src/components/nested-row.tsx` | A row of the list, with the button that collapses the rows under it. |
 | `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
 | `scripts/take-tooltip.ts` | Downloads the tooltip into `src/from-frontend`, which git ignores. |
 | `src/app/globals.css` | The whole look. |
