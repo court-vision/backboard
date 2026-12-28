@@ -78,12 +78,17 @@ const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", r
 /** What needs a look comes first. */
 const CI_ORDER: CiState[] = ["failed", "running", "later", "passed", "skipped"];
 
-/** The checks on the last commit: how many came out which way, and each by its name. `brief` names only those that have not passed. */
+/** How many checks or reviewers a brief list names. It is for the card over a link, which cannot be scrolled, so it says how many more there are. */
+const BRIEF = 6;
+const andMore = (n: number) => n > 0 && <li className="mu">and {number.format(n)} more</li>;
+
+/** The checks on the last commit: how many came out which way, and each by its name. `brief` names only those that have not passed, the failed ones first. */
 export function Ci({ checks, brief = false }: { checks: CiCheck[] | null; brief?: boolean }) {
   if (checks === null) return NOT_READ;
   if (checks.length === 0) return <span className="mu">no checks on the last commit</span>;
   const of = (state: CiState) => checks.filter((check) => check.state === state);
   const named = CI_ORDER.filter((state) => !brief || (state !== "passed" && state !== "skipped")).flatMap(of);
+  const shown = brief ? named.slice(0, BRIEF) : named;
   return (
     <>
       <span className="tally">
@@ -93,9 +98,9 @@ export function Ci({ checks, brief = false }: { checks: CiCheck[] | null; brief?
           </span>
         ))}
       </span>
-      {named.length > 0 && (
+      {shown.length > 0 && (
         <ul className="marks">
-          {named.map((check, index) => (
+          {shown.map((check, index) => (
             <li key={index} className={`c-${check.state}`}>
               <Glyph mark={CI_MARK[check.state]} />
               {check.url ? (
@@ -108,6 +113,7 @@ export function Ci({ checks, brief = false }: { checks: CiCheck[] | null; brief?
               <span className="vh"> {CI_WORD[check.state]}</span>
             </li>
           ))}
+          {andMore(named.length - shown.length)}
         </ul>
       )}
     </>
@@ -126,13 +132,14 @@ const SAID_WORD: Record<ReviewerSaid, string> = {
 
 const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", approved: "c-passed", reviewing: "c-running" };
 
-/** Who reviewed, what each said last, and how many of their threads are open. */
-export function Reviews({ reviewers }: { reviewers: Reviewer[] | null }) {
+/** Who reviewed, what each said last, and how many of their threads are open. `brief` keeps the list short. */
+export function Reviews({ reviewers, brief = false }: { reviewers: Reviewer[] | null; brief?: boolean }) {
   if (reviewers === null) return NOT_READ;
   if (reviewers.length === 0) return <span className="mu">nobody has reviewed yet</span>;
+  const shown = brief ? reviewers.slice(0, BRIEF) : reviewers;
   return (
     <ul className="revs">
-      {reviewers.map((one) => (
+      {shown.map((one) => (
         <li key={one.login} className={SAID_CLASS[one.said]}>
           <Glyph mark={SAID_MARK[one.said]} />
           <b>{one.login}</b> <span className={one.said === "reviewing" ? undefined : "mu"}>{SAID_WORD[one.said]}</span>
@@ -143,6 +150,7 @@ export function Reviews({ reviewers }: { reviewers: Reviewer[] | null }) {
           )}
         </li>
       ))}
+      {andMore(reviewers.length - shown.length)}
     </ul>
   );
 }

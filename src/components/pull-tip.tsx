@@ -188,7 +188,7 @@ function About({ card: { title, summary, why, facts, row }, near }: { card: Pull
               </dd>
               <dt>Reviews</dt>
               <dd>
-                <Reviews reviewers={facts.reviewers} />
+                <Reviews reviewers={facts.reviewers} brief />
               </dd>
               <dt>Size</dt>
               <dd>
