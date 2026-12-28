@@ -40,6 +40,8 @@ steps. Each step is one pull request, with:
 - `after`: the steps that must be done before this one is merged. Steps that do not wait for each
   other merge in any order.
 - `ready`: the checks that must pass before the merge.
+- `reviews`: the reviews the pull request needs before the merge, and who can give each. See "The
+  reviews a pull request needs" below.
 - `needs`: the checks of this pull request that cannot pass before another step is done, and why. See
   "A check that needs another step" below.
 - `done`: the checks that must pass after the merge for the step to count as done.
@@ -57,7 +59,6 @@ owner should care, with no file paths, names from the code, lists or code.
 | --- | --- | --- |
 | `ci` | ready | Every check run and commit status on the head commit passed, and no workflow has jobs still to come. A commit nothing has reported on keeps waiting, so leave `ci` out for a repository that runs no checks. |
 | `threads` | ready | No review thread is left open, and no review bot is still at work on the pull request. |
-| `reviewed:<login>` | ready | That login has left a review or a comment, and its last review that took a side does not ask for changes. |
 | `deployed` | done | For the merge commit, the newest deployment GitHub records in every environment succeeded. |
 | `deployed:<environment>` | done | The same, counting only that environment. |
 
@@ -130,6 +131,62 @@ What it cannot see:
 - It reads at most 1,000 entries of any one list (the checks of a commit, the reviews, comments or
   review threads of a pull request, the deployments of a commit). Past that it counts GitHub as
   unread and leaves the step where it stood, rather than judge it on part of the list.
+
+### The reviews a pull request needs
+
+Who has to review a pull request depends on the change, and only the thread that made it can say. It
+says so on the step, in `reviews` (`src/lib/reviews.ts`), and Backboard holds the merge to it:
+
+```json
+{ "key": "api", "pr": "acme/api#316",
+  "reviews": [
+    { "any_of": ["reviewer-a"] },
+    { "any_of": ["reviewer-b", "The second reader"], "why": "It is a large change." }] }
+```
+
+Every entry is one review that has to be there, and any one of its names can give it. An empty list says
+that the pull request needs none. The connector refuses a pull request that says neither, unless it is
+merged already, because the owner cannot tell "needs none" from "forgot to say". The screen shows each
+entry under "Ready when", with its `why`.
+
+A name is a login on GitHub, or the heading that a reviewer opens its reviews with. The second is for a
+reviewer that has no login of its own and posts under somebody else's, the author's too. Such a review is
+**signed**: it is submitted as a review, and its text opens with these two lines, the verdict being
+`clear` or `fix first`. What comes after them is free.
+
+```markdown
+## The second reader
+
+**Verdict:** clear
+```
+
+It is then a review by "The second reader", here and in the list of reviewers, and not by the login. It
+counts only from a login that GitHub says can write to the repository, since anybody can review a pull
+request of a public one. No reviewer is named in the code or in a setting, so one is added or dropped by
+naming it or not. One that gets a login of its own later is named by that.
+
+| On GitHub | Here |
+| --- | --- |
+| A review that approves, only comments, or is signed `clear` | The review is there. |
+| A review that asks for changes, or is signed `fix first` | It holds the step, whatever the other names of the entry said, until the same reviewer approves, says `clear`, or has the review dismissed. A reviewer nobody named holds it too. |
+| A bot's 👍 on the pull request, or its own check run that ended in success on any of the commits | The review is there: the bot had nothing to say. |
+| A comment, or a check run that was skipped or ended "neutral" | No review. A bot that ran into a limit of its own shows itself like this, and the step says so in the bot's words. |
+
+A review stays good when more commits come after it, and the step says how many did ("2 commits ago").
+What it cannot see:
+
+- That a commit after a review changed much. The count is there for the owner and the thread to judge by.
+- That a bot only wrote a summary. Its check passes all the same, so do not name a bot on a repository
+  where it does no more than that.
+- That a signature is true. Whoever can write to the repository can sign with any name.
+- A bot's check run that came more than 30 commits before the last one.
+
+**Going ahead past the reviews.** The merge is the owner's to make, so while a review holds one up the screen
+has another button, **Skip reviews and merge**. It starts the chain, or carries on one that runs, past the
+reviews as they stand at the press: the missing ones, a fix that was asked for, open threads. The step says
+that the owner went ahead. Everything else still has to pass, CI for one, and so does what comes after the
+press: a new thread or a new ask for a fix holds the step again. It lasts until the chain is stopped or
+declared again.
 
 ### A check that needs another step
 
@@ -204,7 +261,7 @@ The connector is an MCP server at `/api/mcp` with eight calls:
 | `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
 | `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
 | `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
-| `chain` | Declares a row's merge chain, its waits and what its checks need too, replacing the one it had. An empty list removes it. |
+| `chain` | Declares a row's merge chain, the reviews each pull request needs, its waits and what its checks need too, replacing the one it had. An empty list removes it. |
 
 Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
@@ -462,8 +519,8 @@ paragraph of its description), and what GitHub says of it (`src/lib/facts.ts`):
 - **CI:** each check on its last commit, linked to its page. One that waits for another step of the chain
   has a clock in place of a cross, and "Needs" under it says which step, and why.
 - **Reviews:** who reviewed it, the last side each took (approved, asked for changes), and how many
-  of the review threads they opened are open and resolved. A bot still at work says "reviewing now",
-  in yellow. Then who was asked and has not answered, and who only commented.
+  of the review threads they opened are open and resolved. A signed review is listed by its heading, and
+  a bot that read it has "nothing to say". A bot still at work says "reviewing now", in yellow. Then who was asked and has not answered, and who only commented.
 - **Opened and merged:** when, by whom, from which branch, in how many commits.
 
 These are read every time GitHub is read for the step, and kept with it. By themselves they only
@@ -479,16 +536,18 @@ each draws itself again. Nothing polls. A deploy ends the connections, and the s
 process that took over and draw once. It works because Backboard is one process: run it as two, and
 a screen hears only of what its own process did.
 
-It has three buttons:
+It has four buttons:
 
 - **Merge chain** starts it.
 - **Stop** holds it. What is merged stays merged.
+- **Skip reviews and merge** starts it, or carries it on, past the reviews as they stand. It is there
+  only while one holds it up.
 - **Check again** reads GitHub again for every step. On a finished chain it shows as **Read
   details**, and only when a step finished before Backboard kept these details.
 
 A press reads GitHub, and may merge, before the server answers, which takes seconds. So the button
 says at once that it is at work ("Starting…"), the press is sent from the page, and the chain is
-drawn again in place (`src/components/chain-buttons.tsx`). A pressed Merge chain keeps its place for a
+drawn again in place (`src/components/chain-buttons.tsx`). After a start the buttons keep their places for a
 second, so that the second tap of a double tap does not land on Stop.
 
 Beyond these and the two moves above, the screen is read-only: threads write through the connector.
@@ -560,6 +619,7 @@ bun run build
 | `src/lib/connector.ts`, `connector-auth.ts` | The eight calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
+| `src/lib/reviews.ts` | The reviews a step needs: declaring them, reading a signed one, and where each stands. |
 | `src/lib/waits.ts` | A chain's waits: declaring one, and whether it still stands. |
 | `src/lib/chain-status.ts` | Where a chain stands as a whole, and how each step of it is drawn. |
 | `src/lib/graph.ts` | The chain as a directed graph: which column and lane each step is in, from left to right or from top to bottom. |

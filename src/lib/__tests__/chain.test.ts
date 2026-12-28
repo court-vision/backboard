@@ -66,6 +66,8 @@ const readOnceMore = (before: FakeGitHub["reads"], pulls: number): FakeGitHub["r
   commenters: before.commenters + pulls,
   reactions: before.reactions + pulls,
   threads: before.threads + pulls,
+  commits: before.commits,
+  appRuns: before.appRuns,
   deployments: before.deployments,
 });
 
@@ -81,10 +83,10 @@ describe("declaring a chain", () => {
   test("keys, checks and the way to merge get their defaults", () => {
     const [first, second] = checkSteps([
       { pr: "court-vision/backend#226" },
-      { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" },
+      { pr: "court-vision/cron-runner#19", after: [" Backend-226 "], ready: ["ci"], reviews: [], done: [], method: "squash" },
     ]);
-    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], needs: [], done: ["deployed"], method: "merge", plan: null });
-    expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci", "reviewed:coderabbitai"], done: [], method: "squash" });
+    expect(first).toEqual({ key: "backend-226", repo: "court-vision/backend", pr: 226, after: [], ready: ["ci", "threads"], needs: [], reviews: null, done: ["deployed"], method: "merge", plan: null });
+    expect(second).toMatchObject({ key: "cron-runner-19", after: ["backend-226"], ready: ["ci"], reviews: [], done: [], method: "squash" });
   });
 
   test("a step says the plan step it belongs to, in a line", async () => {
@@ -392,20 +394,20 @@ describe("running a chain", () => {
   test("reviewers, open threads, a draft and a conflict each hold a step", async () => {
     await declareChain(db, {
       row: "work",
-      steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["ci", "threads", "reviewed:coderabbitai", "reviewed:chatgpt-codex-connector"], done: [] }],
+      steps: [{ key: "api", pr: "court-vision/backend#226", reviews: [{ any_of: ["coderabbitai"] }, { any_of: ["chatgpt-codex-connector"] }], done: [] }],
     });
     await startChain(db, "work", "jlkendrick");
     const pull = gh.get("court-vision/backend", 226)!;
 
     await advance(db, gh, "work");
-    expect(await step("api")).toMatchObject({ state: "waiting", note: "Reviewed by coderabbitai: no review yet; Reviewed by chatgpt-codex-connector: no review yet" });
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "Review by coderabbitai: none yet; Review by chatgpt-codex-connector: none yet" });
     expect(gh.reads.reviews).toBe(1); // one read answers both reviewers
 
     pull.reviews = [{ login: "coderabbitai[bot]", state: "CHANGES_REQUESTED" }];
-    pull.commenters = ["chatgpt-codex-connector[bot]"];
+    pull.reactions = [{ login: "chatgpt-codex-connector[bot]", content: "+1", at: "2026-12-14T00:00:00Z" }];
     pull.threads = openThreads(2);
     await advance(db, gh, "work");
-    expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open; Reviewed by coderabbitai: asked for changes" });
+    expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open; Review by coderabbitai: asks for changes" });
 
     pull.reviews.push({ login: "coderabbitai[bot]", state: "APPROVED" });
     pull.threads = openThreads(0);
@@ -736,7 +738,7 @@ describe("a review bot that has not answered yet", () => {
     pull.reactions = [{ login: bot, content: "+1", at: minutesAgo(0) }];
     await advance(db, gh, "work");
     expect(gh.merges).toEqual(["court-vision/backend#226"]);
-    expect((await step("api")).facts).toMatchObject({ reviewers: [], commented: ["reviewer-a"] });
+    expect((await step("api")).facts).toMatchObject({ reviewers: [{ login: "reviewer-a", said: "quiet" }], commented: [] });
   });
 
   test("gives way to the threads it opens", async () => {
@@ -749,33 +751,20 @@ describe("a review bot that has not answered yet", () => {
     expect(await step("api")).toMatchObject({ state: "blocked", note: "Review threads: 2 open", facts: { reviewers: [{ login: "reviewer-a", said: "reviewed", open: 2 }] } });
   });
 
-  test("has not reviewed by saying that it began", async () => {
-    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: ["reviewed:reviewer-a"] }] });
+  test("has not reviewed by commenting, and has once its own check passed", async () => {
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", ready: [], reviews: [{ any_of: ["reviewer-a"] }] }] });
     const pull = gh.get("court-vision/backend", 226)!;
     pull.commenters = [bot];
     pull.ci = { total: 1, pending: ["Review"], failed: [], busyApps: ["reviewer-a"] };
     await advance(db, gh, "work");
-    expect(await step("api")).toMatchObject({ state: "waiting", note: "Reviewed by reviewer-a: no review yet" });
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "Review by reviewer-a: none yet (is reviewing now)" });
     pull.ci = { total: 1, pending: [], failed: [] };
+    pull.runs[pull.headSha] = [{ app: "reviewer-a", conclusion: "neutral", title: "Review limit reached" }];
     await advance(db, gh, "work");
-    expect(await step("api")).toMatchObject({ state: "ready" });
-  });
-
-  test("matters to nobody else's review, so what it needs from GitHub does not either", async () => {
-    await declareChain(db, {
-      row: "work",
-      steps: [
-        { key: "approved", pr: "court-vision/backend#226", ready: ["reviewed:maya"] },
-        { key: "commented", pr: "court-vision/frontend#187", ready: ["reviewed:maya"] },
-        { key: "bot", pr: "court-vision/cron-runner#19", ready: ["reviewed:reviewer-a"] },
-      ],
-    });
-    gh.get("court-vision/backend", 226)!.reviews = [{ login: "maya", state: "APPROVED" }];
-    gh.get("court-vision/frontend", 187)!.commenters = ["maya", bot];
-    gh.get("court-vision/cron-runner", 19)!.commenters = [bot];
-    gh.broken.add("reactions");
-    expect((await advance(db, gh, "work")).errors).toHaveLength(1); // the bot's own step: whether it has only begun cannot be told
-    expect([(await step("approved")).state, (await step("commented")).state, (await step("bot")).state]).toEqual(["ready", "ready", "pending"]);
+    expect(await step("api")).toMatchObject({ state: "waiting", note: "Review by reviewer-a: none yet (says: Review limit reached)" });
+    pull.runs[pull.headSha] = [{ app: "reviewer-a", conclusion: "success", title: "Review done" }];
+    await advance(db, gh, "work");
+    expect(await step("api")).toMatchObject({ state: "ready", checks: [{ note: "had nothing to say" }], facts: { reviewers: [{ login: "reviewer-a", said: "quiet" }], commented: [] } });
   });
 
   test("is only told, not waited for, where the step does not declare its reviews", async () => {

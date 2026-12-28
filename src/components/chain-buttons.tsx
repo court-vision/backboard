@@ -6,7 +6,7 @@ import { startTransition, useRef, useState } from "react";
 import { Glyph } from "./glyph";
 import { ViewFields } from "./searching";
 
-type Press = "start" | "stop" | "check";
+type Press = "start" | "waive" | "stop" | "check";
 
 const PROBLEMS: Record<string, string> = {
   "no-token": "Nothing was done: BACKBOARD_GITHUB_TOKEN is not set on the server, so GitHub cannot be read.",
@@ -20,8 +20,8 @@ const PROBLEMS: Record<string, string> = {
 };
 
 /**
- * How long a pressed Merge chain keeps its place, in milliseconds. Stop comes to stand where it was,
- * often within half a second, and the second tap of a double tap must not land on it.
+ * How long the buttons keep their places after a start, in milliseconds. Stop comes to stand where
+ * the pressed one was, often within half a second, and the second tap of a double tap must not land on it.
  */
 const HOLD_MS = 1_000;
 
@@ -49,16 +49,18 @@ export function ChainButtons({ row, can, notNow, finished, problem }: Props) {
   /** The presses at work: sent, and what came of them not drawn yet. Each has a number, since a button can be pressed again before its first press is answered. */
   const [working, setWorking] = useState<{ press: Press; id: number }[]>([]);
   const last = useRef(0);
-  const [held, setHeld] = useState(false);
+  /** The start that holds the buttons in place, and which buttons there were. */
+  const [held, setHeld] = useState<{ press: Press; can: Props["can"] } | null>(null);
   const [wrong, setWrong] = useState(problem);
 
-  const busy = (press: Press) => working.some((one) => one.press === press);
+  const busy = (press: Press) => held?.press === press || working.some((one) => one.press === press);
 
   async function send(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
     const press = (button?.value ?? "check") as Press;
-    if (busy(press) || (press === "start" && held)) return;
+    const starts = press === "start" || press === "waive";
+    if (busy(press) || (starts && held)) return;
     const body = new FormData(event.currentTarget);
     body.set("do", press);
     const id = ++last.current;
@@ -66,9 +68,9 @@ export function ChainButtons({ row, can, notNow, finished, problem }: Props) {
     forgetProblem();
     // A stop takes the place of a start that is still on its way, and the other way round.
     setWorking((all) => [...all.filter((one) => one.press === "check" || press === "check"), { press, id }]);
-    if (press === "start") {
-      setHeld(true);
-      setTimeout(() => setHeld(false), HOLD_MS);
+    if (starts) {
+      setHeld({ press, can });
+      setTimeout(() => setHeld(null), HOLD_MS);
     }
     const said = await ask(body);
     const settle = () => {
@@ -86,17 +88,17 @@ export function ChainButtons({ row, can, notNow, finished, problem }: Props) {
     });
   }
 
-  const start = can.start || held;
-  const stop = can.stop && !held;
+  const shown = held?.can ?? can;
   return (
     <>
-      {(start || stop || can.check) && (
+      {Object.values(shown).some(Boolean) && (
         <form className="acts" method="post" action="/api/chain" onSubmit={send}>
           <input type="hidden" name="row" value={row} />
           <ViewFields />
-          {start && <Button press="start" busy={held || busy("start")} main={!notNow} label="Merge chain" at="Starting…" />}
-          {stop && <Button press="stop" busy={busy("stop")} label="Stop" at="Stopping…" />}
-          {can.check && <Button press="check" busy={busy("check")} label={finished ? "Read details" : "Check again"} at={finished ? "Reading…" : "Checking…"} />}
+          {shown.start && <Button press="start" busy={busy("start")} main={!notNow} label="Merge chain" at="Starting…" />}
+          {shown.stop && <Button press="stop" busy={busy("stop")} label="Stop" at="Stopping…" />}
+          {shown.waive && <Button press="waive" busy={busy("waive")} label="Skip reviews and merge" at="Starting…" />}
+          {shown.check && <Button press="check" busy={busy("check")} label={finished ? "Read details" : "Check again"} at={finished ? "Reading…" : "Checking…"} />}
         </form>
       )}
       {wrong && PROBLEMS[wrong] && <p className="note" role="alert">{PROBLEMS[wrong]}</p>}

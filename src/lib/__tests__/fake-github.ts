@@ -1,6 +1,7 @@
 import type { CiFacts, Deployment, FailedRun, Review } from "../checks";
 import type { PullAbout, Reaction, Thread } from "../facts";
 import { GitHubError, type GitHub, type MergeResult, type Pull, type RunAgainResult } from "../github";
+import type { AppRun } from "../reviews";
 
 /** One pull request as the stand-in GitHub holds it. Tests change these fields to say what happened. */
 export type FakePull = {
@@ -16,6 +17,10 @@ export type FakePull = {
   commenters: string[];
   reactions: Reaction[];
   threads: Thread[];
+  /** Its commits, oldest first. Left out, it has the one it is at. */
+  commits?: string[];
+  /** The apps' check runs, by commit. */
+  runs: Record<string, AppRun[]>;
   about: PullAbout;
   asked: string[];
   askedBots: string[];
@@ -70,7 +75,7 @@ export class FakeGitHub implements GitHub {
   /** Runs while GitHub is asked to run a check again, before it answers. */
   duringRunAgain: (() => Promise<void>) | null = null;
   /** How many times each kind of fact was read. */
-  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, deployments: 0 };
+  reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, commits: 0, appRuns: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
   down = false;
   /** The kinds of fact that cannot be read while the rest can. */
@@ -92,6 +97,7 @@ export class FakeGitHub implements GitHub {
       commenters: [],
       reactions: [],
       threads: [],
+      runs: {},
       about: { ...ABOUT },
       asked: [],
       askedBots: [],
@@ -168,6 +174,19 @@ export class FakeGitHub implements GitHub {
     this.check("threads");
     this.reads.threads += 1;
     return this.get(repo, pr)?.threads ?? [];
+  }
+
+  async commits(repo: string, pr: number): Promise<string[]> {
+    this.check("commits");
+    this.reads.commits += 1;
+    const pull = this.get(repo, pr);
+    return pull ? (pull.commits ?? [pull.headSha]) : [];
+  }
+
+  async appRuns(repo: string, sha: string): Promise<AppRun[]> {
+    this.check("appRuns");
+    this.reads.appRuns += 1;
+    return [...this.pulls].flatMap(([name, pull]) => (name.startsWith(`${repo.toLowerCase()}#`) ? (pull.runs[sha] ?? []) : []));
   }
 
   async deployments(repo: string, sha: string): Promise<Deployment[]> {

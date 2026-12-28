@@ -1,6 +1,7 @@
 import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { namer, prName, prUrl, type Chain, type Namer, type Step, type StepState } from "@/lib/chain";
-import { chainStatus, waitsFor, type ChainState } from "@/lib/chain-status";
+import { chainStatus, heldByReviews, waitsFor, type ChainState } from "@/lib/chain-status";
+import { reviewCheck, reviewLabel } from "@/lib/reviews";
 import { FOUND_ID } from "@/lib/view";
 import { conditions, conditionWords, everyStep, isWait, isWaitedFor, waitState, type Condition, type Wait, type WaitState } from "@/lib/waits";
 
@@ -96,6 +97,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
   const facts = chain.steps.flatMap((step) => step.facts ?? []);
   const sum = (part: "additions" | "deletions") => facts.reduce((all, one) => all + one[part], 0);
   const read = chain.steps.flatMap((step) => step.checkedAt ?? []).sort().at(-1);
+  const canWaive = canRun && !finished && heldByReviews(chain);
 
   return (
     <section className="blk" aria-labelledby="chain-h">
@@ -114,6 +116,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
           row={chain.rowId}
           can={{
             start: canRun && !started && !finished,
+            waive: canWaive,
             stop: canRun && started && !finished,
             check: canRun && (!finished || facts.length < total),
           }}
@@ -142,6 +145,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
           <span>
             Started <LocalTime iso={chain.startedAt!} />
             {chain.startedBy && <> by {chain.startedBy}</>}
+            {chain.waivedAt && <>, past the reviews</>}
           </span>
         )}
         {read && !finished && (
@@ -207,6 +211,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
                     <Checks
                       step={step}
                       declared={step.ready}
+                      reviews={step.reviews}
                       extra={["open"]}
                       unread={step.mergeSha ? MERGED_UNREAD : "not read yet"}
                     />
@@ -236,6 +241,12 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
         <p className="mu sm">
           Merge chain merges each step once the steps before it are done and its checks pass. It keeps going as GitHub
           reports in, until every step is done or you stop it.{waits.length > 0 && " A wait does not hold it: press it before the wait is over and it goes ahead."}
+        </p>
+      )}
+      {canWaive && (
+        <p className="mu sm">
+          Skip reviews and merge goes ahead past the reviews as they stand now: the missing ones, a fix that was asked
+          for, open threads. Every other check still has to pass, and what a reviewer finds after your press still stops it.
         </p>
       )}
       {canRun && !hasWebhook && !finished && (
@@ -311,6 +322,8 @@ function ConditionLine({ wait, condition: { kind, met } }: { wait: Wait; conditi
 
 const CHECK_MARK: Record<CheckState, Mark> = { met: "yes", waiting: "running", failed: "no" };
 const CHECK_CLASS: Record<CheckState, string> = { met: "c-passed", waiting: "c-running", failed: "c-failed" };
+const checkMark = ({ state, turn, waived }: Verdict): Mark => (turn ? "clock" : waived ? "skipped" : CHECK_MARK[state]);
+const checkClass = ({ state, turn, waived }: Verdict) => (turn ? "c-later" : waived ? "c-skipped" : CHECK_CLASS[state]);
 
 /** The checks of a step that cannot pass before another step is done: which, and why. It is what a red check there means, so it is written out. */
 function Needs({ step, chain, name }: { step: Step; chain: Chain; name: Namer }) {
@@ -333,29 +346,62 @@ function Needs({ step, chain, name }: { step: Step; chain: Chain; name: Namer })
   );
 }
 
+type ChecksProps = {
+  step: Step;
+  declared: string[];
+  /** The reviews the step asks for, among its ready checks. null when nobody has said, left out where there is none to ask for. */
+  reviews?: Step["reviews"];
+  /** The built-in checks, shown when they had something to say. */
+  extra: string[];
+  unread: string;
+};
+
 /** The declared checks of one list with what each said last, plus the built-in ones that had something to say. */
-function Checks({ step, declared, extra, unread }: { step: Step; declared: string[]; extra: string[]; unread: string }) {
+function Checks({ step, declared, reviews, extra, unread }: ChecksProps) {
   const said = new Map(step.checks.map((verdict) => [verdict.check, verdict]));
-  const shown: { label: string; verdict?: Verdict }[] = [
+  type Shown = { label: string; verdict?: Verdict; why?: string | null };
+  const checks: Shown[] = [
     ...extra.flatMap((check) => (said.has(check) ? [{ label: said.get(check)!.label, verdict: said.get(check) }] : [])),
     ...declared.map((check) => ({ label: checkLabel(check), verdict: said.get(check) })),
   ];
-  if (shown.length === 0) return <span className="mu">nothing more</span>;
+  const asked: Shown[] = [
+    ...(reviews ?? []).map((ask) => ({ label: reviewLabel(ask), verdict: said.get(reviewCheck(ask)), why: ask.why })),
+    // A reviewer nobody asked for, who wants something fixed.
+    ...(said.has("review") ? [{ label: said.get("review")!.label, verdict: said.get("review") }] : []),
+  ];
+  const shown = [...checks, ...asked];
+  // That it needs no review is the thread's word, so the owner sees it said.
+  const none = step.mergeSha !== null || reviews === undefined || reviews?.length ? null : reviews ? "No review asked for" : "The thread has not said which reviews it needs";
+  if (shown.length === 0 && !none) return <span className="mu">nothing more</span>;
   // A pull request merged before Backboard ever read it: what its checks said then is not known, and saying
   // so once is enough.
   if (step.mergeSha && shown.every(({ verdict }) => !verdict) && unread === MERGED_UNREAD) {
     return <span className="mu">merged before Backboard read it</span>;
   }
+  const item = ({ label, verdict, why }: Shown, index: number) => (
+    <li key={index} className={verdict && checkClass(verdict)}>
+      <Glyph mark={verdict ? checkMark(verdict) : "empty"} />
+      <span>
+        {label}: {!verdict ? <span className="mu">{unread}</span> : verdict.state === "met" ? verdict.note : <b>{verdict.note}</b>}
+        {why && <span className="mu">. {why}</span>}
+      </span>
+    </li>
+  );
   return (
-    <ul className="marks">
-      {shown.map(({ label, verdict }, index) => (
-        <li key={index} className={verdict && (verdict.turn ? "c-later" : CHECK_CLASS[verdict.state])}>
-          <Glyph mark={!verdict ? "empty" : verdict.turn ? "clock" : CHECK_MARK[verdict.state]} />
-          <span>
-            {label}: {!verdict ? <span className="mu">{unread}</span> : verdict.state === "met" ? verdict.note : <b>{verdict.note}</b>}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <>
+      {checks.length > 0 && <ul className="marks">{checks.map(item)}</ul>}
+      {/* Who can give a review and why it is needed takes a line of its own. */}
+      {(asked.length > 0 || none) && (
+        <ul className="marks each">
+          {none && (
+            <li className="c-skipped">
+              <Glyph mark="skipped" />
+              {none}
+            </li>
+          )}
+          {asked.map(item)}
+        </ul>
+      )}
+    </>
   );
 }

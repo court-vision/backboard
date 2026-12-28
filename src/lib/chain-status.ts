@@ -46,11 +46,17 @@ const HELD: StepState[] = ["blocked", "failed", "stuck"];
 const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER && !verdict.turn);
 const said = (verdicts: Verdict[]) => verdicts.map((verdict) => `${verdict.label}: ${verdict.note}`).join("; ");
 
-/** True when all these checks wait for is someone's review, a bot's or a person's. */
-const onReviews = (waiting: Verdict[]) => waiting.length > 0 && waiting.every((verdict) => ["threads", "reviewed"].includes(parseCheck(verdict.check).name));
+/** Whether a check is about someone's review, a bot's or a person's. */
+const isReview = (verdict: Verdict) => ["threads", "review"].includes(parseCheck(verdict.check).name);
+/** True when all these checks wait for is a review. */
+const onReviews = (waiting: Verdict[]) => waiting.length > 0 && waiting.every(isReview);
 const FOR_REVIEWS = "Waiting for reviews";
 /** What a step whose turn has come is waiting for, before its merge. */
 export const waitsFor = (step: Step) => (onReviews(against(step, "waiting")) ? FOR_REVIEWS : "Waiting on its checks");
+
+/** Whether a review stands between a step of the chain and its merge: one that is missing or asks for a fix, or an open thread. The owner can go ahead past it. */
+export const heldByReviews = (chain: Chain): boolean =>
+  chain.steps.some((step) => step.mergeSha === null && step.state !== "done" && [...against(step, "failed"), ...against(step, "waiting")].some(isReview));
 
 /**
  * `name` is how the caller names a step's pull request.

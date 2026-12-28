@@ -1557,6 +1557,7 @@ a.row.sel:hover {
 /* a row's merge chain */
 .acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0;
 }

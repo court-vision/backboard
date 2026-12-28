@@ -8,7 +8,7 @@ import { baseUrl } from "@/lib/github-oauth";
 import { UserError } from "@/lib/store";
 import { viewFrom, viewParams } from "@/lib/view";
 
-// The screen's three buttons on a row's merge chain: start it, stop it, or read GitHub again.
+// The screen's four buttons on a row's merge chain: start it, start it past the reviews, stop it, or read GitHub again.
 // The owner's moves on the row itself are in ../row.
 //
 // The screen sends a press from the page and asks for JSON: what went wrong, if anything. It draws
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
     }
     const github = githubFromEnv();
     if (!github) return back("no-token");
-    if (action === "start") await startChain(db, row, user.login);
+    if (action === "start" || action === "waive") await startChain(db, row, user.login, { waive: action === "waive" });
     else if (action !== "check") return back();
     const result = await advance(db, github, row);
     return back(result.errors.length ? problemOf(result.errors) : undefined);

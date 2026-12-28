@@ -19,7 +19,7 @@ function chain(rowId: string, after: string[] = [], input: { state?: Step["state
     return { rowId, key: `after-${on}`, position, after: [], why: "It goes first.", from: null, chain: { rowId: on, title: `The ${on} work`, done: 0, total: 1 }, chainDoneAt: met ? ago(1) : null, event: null, eventAt: null };
   });
   const step = { rowId, key: "api", position: 9, repo: "acme/api", pr: 1, after: [], waits: waits.map((wait) => wait.key), state, checks: [], note: null, mergeSha: null, checkedAt, facts: mergedAt && { mergedAt } } as unknown as Step;
-  return { rowId, startedAt: started ? ago(1) : null, startedBy: null, steps: [step], waits };
+  return { rowId, startedAt: started ? ago(1) : null, startedBy: null, waivedAt: null, steps: [step], waits };
 }
 
 const map = (chains: Chain[], rows = chains.map((one) => one.rowId)) => chainMap(rows.map(row), new Map(chains.map((one) => [one.rowId, one])), NOW);

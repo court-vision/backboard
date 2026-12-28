@@ -186,4 +186,22 @@ export const MIGRATIONS: Migration[] = [
       `alter table chain_steps add column reruns jsonb not null default '[]'::jsonb`,
     ],
   },
+  {
+    name: "0010_chain_reviews",
+    statements: [
+      // The reviews a step's pull request needs before it is merged, each as
+      // who can give it and why. An empty list says that it needs none, and
+      // null that nobody has said: the step is from before there was a way to.
+      `alter table chain_steps add column reviews jsonb`,
+      // When the owner chose to go ahead past the reviews as they stood.
+      `alter table rows add column chain_waived_at timestamptz`,
+      // One reviewer could be named among the ready checks. That is said here now.
+      `update chain_steps set
+         reviews = (select jsonb_agg(jsonb_build_object('anyOf', jsonb_build_array(substr(one, 10)), 'why', null) order by nr)
+                      from jsonb_array_elements_text(ready) with ordinality as list(one, nr) where one like 'reviewed:%'),
+         ready = (select coalesce(jsonb_agg(one order by nr), '[]'::jsonb)
+                    from jsonb_array_elements_text(ready) with ordinality as list(one, nr) where one not like 'reviewed:%')
+       where exists (select 1 from jsonb_array_elements_text(ready) as list(one) where one like 'reviewed:%')`,
+    ],
+  },
 ];

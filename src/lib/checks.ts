@@ -1,5 +1,6 @@
 import type { CiCheck } from "./facts";
 import type { Judged } from "./needs";
+import type { Signed } from "./reviews";
 
 /**
  * The checks a chain step can declare. A step has two lists:
@@ -12,14 +13,14 @@ import type { Judged } from "./needs";
  * a kind of check, add it to KINDS and give it a verdict function below.
  *
  *   ci                  every check run and commit status on the head commit passed, and there is at least one
- *   reviewed:<login>    that login reviewed or commented, and does not ask for changes
  *   threads             no review thread is left open, and no review bot is still at work
  *   deployed            every deployment GitHub records for the merge commit succeeded
  *   deployed:<env>      the same, counting only that environment
  *
  * Two things are never declared because they always hold: a step waits for
  * the steps named in `after`, and a step is not done before its pull request
- * is merged.
+ * is merged. The reviews a step needs are ready checks too, with a field of
+ * their own: reviews.ts.
  */
 
 export type CheckState = "met" | "waiting" | "failed";
@@ -27,17 +28,17 @@ export type CheckState = "met" | "waiting" | "failed";
 /**
  * What one check says right now. `note` is a few plain words the screen shows.
  * `turn` is set when all it waits for is a step before this one, as the step
- * itself does: it will not hold the step up once that step is done.
+ * itself does: it will not hold the step up once that step is done. `waived`
+ * is set when it is met only because the owner chose to go ahead without it.
  */
-export type Verdict = { check: string; label: string; state: CheckState; note: string; turn?: true };
+export type Verdict = { check: string; label: string; state: CheckState; note: string; turn?: true; waived?: true };
 
 export type CheckKind = "ready" | "done";
 
-type Kind = { on: CheckKind; arg: "none" | "optional" | "required"; argName?: string };
+type Kind = { on: CheckKind; arg: "none" | "optional"; argName?: string };
 
 const KINDS: Record<string, Kind> = {
   ci: { on: "ready", arg: "none" },
-  reviewed: { on: "ready", arg: "required", argName: "a GitHub login" },
   threads: { on: "ready", arg: "none" },
   deployed: { on: "done", arg: "optional", argName: "an environment" },
 };
@@ -66,7 +67,7 @@ const spell = (check: Check) => (check.arg === null ? check.name : `${check.name
 function known(kind: CheckKind): string {
   return Object.entries(KINDS)
     .filter(([, value]) => value.on === kind)
-    .map(([name, value]) => (value.arg === "none" ? name : value.arg === "required" ? `${name}:<${value.argName}>` : `${name} or ${name}:<${value.argName}>`))
+    .map(([name, value]) => (value.arg === "none" ? name : `${name} or ${name}:<${value.argName}>`))
     .join(", ");
 }
 
@@ -77,14 +78,12 @@ export function normalizeChecks(kind: CheckKind, list: string[]): string[] {
     const check = parseCheck(text);
     const found = KINDS[check.name];
     if (!found || found.on !== kind) {
+      if (check.name === "reviewed") throw new CheckError(`"${text}" is no longer a check. Say in reviews who has to have reviewed: [{ any_of: ["${check.arg ?? "a-login"}"] }].`);
       const other = found ? ` "${check.name}" is a ${found.on} check.` : "";
       throw new CheckError(`"${text}" is not a ${kind} check.${other} The ${kind} checks are: ${known(kind)}.`);
     }
     if (found.arg === "none" && check.arg !== null) {
       throw new CheckError(`The check "${check.name}" takes nothing after it.`);
-    }
-    if (found.arg === "required" && check.arg === null) {
-      throw new CheckError(`The check "${check.name}" needs ${found.argName} after a colon, as in "${check.name}:<${found.argName}>".`);
     }
     if (check.arg !== null && check.arg.length > 100) throw new CheckError(`"${text}" is too long.`);
     const spelled = spell(check);
@@ -114,7 +113,15 @@ export type FailedRun = {
   /** Whether GitHub can be asked to run it again: only a job of GitHub Actions, and not while its workflow is still running. */
   again: "yes" | "busy" | "no";
 };
-export type Review = { login: string; state: string; at?: string };
+export type Review = {
+  login: string;
+  state: string;
+  at?: string;
+  /** The commit it is of. */
+  sha?: string | null;
+  /** The reviewer and the verdict its text opens with, where it does (reviews.ts). */
+  signed?: Signed | null;
+};
 /**
  * `at` is when the deployment was made. Where it is missing, the list is taken as newest first, the way GitHub gives it.
  * `saidAt` is when GitHub was last told how it stands.
@@ -124,6 +131,8 @@ export type Deployment = { environment: string; state: string; at?: string; said
 /** GitHub writes a bot's login as "name[bot]". People leave the ending off, so compare without it. */
 export const sameLogin = (a: string, b: string) => bare(a) === bare(b);
 const bare = (login: string) => login.trim().toLowerCase().replace(/\[bot\]$/, "");
+/** A login as people write it. */
+export const plainLogin = (login: string) => login.replace(/\[bot\]$/i, "");
 
 export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const names = (list: string[], max = 3) =>
@@ -145,23 +154,6 @@ export function ciVerdict(facts: CiFacts, judged: Judged[] = []): Verdict {
   // A commit nothing has reported on is not a passed commit: right after a push, the checks are not there yet.
   if (facts.total === 0) return { ...base, state: "waiting", note: "nothing has reported on this commit yet" };
   return { ...base, state: "met", note: `${count(facts.total, "check")} passed` };
-}
-
-/**
- * A reviewer has reviewed once they have left a review or a comment on the
- * pull request. Review bots do not always write a formal review, so a comment
- * counts. A review that asks for changes blocks until a later one replaces it.
- */
-export function reviewedVerdict(check: string, login: string, reviews: Review[], commenters: string[]): Verdict {
-  const base = { check, label: `Reviewed by ${login}` };
-  const theirs = reviews.filter((review) => sameLogin(review.login, login));
-  // "COMMENTED" says nothing about approval, so the last review that took a side is the one that stands.
-  const stand = theirs.filter((review) => ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)).pop();
-  if (stand?.state === "CHANGES_REQUESTED") return { ...base, state: "failed", note: "asked for changes" };
-  if (stand?.state === "APPROVED") return { ...base, state: "met", note: "approved" };
-  if (theirs.length) return { ...base, state: "met", note: "reviewed" };
-  if (commenters.some((commenter) => sameLogin(commenter, login))) return { ...base, state: "met", note: "commented" };
-  return { ...base, state: "waiting", note: "no review yet" };
 }
 
 /**
@@ -227,7 +219,6 @@ export function checkLabel(text: string): string {
   const check = parseCheck(text);
   if (check.name === "ci") return "CI";
   if (check.name === "threads") return "Review threads";
-  if (check.name === "reviewed") return `Reviewed by ${check.arg ?? "?"}`;
   if (check.name === "deployed") return check.arg ? `Deploy to ${check.arg}` : "Deploy";
   return text;
 }
