@@ -23,3 +23,19 @@ export function ties(rows: { depth: number }[]): Tie[][] {
   }
   return out;
 }
+
+/** The rows above a row, the top one first, and every row under it at any depth. */
+export type Kin<Row> = { above: Row[]; under: Row[] };
+
+/** Each row's kin. `rows` as they are shown, every parent followed by the rows under it. */
+export function kin<Row extends { depth: number }>(rows: Row[]): Kin<Row>[] {
+  const path: { row: Row; under: Row[] }[] = [];
+  return rows.map((row) => {
+    path.length = Math.min(path.length, row.depth);
+    for (const above of path) above.under.push(row);
+    const own = { row, under: [] as Row[] };
+    const above = path.map((one) => one.row);
+    path.push(own);
+    return { above, under: own.under };
+  });
+}
