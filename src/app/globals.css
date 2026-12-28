@@ -1862,7 +1862,9 @@ a.row.sel:hover {
   color: var(--wait);
 }
 .c-skipped,
-.c-skipped > a {
+.c-skipped > a,
+.c-later,
+.c-later > a {
   color: var(--mut);
 }
 .checks .ci {

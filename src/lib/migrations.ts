@@ -174,4 +174,16 @@ export const MIGRATIONS: Migration[] = [
       `alter table chain_steps add column waits jsonb not null default '[]'::jsonb`,
     ],
   },
+  {
+    name: "0009_chain_needs",
+    statements: [
+      // Which checks of a step's pull request cannot pass before another step
+      // of the chain is done, and why. A thread's words, like `plan`.
+      `alter table chain_steps add column needs jsonb not null default '[]'::jsonb`,
+      // The checks Backboard had run again once that step was done: which red
+      // run, on which commit, and when. A later report goes by it, so that one
+      // red is not run again twice.
+      `alter table chain_steps add column reruns jsonb not null default '[]'::jsonb`,
+    ],
+  },
 ];

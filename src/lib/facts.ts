@@ -8,7 +8,8 @@ import { sameLogin, type Review } from "./checks";
  * here decides whether a step may merge: that is checks.ts.
  */
 
-export type CiState = "passed" | "skipped" | "running" | "failed";
+/** "later" is a red check that waits for another step of the chain (needs.ts). */
+export type CiState = "passed" | "skipped" | "running" | "failed" | "later";
 /** One check run or commit status on the pull request's last commit. */
 export type CiCheck = { name: string; state: CiState; url: string | null };
 

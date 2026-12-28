@@ -1,4 +1,5 @@
 import type { CiCheck } from "./facts";
+import type { Judged } from "./needs";
 
 /**
  * The checks a chain step can declare. A step has two lists:
@@ -23,8 +24,12 @@ import type { CiCheck } from "./facts";
 
 export type CheckState = "met" | "waiting" | "failed";
 
-/** What one check says right now. `note` is a few plain words the screen shows. */
-export type Verdict = { check: string; label: string; state: CheckState; note: string };
+/**
+ * What one check says right now. `note` is a few plain words the screen shows.
+ * `turn` is set when all it waits for is a step before this one, as the step
+ * itself does: it will not hold the step up once that step is done.
+ */
+export type Verdict = { check: string; label: string; state: CheckState; note: string; turn?: true };
 
 export type CheckKind = "ready" | "done";
 
@@ -95,8 +100,19 @@ export type CiFacts = {
   pending: string[];
   failed: string[];
   checks: CiCheck[];
+  /** The failed ones again, in the same order, with what it takes to run each once more. */
+  failedRuns: FailedRun[];
   /** The apps with a check run that has not finished, as GitHub's short name for them. GitHub Actions is left out: its runs are CI. */
   busyApps: string[];
+};
+/** One failed check. */
+export type FailedRun = {
+  name: string;
+  /** GitHub's number for this run of the check. null for what has none: a commit status, or a workflow that failed before it had a job. */
+  id: number | null;
+  startedAt: string | null;
+  /** Whether GitHub can be asked to run it again: only a job of GitHub Actions, and not while its workflow is still running. */
+  again: "yes" | "busy" | "no";
 };
 export type Review = { login: string; state: string; at?: string };
 /**
@@ -113,12 +129,19 @@ export const count = (n: number, one: string, many = `${one}s`) => `${n} ${n ===
 const names = (list: string[], max = 3) =>
   list.length <= max ? list.join(", ") : `${list.slice(0, max).join(", ")} and ${list.length - max} more`;
 
-export function ciVerdict(facts: CiFacts): Verdict {
+const said = (judged: Judged[], as: Judged["as"]) => judged.filter((one) => one.as === as).map((one) => one.words);
+
+/** `judged` are the red checks that a need names (needs.ts). The rest of them failed. */
+export function ciVerdict(facts: CiFacts, judged: Judged[] = []): Verdict {
   const base = { check: "ci", label: "CI" };
-  if (facts.failed.length) return { ...base, state: "failed", note: `failed: ${names(facts.failed)}` };
-  if (facts.pending.length) {
-    return { ...base, state: "waiting", note: `${facts.pending.length} of ${facts.total} still running: ${names(facts.pending)}` };
-  }
+  const named = judged.map((one) => one.run.name);
+  const failed = [...facts.failed.filter((name) => !named.includes(name)), ...said(judged, "red")];
+  if (failed.length) return { ...base, state: "failed", note: `failed: ${names(failed)}` };
+  const running = facts.pending.length ? [`${facts.pending.length} of ${facts.total} still running: ${names(facts.pending)}`] : [];
+  running.push(...said(judged, "again"));
+  const later = said(judged, "later");
+  if (running.length) return { ...base, state: "waiting", note: [...running, ...later].join(". ") };
+  if (later.length) return { ...base, state: "waiting", note: later.join(". "), turn: true };
   // A commit nothing has reported on is not a passed commit: right after a push, the checks are not there yet.
   if (facts.total === 0) return { ...base, state: "waiting", note: "nothing has reported on this commit yet" };
   return { ...base, state: "met", note: `${count(facts.total, "check")} passed` };

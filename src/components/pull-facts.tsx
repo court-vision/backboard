@@ -70,10 +70,10 @@ export function FactLines({ facts }: { facts: PullFacts }) {
   );
 }
 
-const CI_MARK: Record<CiState, Mark> = { passed: "yes", failed: "no", running: "running", skipped: "skipped" };
-const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", running: "running", skipped: "skipped" };
+const CI_MARK: Record<CiState, Mark> = { passed: "yes", failed: "no", running: "running", skipped: "skipped", later: "clock" };
+const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", running: "running", skipped: "skipped", later: "waiting its turn" };
 /** What needs a look comes first. */
-const CI_ORDER: CiState[] = ["failed", "running", "passed", "skipped"];
+const CI_ORDER: CiState[] = ["failed", "running", "later", "passed", "skipped"];
 
 function Ci({ checks }: { checks: CiCheck[] }) {
   if (checks.length === 0) return <span className="mu">no checks on the last commit</span>;

@@ -51,13 +51,13 @@ describe("declaring checks", () => {
 
 describe("what a check says", () => {
   test("ci passes when nothing is running or failed", () => {
-    expect(ciVerdict({ total: 3, pending: [], failed: [], checks: [], busyApps: [] })).toMatchObject({ state: "met", note: "3 checks passed" });
-    expect(ciVerdict({ total: 1, pending: [], failed: [], checks: [], busyApps: [] }).note).toBe("1 check passed");
+    expect(ciVerdict({ total: 3, pending: [], failed: [], checks: [], failedRuns: [], busyApps: [] })).toMatchObject({ state: "met", note: "3 checks passed" });
+    expect(ciVerdict({ total: 1, pending: [], failed: [], checks: [], failedRuns: [], busyApps: [] }).note).toBe("1 check passed");
     // Nothing reported is not the same as passed: a push a moment ago has no checks yet.
-    expect(ciVerdict({ total: 0, pending: [], failed: [], checks: [], busyApps: [] })).toMatchObject({ state: "waiting", note: "nothing has reported on this commit yet" });
-    expect(ciVerdict({ total: 3, pending: ["build"], failed: [], checks: [], busyApps: [] })).toMatchObject({ state: "waiting", note: "1 of 3 still running: build" });
-    expect(ciVerdict({ total: 3, pending: ["build"], failed: ["lint"], checks: [], busyApps: [] })).toMatchObject({ state: "failed", note: "failed: lint" });
-    expect(ciVerdict({ total: 5, pending: [], failed: ["a", "b", "c", "d"], checks: [], busyApps: [] }).note).toBe("failed: a, b, c and 1 more");
+    expect(ciVerdict({ total: 0, pending: [], failed: [], checks: [], failedRuns: [], busyApps: [] })).toMatchObject({ state: "waiting", note: "nothing has reported on this commit yet" });
+    expect(ciVerdict({ total: 3, pending: ["build"], failed: [], checks: [], failedRuns: [], busyApps: [] })).toMatchObject({ state: "waiting", note: "1 of 3 still running: build" });
+    expect(ciVerdict({ total: 3, pending: ["build"], failed: ["lint"], checks: [], failedRuns: [], busyApps: [] })).toMatchObject({ state: "failed", note: "failed: lint" });
+    expect(ciVerdict({ total: 5, pending: [], failed: ["a", "b", "c", "d"], checks: [], failedRuns: [], busyApps: [] }).note).toBe("failed: a, b, c and 1 more");
   });
 
   test("a bot's login matches with or without its ending", () => {

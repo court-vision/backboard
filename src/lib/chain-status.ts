@@ -43,7 +43,7 @@ const LABEL: Record<ChainState, string> = {
 const HELD: StepState[] = ["blocked", "failed", "stuck"];
 
 /** What a step's checks say against merging it, apart from waiting for its turn. */
-const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER);
+const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER && !verdict.turn);
 const said = (verdicts: Verdict[]) => verdicts.map((verdict) => `${verdict.label}: ${verdict.note}`).join("; ");
 
 /** True when all these checks wait for is someone's review, a bot's or a person's. */
