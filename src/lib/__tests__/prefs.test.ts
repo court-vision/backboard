@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { clampListWidth, LIST_WIDTH, parseListHidden, parseListWidth, parseSections, parseSort, ROW_MIN, sectionOpen, sectionsValue } from "../prefs";
+import { clampListWidth, COLLAPSED_MAX, collapsedValue, LIST_WIDTH, parseCollapsed, parseListHidden, parseListWidth, parseSections, parseSort, ROW_MIN, sectionOpen, sectionsValue } from "../prefs";
 
 describe("the list's width", () => {
   test("a missing or odd cookie gives the width the screen starts with", () => {
@@ -66,5 +66,24 @@ describe("the sections he opened and closed", () => {
   test("the section that holds the open row is open whatever he chose", () => {
     expect(sectionOpen("done", { done: false }, true)).toBe(true);
     expect(sectionOpen("later", {}, true)).toBe(true);
+  });
+});
+
+describe("the rows he collapsed", () => {
+  test("the cookie reads back as it was written, and what cannot be a row's id is dropped", () => {
+    const ids = ["trigger-runner", "d2", "2026-plan"];
+    expect([...parseCollapsed(collapsedValue(ids))]).toEqual(ids);
+    expect([...parseCollapsed("phones__Bad_-x_a;b_d2_d2")]).toEqual(["phones", "d2"]);
+    for (const value of [undefined, "", "_"]) expect(parseCollapsed(value).size).toBe(0);
+    expect(collapsedValue([])).toBe("");
+  });
+
+  test("when they do not all fit in a cookie, the last ones he collapsed are kept", () => {
+    const ids = Array.from({ length: 400 }, (_, index) => `a-row-with-a-long-id-${index}`);
+    const value = collapsedValue(ids);
+    const kept = [...parseCollapsed(value)];
+    expect(value.length).toBeLessThanOrEqual(COLLAPSED_MAX);
+    expect(kept.length).toBeGreaterThan(100);
+    expect(kept).toEqual(ids.slice(-kept.length));
   });
 });

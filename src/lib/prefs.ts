@@ -4,9 +4,10 @@ import { isSortName, type SortName } from "./sort";
 
 /**
  * How the owner left the screen laid out: how wide the list is, whether it is hidden, which
- * sections he opened or closed, and the order the rows are in. Each is kept in a cookie of his browser, so the server draws the
- * page the way he left it and nothing jumps when it loads. They belong to a browser, not to the
- * project: nothing here is stored with the rows, and a thread never sees them.
+ * sections he opened or closed, which rows he collapsed, and the order the rows are in. Each is kept
+ * in a cookie of his browser, so the server draws the page the way he left it and nothing jumps when
+ * it loads. They belong to a browser, not to the project: nothing here is stored with the rows, and
+ * a thread never sees them.
  *
  * A cookie can hold anything, so every reader here falls back to the screen's own start.
  */
@@ -14,6 +15,7 @@ import { isSortName, type SortName } from "./sort";
 export const LIST_WIDTH_COOKIE = "bb_list";
 export const LIST_HIDDEN_COOKIE = "bb_hide";
 export const SECTIONS_COOKIE = "bb_sections";
+export const COLLAPSED_COOKIE = "bb_collapsed";
 export const SORT_COOKIE = "bb_sort";
 
 /** The list's width in pixels: how narrow and wide the divider lets it go, and where it starts. */
@@ -73,4 +75,19 @@ export function sectionsValue(choices: SectionChoices): string {
  */
 export function sectionOpen(name: Fold, choices: SectionChoices, holdsOpenRow: boolean): boolean {
   return holdsOpenRow || (choices[name] ?? (name !== "later" && name !== "done"));
+}
+
+/** The longest the list of collapsed rows gets, in characters. A browser drops a cookie of more than 4,096 bytes whole. */
+export const COLLAPSED_MAX = 3500;
+
+/** The ids of the rows he collapsed, the last one he did at the end. An id never has a "_" in it. */
+export function parseCollapsed(value: string | undefined): ReadonlySet<string> {
+  return new Set((value ?? "").split("_").filter((id) => /^[a-z0-9][a-z0-9-]*$/.test(id)));
+}
+
+/** The cookie's form is the ids with a "_" between them. When they do not all fit, the ones he collapsed first are let go. */
+export function collapsedValue(ids: Iterable<string>): string {
+  const kept = [...ids];
+  while (kept.join("_").length > COLLAPSED_MAX) kept.shift();
+  return kept.join("_");
 }
