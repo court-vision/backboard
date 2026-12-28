@@ -260,6 +260,12 @@ the rest of its doc with a line of links to the doc's sections. A click anywhere
 The switch in the top bar changes the list to what is on you across all rows, and counts it, or to
 every merge chain as one graph.
 
+The triangle before a row's title collapses the rows under it (`src/components/nested-row.tsx`), and
+expands them again. A collapsed row says how many rows are under it and how many of those are live,
+which is neither Done nor Later, and its count of what is on you takes in theirs. It stays collapsed
+until you expand it, also when you open a row under it from a search or a link: the collapsed row is
+then shaded in that row's place.
+
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
 marked. A moment after you stop typing, the search is part of the page's address (`?q=`), so it is
@@ -274,10 +280,11 @@ time shown is when the row was made. What a search finds keeps its own order, th
 
 The divider between the panes drags (the arrow keys move it too, and a double-click puts it back),
 and **Hide list** in the row's header gives the row the whole width. The list's width, whether it
-is hidden, its order, and which sections you opened or closed are kept in cookies of your browser
-(`src/lib/prefs.ts`), so the server draws every page the way you left it. They are how one browser
-shows the screen, not part of the project: nothing about them is stored with the rows. On a phone
-the screen shows one pane at a time: the list, or the open row with a way back to the list.
+is hidden, its order, the rows you collapsed, and which sections you opened or closed are kept in
+cookies of your browser (`src/lib/prefs.ts`), so the server draws every page the way you left it.
+They are how one browser shows the screen, not part of the project: nothing about them is stored
+with the rows. On a phone the screen shows one pane at a time: the list, or the open row with a way
+back to the list.
 
 The look is plain on purpose: one type family, hairlines, and colour only where it says something.
 A status is tinted by its word (On you, Done, and the idle ones: Later, Waiting, Not started) and
@@ -573,8 +580,8 @@ bun run build
 | `src/lib/ticked.ts` | Which line was just ticked off in that list, as the page's address says it. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
-| `src/lib/nesting.ts` | The lines that tie the rows under a row to it. |
-| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened. |
+| `src/lib/nesting.ts` | The rows above and under each row, and the lines that tie the rows under a row to it. |
+| `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened, the rows he collapsed. |
 | `src/lib/body.ts` | Reading what a request sends, up to a limit. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
 | `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, and when a deploy has been silent for too long. |
@@ -591,6 +598,7 @@ bun run build
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |
 | `src/components/chain-buttons.tsx` | The merge chain's buttons, which say when they are at work, and what went wrong with a press. |
 | `src/components/split.tsx`, `sort-picker.tsx`, `step-link.tsx`, `live.tsx` | What else runs in the browser: the two panes and the divider between them, the order of the list, the links from the graph to a step, and following a chain that moves and a row that is written. |
+| `src/components/nested-row.tsx` | A row of the list, with the button that collapses the rows under it. |
 | `src/components/local-time.tsx` | Times in the zone of whoever reads them. |
 | `scripts/take-tooltip.ts` | Downloads the tooltip into `src/from-frontend`, which git ignores. |
 | `src/app/globals.css` | The whole look. |

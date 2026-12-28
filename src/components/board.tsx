@@ -10,12 +10,12 @@ import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
 import { imageIds, imageSizes, type Size } from "@/lib/images";
 import { chainAsks, countOnYou, onYouList } from "@/lib/on-you";
-import { LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
-import { isDone, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
+import { COLLAPSED_COOKIE, LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseCollapsed, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
+import { isDone, isLater, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, type Place, type Result } from "@/lib/search";
 import { search } from "@/lib/search-text";
 import { liveMark } from "@/lib/live";
-import { ties } from "@/lib/nesting";
+import { kin, ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
 import { justTicked } from "@/lib/ticked";
@@ -31,6 +31,7 @@ import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
 import { Move } from "./move";
+import { NestedRow } from "./nested-row";
 import { OnYouList } from "./on-you";
 import { Finder, RowMarks } from "./results";
 import { EndLink, Frame, ViewLink, Views } from "./searching";
@@ -67,7 +68,9 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * finished says where the chain stands. When a chain moves, the screen draws itself again (./live).
  *
  * The list has three sections. Live starts open, Later and Done start closed, and each stays the
- * way he last left it, but for one thing: the section that holds the open row is open.
+ * way he last left it, but for one thing: the section that holds the open row is open. A row with
+ * rows under it can be collapsed (./nested-row), and stays so until he expands it: when the open
+ * row is under it, it is shaded in that row's place.
  *
  * In the view of what is on him, the list is not of rows but of what they ask (./on-you). In the
  * view of the merge chains it is one graph of them all (./chain-map), which has the whole screen
@@ -129,6 +132,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const listWidth = parseListWidth(jar.get(LIST_WIDTH_COOKIE)?.value);
   const listHidden = parseListHidden(jar.get(LIST_HIDDEN_COOKIE)?.value);
   const choices = parseSections(jar.get(SECTIONS_COOKIE)?.value);
+  const collapsed = parseCollapsed(jar.get(COLLAPSED_COOKIE)?.value);
   const sort = parseSort(jar.get(SORT_COOKIE)?.value);
   const now = clock();
 
@@ -157,6 +161,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
           key={section.name}
           section={section}
           startsOpen={sectionOpen(section.name, choices, section.rows.some((row) => row.id === open?.row.id))}
+          collapsed={collapsed}
           selected={open?.row.id}
           countOf={countOf}
           href={href}
@@ -217,6 +222,7 @@ const clock = () => Date.now();
 function SectionList({
   section,
   startsOpen,
+  collapsed,
   selected,
   countOf,
   href,
@@ -226,6 +232,8 @@ function SectionList({
 }: {
   section: Section;
   startsOpen: boolean;
+  /** The ids of the rows he collapsed. */
+  collapsed: ReadonlySet<string>;
   selected?: string;
   /** How many things a row has on the owner. */
   countOf: (row: TreeRow) => number;
@@ -236,6 +244,7 @@ function SectionList({
 }) {
   const title = SECTION_TITLE[section.name];
   const lines = ties(section.rows);
+  const kins = kin(section.rows);
   return (
     <details className="section" open={startsOpen}>
       <summary className="sech" data-section={section.name}>
@@ -244,55 +253,84 @@ function SectionList({
         {section.name !== "live" && section.onYou > 0 && <span className="n">· {section.onYou} on you</span>}
       </summary>
       <div role="list" aria-label={`${title} rows`}>
-        {section.rows.map((row, index) => (
-          <div role="listitem" aria-level={row.depth + 1} key={row.id}>
-            {/* The whole row is the way in: one link around everything, with nothing inside it that looks like a link. */}
-            <Link
-              prefetch={false}
-              href={href(row.id)}
-              className={`row${row.depth > 0 ? " sub" : ""}${row.id === selected ? " sel" : ""}`}
-              aria-current={row.id === selected ? "true" : undefined}
-              style={{ "--depth": row.depth } as React.CSSProperties}
+        {section.rows.map((row, index) => {
+          const { above, under } = kins[index];
+          const ids = above.map((other) => other.id);
+          const onYou = countOf(row);
+          const inside = under.reduce((sum, other) => sum + countOf(other), 0);
+          const holds = under.some((other) => other.id === selected);
+          return (
+            <NestedRow
+              key={row.id}
+              id={row.id}
+              title={row.title}
+              depth={row.depth}
+              above={ids}
+              parent={under.length > 0}
+              drawn={{ collapsed: collapsed.has(row.id), hidden: ids.some((id) => collapsed.has(id)) }}
             >
-              {row.depth > 0 && (
-                <span className="ties" aria-hidden="true">
-                  {lines[index].map((tie, level) => (
-                    <i key={level} className={tie} />
-                  ))}
+              {/* The whole row is the way in: one link around everything, with nothing inside it that looks like a link. */}
+              <Link
+                prefetch={false}
+                href={href(row.id)}
+                className={`row${row.depth > 0 ? " sub" : ""}${row.id === selected ? " sel" : ""}${holds ? " holds" : ""}`}
+                aria-current={row.id === selected ? "true" : undefined}
+              >
+                {row.depth > 0 && (
+                  <span className="ties" aria-hidden="true">
+                    {lines[index].map((tie, level) => (
+                      <i key={level} className={tie} />
+                    ))}
+                  </span>
+                )}
+                <span className="row-t">
+                  {row.title}
+                  {under.length > 0 && <span className="put mu"> {putAway(under)}</span>}
                 </span>
-              )}
-              <span className="row-t">{row.title}</span>
-              <span className="row-m">
-                <span className="row-s">
-                  <span className={`chip ${tone(row.status)}`}>{row.status}</span>
+                <span className="row-m">
+                  <span className="row-s">
+                    <span className={`chip ${tone(row.status)}`}>{row.status}</span>
+                  </span>
+                  <span className="row-p">
+                    {row.planTotal > 0 && (
+                      <>
+                        <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" />{" "}
+                        <span className="mu">
+                          {row.planDone} of {row.planTotal}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  <span className="row-w mu">
+                    <Ago iso={timeShown(row, sort)} now={now} what={timeShown(row, sort) === row.createdAt ? "Made" : "Updated"} />
+                  </span>
                 </span>
-                <span className="row-p">
-                  {row.planTotal > 0 && (
-                    <>
-                      <progress max={row.planTotal} value={row.planDone} aria-label="Plan progress" />{" "}
-                      <span className="mu">
-                        {row.planDone} of {row.planTotal}
-                      </span>
-                    </>
-                  )}
-                </span>
-                <span className="row-w mu">
-                  <Ago iso={timeShown(row, sort)} now={now} what={timeShown(row, sort) === row.createdAt ? "Made" : "Updated"} />
-                </span>
-              </span>
-              {countOf(row) > 0 && (
-                <span className="oy" title="On you">
-                  {countOf(row)}
-                  <span className="vh"> on you</span>
-                </span>
-              )}
-              {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} now={now} />}
-              {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
-            </Link>
-          </div>
-        ))}
+                {onYou > 0 && <OnYouCount count={onYou} className={inside > 0 ? "own" : undefined} />}
+                {inside > 0 && <OnYouCount count={onYou + inside} className="put" title={`On you, ${onYou > 0 ? "here and " : ""}in the rows under it`} />}
+                {chains.has(row.id) && <ChainLine chain={chains.get(row.id)!} now={now} />}
+                {row.waitingOn && <span className="wait mu">{row.waitingOn}</span>}
+              </Link>
+            </NestedRow>
+          );
+        })}
       </div>
     </details>
+  );
+}
+
+/** What a collapsed row says of the rows under it: how many there are, and how many of them are neither done nor for later. */
+function putAway(under: TreeRow[]): string {
+  const live = under.filter((row) => !isDone(row.status) && !isLater(row.status)).length;
+  return `${under.length} ${under.length === 1 ? "row" : "rows"}${live > 0 ? `, ${live} live` : ""}`;
+}
+
+/** How many things are on the owner. A row with some under it has two: its own, and all of them for when it is collapsed. */
+function OnYouCount({ count, className, title = "On you" }: { count: number; className?: string; title?: string }) {
+  return (
+    <span className={`oy${className ? ` ${className}` : ""}`} title={title}>
+      {count}
+      <span className="vh"> on you</span>
+    </span>
   );
 }
 
