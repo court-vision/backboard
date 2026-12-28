@@ -19,8 +19,8 @@ beforeEach(async () => {
   await setRow(db, { id: "work", title: "The work" });
 });
 
-const declare = async (row = "work") => {
-  await declareChain(db, { row, steps: [{ key: "api", pr: "acme/api#7" }] });
+const declare = async (row = "work", ready?: string[]) => {
+  await declareChain(db, { row, steps: [{ key: "api", pr: "acme/api#7", ready }] });
   await advance(db, gh, row);
 };
 const card = async (name = API) => (await pullCard(db, gh, name)) as PullCard;
@@ -76,6 +76,25 @@ describe("the card of a pull request that a merge chain has", () => {
     const { look, word, why } = await card();
     expect({ look, word }).toEqual({ look: "bad", word: "Failed" });
     expect(why).toStartWith("Deploy: ");
+  });
+
+  test("says why a deploy is stuck, also when the merge went past a failed check", async () => {
+    const pull = gh.add("acme/api#7", { ci: red(failedRun("test", 1, "2026-12-14T00:00:00Z")) });
+    await declare();
+    Object.assign(pull, { merged: true, state: "closed", mergeSha: "abc", about: { ...pull.about, mergedAt: "2026-12-14T01:00:00Z" } });
+    await advance(db, gh, "work");
+    const { look, word, why } = await card();
+    expect({ look, word }).toEqual({ look: "bad", word: "Deploy stuck" });
+    expect(why).toContain("nothing new has come in");
+  });
+
+  test("says that a reviewer wants changes while the list of reviews has their earlier word", async () => {
+    const pull = gh.add("acme/api#7", { reviews: [{ login: "alice", state: "APPROVED" }] });
+    await declare("work", ["reviewed:alice"]);
+    pull.reviews = [{ login: "alice", state: "CHANGES_REQUESTED" }];
+    gh.broken.add("threads");
+    await advance(db, gh, "work");
+    expect(await card()).toMatchObject({ look: "bad", word: "Blocked", why: "Reviewed by alice: asked for changes", facts: { reviewers: [{ login: "alice", said: "approved" }] } });
   });
 
   test("comes from the chain that was read last when two have it", async () => {

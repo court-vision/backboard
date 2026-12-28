@@ -205,6 +205,8 @@ mark {
   gap: 6px;
   width: min(440px, calc(100vw - 16px));
   max-width: none;
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
   padding: 10px 12px 11px;
   font-size: 12.5px;
   white-space: normal;

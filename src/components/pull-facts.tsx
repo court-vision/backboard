@@ -132,11 +132,14 @@ const SAID_WORD: Record<ReviewerSaid, string> = {
 
 const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", approved: "c-passed", reviewing: "c-running" };
 
-/** Who reviewed, what each said last, and how many of their threads are open. `brief` keeps the list short. */
+const wantsWork = (one: Reviewer) => one.said === "changes" || one.open > 0;
+
+/** Who reviewed, what each said last, and how many of their threads are open. `brief` keeps the list short, and those who want something changed on it. */
 export function Reviews({ reviewers, brief = false }: { reviewers: Reviewer[] | null; brief?: boolean }) {
   if (reviewers === null) return NOT_READ;
   if (reviewers.length === 0) return <span className="mu">nobody has reviewed yet</span>;
-  const shown = brief ? reviewers.slice(0, BRIEF) : reviewers;
+  const cut = brief && reviewers.length > BRIEF;
+  const shown = cut ? [...reviewers.filter(wantsWork), ...reviewers.filter((one) => !wantsWork(one))].slice(0, BRIEF) : reviewers;
   return (
     <ul className="revs">
       {shown.map((one) => (

@@ -143,6 +143,20 @@ describe("an image on the page", () => {
     }
   });
 
+  test("its title is its tooltip, but in a link to a pull request, which has a card there", async () => {
+    const image = `![Mock](/image/${id} "The Week desk")`;
+    const size = { width: 10, height: 10 };
+    for (const other of [image, `[${image}](https://example.com/mock)`]) {
+      expect(await html(other, size)).toContain('title="The Week desk"');
+      expect(await html(other, size)).not.toContain("aria-description");
+    }
+    const inPull = await html(`[${image}](https://github.com/acme/api/pull/7)`, size);
+    expect(inPull).toContain('data-pull="acme/api#7"');
+    expect(inPull).toContain('aria-description="The Week desk"');
+    expect(inPull).not.toContain("title=");
+    expect(await html(`[![Mock](/image/${id})](https://github.com/acme/api/pull/7)`, size)).not.toContain("aria-description");
+  });
+
   test("one that is not here says so, and one at an outside address is left to the browser", async () => {
     expect(await html(`![Gone](/image/${id})`)).toContain("Gone (this image is not in Backboard)");
     expect(await html("![Mine](/tmp/shot.png)")).not.toContain("<img");

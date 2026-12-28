@@ -119,13 +119,21 @@ const isBlank = (node: Child): boolean => (node.type === "text" ? node.value.tri
  * Notes two things for the page: an image that has a link of the doc's own around it, as a link
  * cannot hold another, and a paragraph of nothing but images, which stand side by side. It reads the
  * page's elements and not markdown's, where a link and an image have more than one way to be written.
+ *
+ * In a link to a pull request an image's title becomes its description: the link gets a card, and
+ * the title's own tooltip would show on top of that.
  */
 function placeImages() {
   return (tree: Page) => {
     visit(tree, "element", (node: Element) => {
       if (node.tagName === "a") {
+        const pull = prAt(String(node.properties.href ?? "")) !== null;
         visit(node, "element", (inside: Element) => {
-          if (inside.tagName === "img") inside.properties.dataLinked = true;
+          if (inside.tagName !== "img") return;
+          inside.properties.dataLinked = true;
+          if (!pull) return;
+          inside.properties.ariaDescription = inside.properties.title;
+          delete inside.properties.title;
         });
       }
       if (node.tagName === "p" && node.children.filter(isImage).length > 1 && node.children.every((child) => isImage(child) || isBlank(child))) {
@@ -135,16 +143,19 @@ function placeImages() {
   };
 }
 
+type DocImageProps = { src: string; alt: string; title?: string; description?: string; linked: boolean; images: ReadonlyMap<string, Size> };
+
 /**
  * An image of the doc, and a link to the whole of it. How large it is shown is in globals.css, which
  * works it out from the image's own size, so the page leaves room for it before it has loaded.
  */
-function DocImage({ src, alt, title, linked, images }: { src: string; alt: string; title?: string; linked: boolean; images: ReadonlyMap<string, Size> }) {
+function DocImage({ src, alt, title, description, linked, images }: DocImageProps) {
   if (!canShow(src, images)) return <span className="noimage">{alt || "An image"} (this image is not in Backboard)</span>;
   const size = images.get(imageId(src) ?? "");
   const style = size && ({ "--w": size.width, "--h": size.height } as CSSProperties);
-  // eslint-disable-next-line @next/next/no-img-element -- served as it was sent, to who is signed in; next/image would fetch it without the sign-in
-  const image = <img src={src} alt={alt} title={title} width={size?.width} height={size?.height} style={style} loading="lazy" />;
+  // Served as it was sent, to who is signed in; next/image would fetch it without the sign-in. aria-description is newer than the rule.
+  // eslint-disable-next-line @next/next/no-img-element, jsx-a11y/role-supports-aria-props -- see above
+  const image = <img src={src} alt={alt} title={title} aria-description={description} width={size?.width} height={size?.height} style={style} loading="lazy" />;
   if (linked) return image;
   return (
     <a className="image" href={src} style={style} target="_blank" rel="noreferrer noopener" aria-label={`Open the whole image${alt ? `: ${alt}` : ""}`}>
@@ -173,7 +184,11 @@ export async function Markdown({ children, images = NO_IMAGES, anchors, found }:
   if (found !== undefined) plugins.unshift(foundHere(found));
   const components = {
     ...COMPONENTS,
-    img: ({ src, alt, title, node }) => <DocImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} title={title} linked={node?.properties?.dataLinked === true} images={images} />,
+    img: ({ src, alt, title, node }) => {
+      const { dataLinked, ariaDescription } = node?.properties ?? {};
+      const description = typeof ariaDescription === "string" ? ariaDescription : undefined;
+      return <DocImage src={typeof src === "string" ? src : ""} alt={alt ?? ""} title={title} description={description} linked={dataLinked === true} images={images} />;
+    },
     [DIAGRAM_TAG]: ({ node }: { node?: Element }) => (
       <Diagram drawing={drawings[Number(node?.properties?.[DIAGRAM_INDEX])]} source={String(node?.properties?.dataSource ?? "")} />
     ),

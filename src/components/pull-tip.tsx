@@ -55,7 +55,9 @@ export function PullTip() {
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const kept = new Map<string, Said>();
+    // What was last said of each pull request, and which ask it answered.
+    const kept = new Map<string, { said: Said; ask: number }>();
+    let asks = 0;
     let stay: Stay | null = null;
     let at = { x: 0, y: 0 };
     let shownUntil = -Infinity;
@@ -78,7 +80,7 @@ export function PullTip() {
 
     const begin = (link: HTMLElement, warm: boolean): Stay => {
       const name = link.dataset.pull!;
-      const one: Stay = { link, said: kept.get(name) ?? null, due: false, shown: false, over: false, timers: [] };
+      const one: Stay = { link, said: kept.get(name)?.said ?? null, due: false, shown: false, over: false, timers: [] };
       const after = (ms: number, then: () => void) => one.timers.push(window.setTimeout(then, ms));
       const rest = warm ? NEXT_MS : REST_MS;
       after(rest, () => {
@@ -87,9 +89,12 @@ export function PullTip() {
         else after(PATIENCE_MS, () => !one.shown && show(one));
       });
       after(ASK_MS, async () => {
+        const mine = ++asks;
         const said = await ask(name);
+        // A later stay on the same link asked again and was answered first: this one is old by now.
+        if ((kept.get(name)?.ask ?? 0) > mine) return;
         // An answer that went wrong is not kept, and does not take the place of a good one.
-        if (!("problem" in said)) kept.set(name, said);
+        if (!("problem" in said)) kept.set(name, { said, ask: mine });
         else if (one.said) return;
         one.said = said;
         if (one.due && !one.over) show(one);

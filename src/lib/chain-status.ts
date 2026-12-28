@@ -135,12 +135,13 @@ export function stepLook(step: Step): StepLook {
 
 /**
  * Why someone has to act on a step, for a place that shows its CI and its
- * reviews beside this: what those say is left out. null when that is all of
- * it, and when nobody has to act.
+ * open threads beside this: what those say is left out. null when that is all
+ * of it, and when nobody has to act.
  */
 export function whyBad(step: Step): string | null {
   if (stepLook(step).look !== "bad") return null;
   const failed = against(step, "failed");
-  if (failed.length === 0) return step.note;
-  return said(failed.filter((verdict) => !["ci", "threads", "reviewed"].includes(parseCheck(verdict.check).name))) || null;
+  // Of a step that failed or got stuck the note says why. The checks it keeps can be from before its merge.
+  if (step.state === "failed" || step.state === "stuck" || failed.length === 0) return step.note;
+  return said(failed.filter((verdict) => !["ci", "threads"].includes(parseCheck(verdict.check).name))) || null;
 }
