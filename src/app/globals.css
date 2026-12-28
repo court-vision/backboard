@@ -704,15 +704,18 @@ details[open] > summary .car {
   /* A title starts after the room for the button, which every row keeps, so rows beside each other line up. */
   --in: calc(var(--at) + 18px);
   position: relative;
+  /* The button lies over the row, and under the lines that stay at the top while the list scrolls. */
+  isolation: isolate;
 }
 .fold {
   position: absolute;
   z-index: 1;
   top: 0;
-  left: calc(var(--at) + var(--edge) - 9px);
+  /* It ends where the title starts, and its middle is over the line down to the rows under it. */
+  left: calc(var(--at) + var(--edge) - 8px);
   display: grid;
   place-items: center;
-  width: 28px;
+  width: 26px;
   /* As high as the row's first line, so the triangle stands beside the title's. */
   height: 39px;
   padding: 0;
@@ -2283,8 +2286,9 @@ body:has(.page.narrow) {
   }
   .fold {
     left: calc(var(--at) + var(--edge) - 15px);
-    width: 40px;
+    width: 33px;
     height: 45px;
+    padding-left: 7px;
   }
   .ask {
     padding: 12px 16px 13px;
