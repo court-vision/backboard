@@ -71,7 +71,7 @@ describe("finding a pull request's name in the stored docs", () => {
       const [{ found }] = await db.query<{ found: boolean }>("select $1::text ~* $2 as found", [text, pattern]);
       return found;
     };
-    const texts = ["api#24", "It came with API#24.", "(acme/api#24)", "cv-core#2/api#24", "web.app#24", "acme/site#24", "zeta/site#24", "site#24", "x/api#24", "my-api#24", "my.api#24", "api#240", "api#24th", "webXapp#24", "#24"];
+    const texts = ["api#24", "It came with API#24.", "(acme/api#24)", "cv-core#2/api#24", "web.app#24", "acme/site#24", "zeta/site#24", "site#24", "x/api#24", "my-api#24", "my.api#24", "api#240", "api#24th", "webXapp#24", "#24", "api\\#24", "web\\.app\\#24", "acme\\/site#24"];
     for (const text of texts) {
       const found = await links(text);
       for (const repo of ["acme/api", "acme/web.app", "acme/site", "zeta/site"]) {

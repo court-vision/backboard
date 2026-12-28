@@ -61,12 +61,15 @@ export function linkPulls(repos: Repos) {
   };
 }
 
+/** A name as markdown may hold it: each sign in it with or without a backslash before it, as in "api\#24". */
+const written = (name: string) => name.replace(/[^a-z0-9]/gi, (sign) => String.raw`\\?[${sign}]`);
+
 /**
- * What finds the pull request's name in a doc, as a Postgres expression that ignores case. null when
- * no name means its repository. It takes in what stands before the name and does not look behind for
- * it, which Postgres does thirty times slower.
+ * What finds the pull request's name in a doc's markdown, as a Postgres expression that ignores case.
+ * null when no name means its repository. It takes in what stands before the name and does not look
+ * behind for it, which Postgres does thirty times slower.
  */
 export function namePattern({ repo, pr }: PrName, repos: Repos): string | null {
-  const names = [...repos].filter(([, full]) => full.toLowerCase() === repo.toLowerCase()).map(([name]) => name.replaceAll(".", "\\."));
-  return names.length ? `(?:${BEFORE})(?:${names.join("|")})#${pr}${END}` : null;
+  const names = [...repos].filter(([, full]) => full.toLowerCase() === repo.toLowerCase()).map(([name]) => written(name));
+  return names.length ? `(?:${BEFORE})(?:${names.join("|")})${written("#")}${pr}${END}` : null;
 }
