@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Chakra_Petch, Geist, Geist_Mono } from "next/font/google";
 
+import { PullTip } from "@/components/pull-tip";
 import { Tooltip } from "@/from-frontend/components/desk/Tooltip";
 
 import "./globals.css";
@@ -24,6 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         {children}
         <Tooltip className="tip" />
+        <PullTip />
       </body>
     </html>
   );

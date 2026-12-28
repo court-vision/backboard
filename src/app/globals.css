@@ -199,6 +199,83 @@ mark {
   white-space: pre-line;
   pointer-events: none;
 }
+/* The card over a link to a pull request (components/pull-tip.tsx): the same box, with room for what it does. */
+.tip.pull {
+  display: grid;
+  gap: 6px;
+  width: min(440px, calc(100vw - 16px));
+  max-width: none;
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  padding: 10px 12px 11px;
+  font-size: 12.5px;
+  white-space: normal;
+}
+.pull-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.pull-h .mono {
+  font-size: 12px;
+}
+.pull-h .chip {
+  flex: none;
+}
+.pull-t {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.pull .checks {
+  grid-template-columns: 58px minmax(0, 1fr);
+  gap: 2px 10px;
+  margin-top: 2px;
+  padding-top: 7px;
+  border-top: 1px solid var(--hair);
+}
+.pull .threads {
+  margin-left: 0;
+}
+/* The card cannot be scrolled, so nothing in it may push the rest out of the window: a check and a
+   reviewer keep to one line each, and the description is cut by the lines that do not fit (pull-tip.tsx). */
+.pull-t,
+.pull-s,
+.pull-w {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+}
+.pull-t {
+  -webkit-line-clamp: 2;
+}
+.pull-w {
+  -webkit-line-clamp: 3;
+}
+.pull .marks li,
+.pull .revs b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pull .marks,
+.pull .marks li {
+  max-width: 100%;
+}
+.pull .marks li {
+  display: block;
+}
+.pull .marks .gly {
+  margin-right: 5px;
+  vertical-align: -1px;
+}
+.pull .revs li {
+  flex-wrap: nowrap;
+}
+.pull .revs li > :not(b) {
+  flex: none;
+}
 
 /* buttons, chips, the on-you count, a plan's bar */
 .btn {
