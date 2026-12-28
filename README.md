@@ -362,7 +362,13 @@ having the pull request's name in `data-pull`. The page asks the server for a ca
 the link (`src/lib/pull-card.ts`). A pull request in a merge chain is answered from what is kept with its
 step, which GitHub's reports keep true. Any other is read from GitHub at that moment and kept nowhere, and
 that takes about a second. The server's token may see more than who is signed in does, so it reads only a pull
-request that a chain has or a doc links to. Like a tooltip, a card shows for a pointer and not for a touch.
+request that a chain has, or that a doc links to or names. Like a tooltip, a card shows for a pointer and not
+for a touch.
+
+A pull request that a doc names in plain text, as `api#24` or `acme/api#24`, is a **link** on the screen, with
+the card (`src/lib/pull-names.ts`). The doc stays as the thread wrote it. Only a repository that a merge chain
+has counts, on whichever row, and the short name only while no two of them share it. `#24` alone stays text,
+and so does a name in code.
 
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:
@@ -646,6 +652,7 @@ bun run build
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
 | `src/lib/pull-card.ts`, `src/app/api/pull` | What the card over a link to a pull request says. |
+| `src/lib/pull-names.ts` | The pull requests a doc names in plain text, which the screen makes links of. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
 | `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |

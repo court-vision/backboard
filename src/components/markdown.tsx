@@ -9,6 +9,7 @@ import { prAt, prName } from "@/lib/chain";
 import type { Drawing } from "@/lib/d2";
 import { DIAGRAM_INDEX, DIAGRAM_TAG, remarkDiagrams, SHOWN } from "@/lib/diagrams";
 import { canShow, imageId, type Size } from "@/lib/images";
+import { linkPulls, type Repos } from "@/lib/pull-names";
 import { FOUND_ID } from "@/lib/view";
 
 // A doc's own headings sit under the screen's headings, so they start one level down.
@@ -172,15 +173,18 @@ type Props = {
   images?: ReadonlyMap<string, Size>;
   /** Ids for headings, by the line each heading is on in `children`, counted from 1. */
   anchors?: ReadonlyMap<number, string>;
+  /** The repositories whose pull requests become links where the text names them. */
+  repos?: Repos;
   /** The line of the piece that answers the search best, counted from 1. */
   found?: number;
 };
 
 /** Markdown as a thread wrote it, with its images, and its d2 blocks drawn. Raw HTML in a doc is shown as text, never run. */
-export async function Markdown({ children, images = NO_IMAGES, anchors, found }: Props) {
+export async function Markdown({ children, images = NO_IMAGES, anchors, repos, found }: Props) {
   const drawings: Drawing[] = [];
   const plugins: Options["remarkPlugins"] = [remarkGfm, remarkDiagrams(drawings)];
   if (anchors?.size) plugins.push(headingIds(anchors));
+  if (repos?.size) plugins.push(linkPulls(repos));
   if (found !== undefined) plugins.unshift(foundHere(found));
   const components = {
     ...COMPONENTS,

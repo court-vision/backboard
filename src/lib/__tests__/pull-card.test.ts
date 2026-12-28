@@ -128,6 +128,16 @@ describe("the card of any other pull request", () => {
     expect(gh.reads).toEqual(reads);
   });
 
+  test("is there for one that a doc only names, when a chain has its repository", async () => {
+    for (const name of ["acme/api#7", "acme/api#8", "acme/api#80", "acme/web#8"]) gh.add(name);
+    await setRow(db, { id: "names", title: "Names" });
+    await writeDoc(db, { row: "names", body: "First api#8, then web#8." });
+    expect(await card({ repo: "acme/api", pr: 8 })).toBeNull();
+    await declare();
+    expect(await card({ repo: "acme/api", pr: 8 })).toMatchObject({ word: "Open", row: null });
+    for (const name of [{ repo: "acme/api", pr: 80 }, { repo: "acme/web", pr: 8 }]) expect(await card(name)).toBeNull();
+  });
+
   test("is read from GitHub, and nothing of it is kept", async () => {
     gh.add("acme/api#7", { title: "Add  the route", body: "People can now see it.", ci: red(failedRun("test", 1, "2026-12-14T00:00:00Z")) });
     const said = await card();
