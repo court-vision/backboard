@@ -9,7 +9,7 @@ import { LocalTime } from "./local-time";
  */
 
 const number = new Intl.NumberFormat("en-US");
-const some = (n: number, one: string) => `${number.format(n)} ${n === 1 ? one : `${one}s`}`;
+export const some = (n: number, one: string) => `${number.format(n)} ${n === 1 ? one : `${one}s`}`;
 
 /** Lines added and removed. */
 export function Lines({ added, removed }: { added: number; removed: number }) {
@@ -36,9 +36,12 @@ export function FactLines({ facts }: { facts: PullFacts }) {
   return (
     <>
       <dt>CI</dt>
-      <dd className="ci">{facts.ci === null ? NOT_READ : <Ci checks={facts.ci} />}</dd>
+      <dd className="ci"><Ci checks={facts.ci} /></dd>
       <dt>Reviews</dt>
-      <dd>{facts.reviewers === null ? NOT_READ : <Reviews reviewers={facts.reviewers} commented={facts.commented ?? []} />}</dd>
+      <dd>
+        <Reviews reviewers={facts.reviewers} />
+        {facts.reviewers && facts.commented && facts.commented.length > 0 && <p className="mu">Only commented: {facts.commented.join(", ")}</p>}
+      </dd>
       {facts.openedAt && (
         <>
           <dt>Opened</dt>
@@ -75,9 +78,12 @@ const CI_WORD: Record<CiState, string> = { passed: "passed", failed: "failed", r
 /** What needs a look comes first. */
 const CI_ORDER: CiState[] = ["failed", "running", "later", "passed", "skipped"];
 
-function Ci({ checks }: { checks: CiCheck[] }) {
+/** The checks on the last commit: how many came out which way, and each by its name. `brief` names only those that have not passed. */
+export function Ci({ checks, brief = false }: { checks: CiCheck[] | null; brief?: boolean }) {
+  if (checks === null) return NOT_READ;
   if (checks.length === 0) return <span className="mu">no checks on the last commit</span>;
   const of = (state: CiState) => checks.filter((check) => check.state === state);
+  const named = CI_ORDER.filter((state) => !brief || (state !== "passed" && state !== "skipped")).flatMap(of);
   return (
     <>
       <span className="tally">
@@ -87,21 +93,23 @@ function Ci({ checks }: { checks: CiCheck[] }) {
           </span>
         ))}
       </span>
-      <ul className="marks">
-        {CI_ORDER.flatMap(of).map((check, index) => (
-          <li key={index} className={`c-${check.state}`}>
-            <Glyph mark={CI_MARK[check.state]} />
-            {check.url ? (
-              <a href={check.url} rel="noreferrer noopener">
-                {check.name}
-              </a>
-            ) : (
-              check.name
-            )}
-            <span className="vh"> {CI_WORD[check.state]}</span>
-          </li>
-        ))}
-      </ul>
+      {named.length > 0 && (
+        <ul className="marks">
+          {named.map((check, index) => (
+            <li key={index} className={`c-${check.state}`}>
+              <Glyph mark={CI_MARK[check.state]} />
+              {check.url ? (
+                <a href={check.url} rel="noreferrer noopener">
+                  {check.name}
+                </a>
+              ) : (
+                check.name
+              )}
+              <span className="vh"> {CI_WORD[check.state]}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </>
   );
 }
@@ -118,27 +126,23 @@ const SAID_WORD: Record<ReviewerSaid, string> = {
 
 const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", approved: "c-passed", reviewing: "c-running" };
 
-function Reviews({ reviewers, commented }: { reviewers: Reviewer[]; commented: string[] }) {
+/** Who reviewed, what each said last, and how many of their threads are open. */
+export function Reviews({ reviewers }: { reviewers: Reviewer[] | null }) {
+  if (reviewers === null) return NOT_READ;
+  if (reviewers.length === 0) return <span className="mu">nobody has reviewed yet</span>;
   return (
-    <>
-      {reviewers.length === 0 ? (
-        <span className="mu">nobody has reviewed yet</span>
-      ) : (
-        <ul className="revs">
-          {reviewers.map((one) => (
-            <li key={one.login} className={SAID_CLASS[one.said]}>
-              <Glyph mark={SAID_MARK[one.said]} />
-              <b>{one.login}</b> <span className={one.said === "reviewing" ? undefined : "mu"}>{SAID_WORD[one.said]}</span>
-              {one.open + one.resolved > 0 && (
-                <span className="threads">
-                  <span className={one.open > 0 ? "open" : "mu"}>{one.open} open</span> <span className="mu">· {one.resolved} resolved</span>
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {commented.length > 0 && <p className="mu">Only commented: {commented.join(", ")}</p>}
-    </>
+    <ul className="revs">
+      {reviewers.map((one) => (
+        <li key={one.login} className={SAID_CLASS[one.said]}>
+          <Glyph mark={SAID_MARK[one.said]} />
+          <b>{one.login}</b> <span className={one.said === "reviewing" ? undefined : "mu"}>{SAID_WORD[one.said]}</span>
+          {one.open + one.resolved > 0 && (
+            <span className="threads">
+              <span className={one.open > 0 ? "open" : "mu"}>{one.open} open</span> <span className="mu">· {one.resolved} resolved</span>
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }

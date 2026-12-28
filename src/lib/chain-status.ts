@@ -132,3 +132,15 @@ export function stepLook(step: Step): StepLook {
       return { look: "idle", word: "Waits its turn", filled: 0 };
   }
 }
+
+/**
+ * Why someone has to act on a step, for a place that shows its CI and its
+ * reviews beside this: what those say is left out. null when that is all of
+ * it, and when nobody has to act.
+ */
+export function whyBad(step: Step): string | null {
+  if (stepLook(step).look !== "bad") return null;
+  const failed = against(step, "failed");
+  if (failed.length === 0) return step.note;
+  return said(failed.filter((verdict) => !["ci", "threads", "reviewed"].includes(parseCheck(verdict.check).name))) || null;
+}

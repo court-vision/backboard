@@ -1,4 +1,4 @@
-import { namer, type Chain, type Namer } from "@/lib/chain";
+import { namer, prName, type Chain, type Namer } from "@/lib/chain";
 import { together, type ChainMap, type Family, type LineState, type MapNode, type RailLine } from "@/lib/chain-map";
 import { chainStatus, stepLook } from "@/lib/chain-status";
 import { chainGraph, downGraph, type Stroke } from "@/lib/graph";
@@ -251,7 +251,7 @@ function Steps({ chain, name, now }: { chain: Chain; name: Namer; now: number })
           const { look, word } = stepLook(step);
           return (
             <li key={key}>
-              <ViewLink {...at} className={`cstep k-${look}`} title={step.title ?? undefined}>
+              <ViewLink {...at} className={`cstep k-${look}`} data-pull={prName(step)}>
                 <span className="cdot" style={{ left: lane * apart }}>
                   <Glyph mark={MARK[look]} />
                 </span>

@@ -1,4 +1,4 @@
-import type { Chain, Step } from "@/lib/chain";
+import { prName, type Chain, type Step } from "@/lib/chain";
 import { stepLook, type StepLook } from "@/lib/chain-status";
 import { chainGraph } from "@/lib/graph";
 import { everyStep, isWait, openWays, waitState, type WaitState } from "@/lib/waits";
@@ -95,7 +95,7 @@ export function ChainGraph({ chain, name, now }: { chain: Chain; name: (step: St
           const { look, word, filled } = stepLook(step);
           return (
             <div key={node.key} className="gn-at" style={place}>
-              <StepLink to={stepId(node.key)} className={`gn k-${look}`} title={step.title ?? undefined}>
+              <StepLink to={stepId(node.key)} className={`gn k-${look}`} data-pull={prName(step)} aria-description={step.title ?? undefined}>
                 <span className="gn-bar">
                   <span className="gn-fill" style={{ width: `${filled * 100}%` }} />
                 </span>

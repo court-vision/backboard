@@ -169,7 +169,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
             <details id={chain.steps[found ?? -1] === step ? FOUND_ID : undefined} open={step.state !== "done" || chain.steps[found ?? -1] === step}>
               <summary>
                 <span className="car" aria-hidden="true" />
-                <a className="mono" href={prUrl(step)} rel="noreferrer noopener" title={prName(step)}>{name(step)}</a>
+                <a className="mono" href={prUrl(step)} rel="noreferrer noopener" data-pull={prName(step)}>{name(step)}</a>
                 {step.state === "ready" && isWaitedFor(step, chain, now) ? (
                   <span className="chip t-idle">Ready after the wait</span>
                 ) : (

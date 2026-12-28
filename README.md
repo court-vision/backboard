@@ -289,6 +289,16 @@ the browser's away. It is the tooltip of Court Vision's
 `scripts/take-tooltip.ts` downloads it at the commit it names, before `bun run dev`, `build`,
 `typecheck` and `test`, and only when that commit is not here yet.
 
+A link to a pull request has more to say than a line, so it gets a **card** (`src/components/pull-tip.tsx`):
+the pull request's title, the first paragraph of its description, where it stands and what is in its way,
+its checks, its reviews with their open threads, its size, when it was opened and merged, and the row whose
+merge chain it is in. It is on the bars of a chain's graph, on the steps in **Chains** and in the open row,
+and on every link in a doc that leads to a pull request on GitHub, whoever's it is. A new place gets one by
+having the pull request's name in `data-pull`. The page asks the server for a card when the pointer rests on
+the link (`src/lib/pull-card.ts`). A pull request in a merge chain is answered from what is kept with its
+step, which GitHub's reports keep true. Any other is read from GitHub at that moment and kept nowhere, and
+that takes about a second. Like a tooltip, a card shows for a pointer and not for a touch.
+
 The list has three sections (`src/lib/sections.ts`), and every top-level row sits in one of them
 with the rows under it:
 
@@ -567,6 +577,7 @@ bun run build
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
+| `src/lib/pull-card.ts`, `src/app/api/pull` | What the card over a link to a pull request says. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
 | `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
 | `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |
@@ -586,6 +597,7 @@ bun run build
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
 | `src/components/on-you.tsx`, `ask-line.tsx` | The list of what is on you, and one line of it with its button, which the open row draws too. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
+| `src/components/pull-tip.tsx` | The card over a link to a pull request. |
 | `src/components/chain-map.tsx` | The drawing of every chain as one graph. |
 | `src/components/until.tsx`, `wake.tsx` | What a wait is still for, in the viewer's own time, and drawing the screen again when that time comes. |
 | `src/components/searching.tsx`, `search-box.tsx`, `results.tsx` | Searching in the browser: the search he is typing and the links that keep or end it, the field, what it found, and the marks on its words. |

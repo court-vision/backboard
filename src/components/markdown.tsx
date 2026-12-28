@@ -5,6 +5,7 @@ import { MarkdownAsync, type Components, type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { EXIT, visit } from "unist-util-visit";
 
+import { prAt, prName } from "@/lib/chain";
 import type { Drawing } from "@/lib/d2";
 import { DIAGRAM_INDEX, DIAGRAM_TAG, remarkDiagrams, SHOWN } from "@/lib/diagrams";
 import { canShow, imageId, type Size } from "@/lib/images";
@@ -18,11 +19,15 @@ const COMPONENTS: Components = {
   h4: ({ children, id }) => <h5 id={id}>{children}</h5>,
   h5: ({ children, id }) => <h6 id={id}>{children}</h6>,
   h6: ({ children, id }) => <h6 id={id}>{children}</h6>,
-  a: ({ href, children }) => (
-    <a href={href} rel="noreferrer noopener">
-      {children}
-    </a>
-  ),
+  // A link to a pull request, or to a page of one, gets its card (pull-tip.tsx).
+  a: ({ href, children }) => {
+    const pull = prAt(href ?? "");
+    return (
+      <a href={href} rel="noreferrer noopener" data-pull={pull ? prName(pull) : undefined}>
+        {children}
+      </a>
+    );
+  },
   table: ({ children }) => (
     <div className="tbl">
       <table>{children}</table>
