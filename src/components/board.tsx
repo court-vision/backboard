@@ -11,6 +11,7 @@ import { githubToken } from "@/lib/github";
 import { imageIds, imageSizes, type Size } from "@/lib/images";
 import { chainAsks, countOnYou, onYouList } from "@/lib/on-you";
 import { COLLAPSED_COOKIE, LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseCollapsed, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
+import { repoNames, type Repos } from "@/lib/pull-names";
 import { isDone, isLater, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
 import { parseQuery, type Place, type Result } from "@/lib/search";
 import { search } from "@/lib/search-text";
@@ -148,6 +149,8 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   // The place in the open row that answers the search best. It is a place in the newest doc.
   const found = shown === (open?.doc ?? null) ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
 
+  const repos = repoNames([...chains.values()].flatMap((each) => each.steps.map((step) => step.repo)));
+
   const list =
     total === 0 ? (
       <p className="mu empty">No rows yet. A thread creates the first one through the connector.</p>
@@ -187,7 +190,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
         }
       >
         {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} images={images} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} images={images} repos={repos} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -378,6 +381,7 @@ function Detail({
   shown,
   versions,
   images,
+  repos,
   found,
   rowChanged,
   listHidden,
@@ -390,6 +394,8 @@ function Detail({
   versions: Versions;
   /** The stored images the doc shows, by id. */
   images: ReadonlyMap<string, Size>;
+  /** The repositories whose pull requests the doc can name. */
+  repos: Repos;
   /** The place in this row that answers the search best. It gets the id a result links to. */
   found?: Place;
   rowChanged: boolean;
@@ -541,7 +547,7 @@ function Detail({
                 </>
               )}
             </div>
-            {parts.plan ? <Markdown images={images} found={foundAt("plan")}>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
+            {parts.plan ? <Markdown images={images} repos={repos} found={foundAt("plan")}>{parts.plan}</Markdown> : <p className="mu">Empty.</p>}
           </section>
         )}
 
@@ -560,7 +566,7 @@ function Detail({
               </nav>
             )}
             {parts?.rest && (
-              <Markdown images={images} anchors={anchors} found={foundAt("doc")}>
+              <Markdown images={images} anchors={anchors} repos={repos} found={foundAt("doc")}>
                 {parts.rest}
               </Markdown>
             )}

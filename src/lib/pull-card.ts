@@ -2,6 +2,7 @@ import { readPull, stepOf, type PrName, type Step } from "./chain";
 import { stepLook, whyBad, type StepLook } from "./chain-status";
 import type { Sql } from "./db";
 import type { GitHub, Pull } from "./github";
+import { namePattern, repoNames } from "./pull-names";
 
 /**
  * What the card over a link to a pull request says (components/pull-tip.tsx).
@@ -28,17 +29,16 @@ function standsOnGitHub(pull: Pull): Pick<PullCard, "look" | "word" | "why"> {
 }
 
 /**
- * Whether a chain has a pull request, or a doc links to it, in any version of
- * it. The server's token can see more than who is signed in can on GitHub, so
- * nothing is read with it that Backboard itself does not lead to.
+ * Whether a chain has a pull request, or a doc links to it or names it, in any
+ * version of the doc. The server's token can see more than who is signed in can
+ * on GitHub, so nothing is read with it that Backboard itself does not lead to.
  */
-async function leadsTo(db: Sql, { repo, pr }: PrName): Promise<boolean> {
-  const address = `github\\.com/${repo.replaceAll(".", "\\.")}/pull/${pr}(?![0-9])`;
-  const [{ found }] = await db.query<{ found: boolean }>(
-    `select exists (select 1 from chain_steps where lower(repo) = lower($1) and pr = $2)
-         or exists (select 1 from docs where body ~* $3) as found`,
-    [repo, pr, address],
-  );
+async function leadsTo(db: Sql, name: PrName): Promise<boolean> {
+  const chained = await db.query<{ repo: string; pr: number }>(`select distinct repo, pr from chain_steps`);
+  if (chained.some(({ repo, pr }) => repo.toLowerCase() === name.repo.toLowerCase() && Number(pr) === name.pr)) return true;
+  const address = `github\\.com/${name.repo.replaceAll(".", "\\.")}/pull/${name.pr}(?![0-9])`;
+  const named = namePattern(name, repoNames(chained.map((step) => step.repo)));
+  const [{ found }] = await db.query<{ found: boolean }>(`select exists (select 1 from docs where body ~* $1) as found`, [named ? `${address}|${named}` : address]);
   return found;
 }
 
