@@ -1,4 +1,5 @@
-import { sameLogin, type Review } from "./checks";
+import { plainLogin, sameLogin, type Review } from "./checks";
+import { writtenBy } from "./reviews";
 
 /**
  * What the screen says of a step's pull request beside the checks the chain
@@ -13,8 +14,8 @@ export type CiState = "passed" | "skipped" | "running" | "failed" | "later";
 /** One check run or commit status on the pull request's last commit. */
 export type CiCheck = { name: string; state: CiState; url: string | null };
 
-/** One review thread: who opened it, and whether it was resolved. */
-export type Thread = { by: string | null; resolved: boolean };
+/** One review thread: who opened it and when, and whether it was resolved. */
+export type Thread = { by: string | null; resolved: boolean; at?: string };
 
 /** What a pull request's own page on GitHub says of it. */
 export type PullAbout = {
@@ -29,10 +30,14 @@ export type PullAbout = {
   commits: number;
 };
 
-export type ReviewerSaid = "approved" | "changes" | "dismissed" | "reviewed" | "reviewing" | "asked";
+export type ReviewerSaid = "approved" | "changes" | "dismissed" | "clear" | "fix" | "reviewed" | "quiet" | "reviewing" | "asked";
 export type Reviewer = {
+  /** Their login, or the name their review is signed with. */
   login: string;
-  /** The last thing they said of the whole pull request. "reviewing" is a bot at work, "asked" a reviewer who has not answered yet. */
+  /**
+   * The last thing they said of the whole pull request. "clear" and "fix" are the verdict of a signed review, "quiet" is a
+   * bot that read it and had nothing to say, "reviewing" one at work, and "asked" a reviewer who has not answered yet.
+   */
   said: ReviewerSaid;
   /** The review threads they opened: how many are still open, and how many are resolved. */
   open: number;
@@ -50,8 +55,6 @@ export type PullFacts = PullAbout & {
 const BOT = /\[bot\]$/i;
 /** GitHub ends a bot's login with "[bot]". Its `type` is no help: on a reaction a bot's can read "User". */
 export const isBot = (login: string) => BOT.test(login);
-/** A login as people write it. */
-export const plainLogin = (login: string) => login.replace(BOT, "");
 
 /** An emoji someone put on the pull request itself. */
 export type Reaction = { login: string; content: string; at: string };
@@ -100,11 +103,12 @@ const SAID: Record<string, ReviewerSaid> = { APPROVED: "approved", CHANGES_REQUE
 /**
  * Who reviewed a pull request, in the order they first did, then the bots at
  * work on it, then who was asked and has not answered. A reviewer is someone
- * who submitted a review or opened a review thread. The author answering
- * threads leaves reviews on GitHub's books too, so the author counts only
- * with a thread of their own.
+ * who submitted a review or opened a review thread, or a bot that read it and
+ * had nothing to say (`quiet`). The author answering threads leaves reviews on
+ * GitHub's books too, so the author counts only with a thread of their own. A
+ * review that is signed is its signer's, whoever sent it.
  */
-export function reviewersOf(input: { author: string | null; asked: string[]; reviewing: string[]; reviews: Review[]; threads: Thread[] }): Reviewer[] {
+export function reviewersOf(input: { author: string | null; asked: string[]; quiet?: string[]; reviewing: string[]; reviews: Review[]; threads: Thread[] }): Reviewer[] {
   const found: Reviewer[] = [];
   const of = (login: string): Reviewer => {
     let one = found.find((other) => sameLogin(other.login, login));
@@ -114,12 +118,12 @@ export function reviewersOf(input: { author: string | null; asked: string[]; rev
     }
     return one;
   };
-  const isAuthor = (login: string) => input.author !== null && sameLogin(login, input.author);
   for (const review of input.reviews) {
-    if (isAuthor(review.login)) continue;
-    const one = of(review.login);
+    const by = writtenBy(review, input.author);
+    if (by === null) continue;
+    const one = of(by);
     // "COMMENTED" takes no side, so it leaves an earlier approval or ask for changes standing.
-    one.said = SAID[review.state] ?? one.said;
+    one.said = SAID[review.state] ?? (review.signed ? (review.signed.clear ? "clear" : "fix") : one.said);
   }
   for (const thread of input.threads) {
     if (thread.by === null) continue;
@@ -127,10 +131,13 @@ export function reviewersOf(input: { author: string | null; asked: string[]; rev
     if (thread.resolved) one.resolved += 1;
     else one.open += 1;
   }
+  for (const login of input.quiet ?? []) {
+    if (!found.some((one) => sameLogin(one.login, login))) of(login).said = "quiet";
+  }
   for (const login of input.reviewing) {
     const one = of(login);
     // A side it took before still stands while it looks again.
-    if (one.said === "reviewed") one.said = "reviewing";
+    if (one.said === "reviewed" || one.said === "quiet") one.said = "reviewing";
   }
   for (const login of input.asked) {
     // Asked again after a review: what they said before still stands beside it.

@@ -16,6 +16,7 @@ const step = (key: string, input: Partial<Step> = {}): Step => ({
   ready: [],
   needs: [],
   reruns: [],
+  reviews: null,
   done: [],
   method: "merge",
   plan: null,
@@ -36,6 +37,7 @@ const chain = (steps: Step[], started = false): Chain => ({
   rowId: "work",
   startedAt: started ? "2026-12-22T05:00:00Z" : null,
   startedBy: started ? "jlkendrick" : null,
+  waivedAt: null,
   steps,
   waits: [],
 });

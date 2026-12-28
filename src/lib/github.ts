@@ -1,5 +1,6 @@
 import type { CiFacts, Deployment, FailedRun, Review } from "./checks";
 import type { CiCheck, PullAbout, Reaction, Thread } from "./facts";
+import { signedAs, type AppRun } from "./reviews";
 
 /**
  * What the merge chain asks of GitHub: the facts its checks are answered
@@ -41,6 +42,10 @@ export interface GitHub {
   commenters(repo: string, pr: number): Promise<string[]>;
   /** The emoji on the pull request itself, not on its comments. */
   reactions(repo: string, pr: number): Promise<Reaction[]>;
+  /** The commits of the pull request, oldest first. */
+  commits(repo: string, pr: number): Promise<string[]>;
+  /** The finished check runs of a commit that are an app's own and not of GitHub Actions. */
+  appRuns(repo: string, sha: string): Promise<AppRun[]>;
   /** Every review thread, with who opened it and whether it is resolved. */
   threads(repo: string, pr: number): Promise<Thread[]>;
   /** The deployments recorded for a commit, each with its newest status. */
@@ -65,6 +70,8 @@ const MAX_PAGES = 10;
 const TIMEOUT_MS = 8_000;
 
 const PASSED = new Set(["success", "neutral", "skipped"]);
+/** What a review says its sender is to the repository, for all who might be able to write to it. */
+const INSIDERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 // A suite that ended this way without a single check run never got as far as running one.
 const SUITE_FAILED = new Set(["failure", "startup_failure", "timed_out"]);
@@ -81,6 +88,9 @@ type CheckRun = {
   details_url?: string | null;
   check_suite?: { id?: number } | null;
   app?: { slug?: string } | null;
+  output?: { title?: string | null } | null;
+  /** The open ones it is about, by its commit or its branch. */
+  pull_requests?: { number: number }[] | null;
 };
 type CheckSuite = {
   id: number;
@@ -166,6 +176,16 @@ export function githubClient(
 
   const repoPath = (repo: string) => `/repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
 
+  /** Whether somebody can write to a repository. GitHub answers "write" for its Maintain role too, and "read" for Triage. */
+  async function canWrite(repo: string, login: string): Promise<boolean> {
+    const path = `${repoPath(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
+    const response = await send(path);
+    if (response.status === 404) return false;
+    if (!response.ok) throw new GitHubError(`GitHub answered ${response.status} for ${path}: ${await message(response)}`);
+    const { permission } = (await response.json()) as { permission?: string };
+    return permission === "admin" || permission === "write";
+  }
+
   return {
     async pull(repo, pr) {
       const response = await send(`${repoPath(repo)}/pulls/${pr}`);
@@ -246,7 +266,10 @@ export function githubClient(
           // GitHub runs a job again only once all of its workflow has finished.
           const again = run.app?.slug !== "github-actions" ? "no" : unfinished.has(run.check_suite?.id ?? 0) ? "busy" : "yes";
           failedRuns.push({ name: run.name, id: run.id ?? null, startedAt: run.started_at ?? null, again });
-        } else checks.push({ name: run.name, state: run.conclusion === "skipped" ? "skipped" : "passed", url });
+        } else {
+          // "neutral" lets a merge through like "skipped", and says no more than it: a review bot at its limit ends its check this way.
+          checks.push({ name: run.name, state: run.conclusion === "success" ? "passed" : "skipped", url });
+        }
       }
       for (const status of combined) {
         const state = status.state === "pending" ? "running" : status.state === "success" ? "passed" : "failed";
@@ -275,10 +298,35 @@ export function githubClient(
     },
 
     async reviews(repo, pr) {
-      const list = await all<{ user: { login: string } | null; state: string; submitted_at?: string }>(`${repoPath(repo)}/pulls/${pr}/reviews`);
-      return list
+      const list = await all<{ user: { login: string } | null; state: string; submitted_at?: string; commit_id?: string | null; body?: string | null; author_association?: string }>(
+        `${repoPath(repo)}/pulls/${pr}/reviews`,
+      );
+      const found = list
         .filter((review) => review.user && review.state !== "PENDING")
-        .map((review) => ({ login: review.user!.login, state: review.state, at: review.submitted_at }));
+        .map((review) => ({
+          login: review.user!.login,
+          state: review.state,
+          at: review.submitted_at,
+          sha: text(review.commit_id),
+          signed: INSIDERS.has(review.author_association ?? "") ? signedAs(review.body ?? "") : null,
+        }));
+      // A member of the organization may only be able to read, so whether a sender can write is asked, once each.
+      const senders = [...new Set(found.flatMap((review) => (review.signed ? [review.login] : [])))];
+      const writers = new Map(await Promise.all(senders.map(async (login): Promise<[string, boolean]> => [login, await canWrite(repo, login)])));
+      return found.map((review) => (writers.get(review.login) ? review : { ...review, signed: null }));
+    },
+
+    async commits(repo, pr) {
+      return (await all<{ sha: string }>(`${repoPath(repo)}/pulls/${pr}/commits`)).map((commit) => commit.sha);
+    },
+
+    async appRuns(repo, sha) {
+      const runs = await all<CheckRun>(`${repoPath(repo)}/commits/${encodeURIComponent(sha)}/check-runs?filter=latest`, (body) => (body as { check_runs: CheckRun[] }).check_runs);
+      return runs.flatMap((run) =>
+        run.status === "completed" && run.app?.slug && run.app.slug !== "github-actions"
+          ? [{ app: run.app.slug, conclusion: run.conclusion ?? "", title: text(run.output?.title), prs: (run.pull_requests ?? []).map((pull) => pull.number) }]
+          : [],
+      );
     },
 
     async commenters(repo, pr) {
@@ -304,7 +352,7 @@ export function githubClient(
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
                   reviewThreads(first: 100, after: $cursor) {
-                    nodes { isResolved comments(first: 1) { nodes { author { login } } } }
+                    nodes { isResolved comments(first: 1) { nodes { createdAt author { login } } } }
                     pageInfo { hasNextPage endCursor }
                   }
                 }
@@ -320,7 +368,7 @@ export function githubClient(
             repository: {
               pullRequest: {
                 reviewThreads: {
-                  nodes: { isResolved: boolean; comments?: { nodes: { author: { login: string } | null }[] } }[];
+                  nodes: { isResolved: boolean; comments?: { nodes: { createdAt?: string; author: { login: string } | null }[] } }[];
                   pageInfo: { hasNextPage: boolean; endCursor: string | null };
                 };
               } | null;
@@ -332,7 +380,12 @@ export function githubClient(
           throw new GitHubError(`GitHub could not list the review threads of ${repo}#${pr}: ${body.errors?.[0]?.message ?? "no data"}`);
         }
         // A thread belongs to whoever wrote its first comment. A deleted account has no login.
-        found.push(...threads.nodes.map((thread) => ({ by: thread.comments?.nodes[0]?.author?.login ?? null, resolved: thread.isResolved })));
+        found.push(
+          ...threads.nodes.map((thread) => {
+            const first = thread.comments?.nodes[0];
+            return { by: first?.author?.login ?? null, resolved: thread.isResolved, at: first?.createdAt };
+          }),
+        );
         if (!threads.pageInfo.hasNextPage) return found;
         cursor = threads.pageInfo.endCursor;
       }

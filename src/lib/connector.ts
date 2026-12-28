@@ -3,7 +3,7 @@ import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
 import { readAsk } from "./asks";
-import { advance, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain, type Step } from "./chain";
+import { advance, checkSteps, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain, type Step, type StepInput } from "./chain";
 import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
@@ -13,6 +13,7 @@ import { baseUrl } from "./github-oauth";
 import { newPass, PASS_MINUTES } from "./image-pass";
 import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
 import { MAX_NEEDS, sameCheck } from "./needs";
+import { MAX_REVIEWERS, MAX_REVIEWS, reviewCheck, reviewLabel } from "./reviews";
 import { excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
 import {
@@ -86,10 +87,16 @@ A doc can show an image: a screenshot of what you built, the mocks the owner pic
 The merge chain
 When the work ends in pull requests, declare them with chain instead of listing them in the doc. A chain is a small graph of steps, and each step is one pull request with:
 - after: the steps that must be done before this one is merged. Steps that do not wait for each other may merge in any order.
-- ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open, and no review bot is still at work on the pull request), "reviewed:<login>" (that reviewer has reviewed or commented and does not ask for changes).
+- ready: the checks that must pass before the merge. "ci" (every check on the head commit passed; a commit nothing has reported on keeps waiting, so leave "ci" out for a repository that runs no checks), "threads" (no review thread is left open, and no review bot is still at work on the pull request).
+- reviews: the reviews the pull request needs before the merge. Say it on every pull request, with an empty list for one that needs none. See below.
 - needs: the checks of this pull request that cannot pass before another step is done, each with the step it needs and why. See below.
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
 - plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
+Which reviews a pull request needs follows from the owner's rules, in the project's own instructions or in the docs above your row. Never leave one that is still missing to be known, in chat or in the doc: declare it in reviews, where each entry is one review that has to be there.
+- any_of: who can give it. One of them is enough, so two reviews that are both needed are two entries. A name is the reviewer's login on GitHub, a person's or a bot's. For a reviewer with no login of its own it is the heading its reviews open with.
+- why: why this pull request needs it, in a sentence for the owner. Leave it out when there is nothing to say.
+A submitted review counts, and so does a bot that read the pull request and had nothing to say: its thumb up, or its own check run that passed. A comment is no review, and neither is a check run that was skipped or ran into a limit. Do not name a bot on a repository where it only writes summaries: its check passes there too. A review stays good when commits come after it, and the screen says how many did, so ask for another one when they change much. Any reviewer who asks for changes holds the step until the same one is content, named in reviews or not. The owner can go ahead past the reviews with a button of his own.
+A reviewer that has to post under somebody else's login signs its review: it submits a review, not a comment, whose first line is a heading with the reviewer's name and nothing else, and whose next line is "**Verdict:** clear" or "**Verdict:** fix first". The newest one under a heading is the one that stands. Backboard counts it only from a login that can write to the repository.
 A check can be red for a reason that another step of the chain takes away: a contract that is compared with a registry another step brings it to, say. First see whether that has to be so, since a check that can be green before the merge says more than one that cannot. Where it has to, never leave it to be known, in chat or in the doc: declare it in needs, on the step whose check it is.
 - check: its name, as GitHub shows it on the pull request. step: the key of the step that has to be done first. This step comes after it.
 - why: why it cannot pass before, in a sentence for the owner.
@@ -242,17 +249,50 @@ function chainBlock(chain: Chain | null): string {
     done === chain.steps.length
       ? `merge chain: finished, all ${done} steps done`
       : chain.startedAt
-        ? `merge chain: running since ${chain.startedAt}${chain.startedBy ? `, started by ${chain.startedBy}` : ""} (${done} of ${chain.steps.length} done)`
+        ? `merge chain: running since ${chain.startedAt}${chain.startedBy ? `, started by ${chain.startedBy}` : ""}${chain.waivedAt ? `, who went ahead past the reviews as they stood ${chain.waivedAt}` : ""} (${done} of ${chain.steps.length} done)`
         : `merge chain: not started (${done} of ${chain.steps.length} done). The owner starts it from the screen.`;
   const lines = everyStep(chain).flatMap((step, index) => (isWait(step) ? waitLines(step, index + 1, chain) : [
     `  ${index + 1}. ${step.key}: ${prName(step)}${afterWords([...step.after, ...step.waits])} [${step.state}]${step.note ? ` ${step.note}` : ""}`,
     ...(step.title ? [`     title: ${step.title}`] : []),
     `     summary: ${step.summary ?? (step.title ? NO_SUMMARY : "not read from GitHub yet")}`,
     `     plan: ${step.plan ?? "not said"}`,
+    ...reviewLines(step),
     ...step.needs.map((need) => `     needs: the check "${need.check}" needs ${need.step} (${need.why})`),
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
   ]));
   return [head, ...lines].join("\n");
+}
+
+/** The reviews a step asks for, each with where it stands. */
+function reviewLines({ reviews, checks }: Step): string[] {
+  if (reviews === null) return ["     reviews: not said"];
+  if (reviews.length === 0) return ["     reviews: none needed"];
+  return reviews.map((ask) => {
+    const verdict = checks.find((one) => one.check === reviewCheck(ask));
+    return `     needs: ${reviewLabel(ask).replace("Review", "a review")} [${verdict ? `${verdict.state}: ${verdict.note}` : "not read"}]${ask.why ? ` (${ask.why})` : ""}`;
+  });
+}
+
+/**
+ * Holds a thread to saying which reviews each pull request needs. Said or not
+ * is what the owner cannot see: a chain that asks for no review looks the same
+ * as one whose thread forgot. A step that is merged already needs none.
+ */
+async function reviewsSaid(db: Db, row: string, steps: StepInput[]): Promise<void> {
+  const merged = (await readChain(db, row))?.steps.filter((step) => step.mergeSha !== null).map((step) => prName(step).toLowerCase()) ?? [];
+  const silent = checkSteps(steps).flatMap((step) => ("wait" in step || step.reviews !== null || merged.includes(prName(step).toLowerCase()) ? [] : [step.key]));
+  if (silent.length === 0) return;
+  throw new UserError(
+    `Nothing was changed: say in reviews which reviews each pull request needs before the merge. It is missing on ${silent.join(", ")}. It is a list, such as [{ "any_of": ["a-login", "another-login"], "why": "..." }]: every entry is one review that has to be there, and one of its names is enough to give it. Give an empty list where none is needed. If your tool does not show the field, your session read the tool before it had one: send it all the same.`,
+  );
+}
+
+/** The reviews a pull request still misses, beside who did review it: a name that is misspelled shows that way. */
+function missingReviews(step: Step): string[] {
+  const missing = (step.reviews ?? []).filter((ask) => step.checks.some((verdict) => verdict.check === reviewCheck(ask) && verdict.state === "waiting"));
+  if (missing.length === 0) return [];
+  const by = (step.facts?.reviewers ?? []).filter((one) => one.said !== "asked" && one.said !== "reviewing").map((one) => `"${one.login}"`);
+  return [`${step.key} still misses: ${missing.map(reviewLabel).join("; ")}. ${by.length ? `So far it was reviewed by ${by.join(", ")}` : "Nobody has reviewed it so far"}.`];
 }
 
 /** What a step says a check needs, where its pull request has no check of that name: a slip of the pen would show only once the check is red. */
@@ -621,7 +661,7 @@ export function registerTools(
                   happened: z.boolean().optional().describe("true once the event has happened. Left out, it stays as it was."),
                 })
                 .optional()
-                .describe("Instead of pr: something the owner should hold off for before the steps that name this one in after. It has from, chain or event, or more than one when all have to be so. It needs a key, and takes no ready, needs, done, method or plan."),
+                .describe("Instead of pr: something the owner should hold off for before the steps that name this one in after. It has from, chain or event, or more than one when all have to be so. It needs a key, and takes no ready, needs, reviews, done, method or plan."),
               key: z
                 .string()
                 .optional()
@@ -633,7 +673,7 @@ export function registerTools(
               ready: z
                 .array(z.string())
                 .optional()
-                .describe('The checks that must pass before the merge: "ci", "threads", "reviewed:<login>". Left out, it is ["ci", "threads"]. An empty list means none. Leave "ci" out where no check runs on pull requests.'),
+                .describe('The checks that must pass before the merge: "ci", "threads". Left out, it is ["ci", "threads"]. An empty list means none. Leave "ci" out where no check runs on pull requests.'),
               needs: z
                 .array(
                   z.object({
@@ -647,6 +687,19 @@ export function registerTools(
                 .describe(
                   'The checks of this pull request that are red only until another step of the chain is done. Until then the screen says that the check waits for that step, not that it failed, and once it is done Backboard has the check run again. Every other red check still holds the step. Needs "ci" in ready.',
                 ),
+              reviews: z
+                .array(
+                  z.object({
+                    any_of: z
+                      .array(z.string())
+                      .max(MAX_REVIEWERS)
+                      .describe("Who can give this review. One of them is enough. Each is a login on GitHub, or the heading that a reviewer with no login of its own opens its reviews with."),
+                    why: z.string().max(MAX_WHY).optional().describe("Why this pull request needs it, in a sentence of plain prose for the owner."),
+                  }),
+                )
+                .max(MAX_REVIEWS)
+                .optional()
+                .describe("The reviews the pull request needs before the merge. Every entry has to be there. Said on every pull request that is not merged yet: an empty list means that it needs none."),
               done: z
                 .array(z.string())
                 .optional()
@@ -668,6 +721,7 @@ export function registerTools(
     async ({ row, steps, by }) =>
       answer("chain", async () => {
         const db = await getDb();
+        await reviewsSaid(db, row, steps);
         const declared = await declareChain(db, { row, steps, by });
         let chain = declared.chain;
         const lines = [chain ? `The merge chain of "${row}" is declared.` : `The row "${row}" has no merge chain now.`];
@@ -692,7 +746,7 @@ export function registerTools(
               `No opening paragraph was found in the description of ${names(noSummary)}, so the screen shows only the title there. Open the description with a short blurb on what the pull request does and why the owner should care.`,
             );
           }
-          lines.push(...steps.flatMap(unknownChecks));
+          lines.push(...steps.flatMap(unknownChecks), ...steps.flatMap(missingReviews));
           const noPlan = steps.filter((step) => !step.plan);
           if (noPlan.length) {
             lines.push(`No plan step is said on ${names(noPlan)}. Give plan when the row's doc has a plan, so the owner sees which step each merge finishes.`);
@@ -736,7 +790,7 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
-    serverInfo: { name: "backboard", version: "0.14.0" },
+    serverInfo: { name: "backboard", version: "0.15.0" },
     instructions: INSTRUCTIONS,
   });
   return async (request) => refuse(request, env) ?? handler(request);

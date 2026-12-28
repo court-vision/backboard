@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { advance, declareChain, prAt } from "../chain";
+import { advance, declareChain, prAt, type StepInput } from "../chain";
 import type { Db } from "../db";
 import { GitHubError } from "../github";
 import { pullCard, type PullCard } from "../pull-card";
@@ -19,8 +19,8 @@ beforeEach(async () => {
   await setRow(db, { id: "work", title: "The work" });
 });
 
-const declare = async (row = "work", ready?: string[]) => {
-  await declareChain(db, { row, steps: [{ key: "api", pr: "acme/api#7", ready }] });
+const declare = async (row = "work", input: Partial<StepInput> = {}) => {
+  await declareChain(db, { row, steps: [{ key: "api", pr: "acme/api#7", ...input }] });
   await advance(db, gh, row);
 };
 const card = async (name = API) => (await pullCard(db, gh, name)) as PullCard;
@@ -90,11 +90,11 @@ describe("the card of a pull request that a merge chain has", () => {
 
   test("says that a reviewer wants changes while the list of reviews has their earlier word", async () => {
     const pull = gh.add("acme/api#7", { reviews: [{ login: "alice", state: "APPROVED" }] });
-    await declare("work", ["reviewed:alice"]);
+    await declare("work", { ready: ["ci"], reviews: [{ any_of: ["alice"] }] });
     pull.reviews = [{ login: "alice", state: "CHANGES_REQUESTED" }];
     gh.broken.add("threads");
     await advance(db, gh, "work");
-    expect(await card()).toMatchObject({ look: "bad", word: "Blocked", why: "Reviewed by alice: asked for changes", facts: { reviewers: [{ login: "alice", said: "approved" }] } });
+    expect(await card()).toMatchObject({ look: "bad", word: "Blocked", why: "Review by alice: asks for changes", facts: { reviewers: [{ login: "alice", said: "approved" }] } });
   });
 
   test("comes from the chain that was read last when two have it", async () => {

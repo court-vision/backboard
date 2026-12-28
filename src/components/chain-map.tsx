@@ -159,6 +159,8 @@ function Box({ node: { id, title, row, chain }, into, after = [], style, selecte
   const open = id === selected;
   const can = {
     start: canRun && row !== null && chainAsks(row, chain ?? undefined, now) === "now",
+    // Going past the reviews is pressed where it says which: on the row.
+    waive: false,
     stop: canRun && chain !== null && chain.startedAt !== null && status!.state !== "done",
     check: false,
   };

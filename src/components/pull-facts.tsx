@@ -120,19 +120,32 @@ export function Ci({ checks, brief = false }: { checks: CiCheck[] | null; brief?
   );
 }
 
-const SAID_MARK: Record<ReviewerSaid, Mark> = { approved: "yes", changes: "no", dismissed: "skipped", reviewed: "yes", reviewing: "running", asked: "empty" };
+const SAID_MARK: Record<ReviewerSaid, Mark> = {
+  approved: "yes",
+  changes: "no",
+  dismissed: "skipped",
+  clear: "yes",
+  fix: "no",
+  reviewed: "yes",
+  quiet: "yes",
+  reviewing: "running",
+  asked: "empty",
+};
 const SAID_WORD: Record<ReviewerSaid, string> = {
   approved: "approved",
   changes: "asked for changes",
   dismissed: "review dismissed",
+  clear: "clear",
+  fix: "fix first",
   reviewed: "reviewed",
+  quiet: "nothing to say",
   reviewing: "reviewing now",
   asked: "asked, no review yet",
 };
 
-const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", approved: "c-passed", reviewing: "c-running" };
+const SAID_CLASS: Partial<Record<ReviewerSaid, string>> = { changes: "c-failed", fix: "c-failed", approved: "c-passed", clear: "c-passed", reviewing: "c-running" };
 
-const wantsWork = (one: Reviewer) => one.said === "changes" || one.open > 0;
+const wantsWork = (one: Reviewer) => one.said === "changes" || one.said === "fix" || one.open > 0;
 
 /** Who reviewed, what each said last, and how many of their threads are open. `brief` keeps the list short, and those who want something changed on it. */
 export function Reviews({ reviewers, brief = false }: { reviewers: Reviewer[] | null; brief?: boolean }) {

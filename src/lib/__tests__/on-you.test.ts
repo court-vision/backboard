@@ -14,7 +14,7 @@ const row = (id: string, onYou: string[] = [], input: Partial<TreeRow> = {}) =>
 
 const step = (state: Step["state"], input: Partial<Step> = {}) =>
   ({ key: "api", repo: "acme/api", pr: 1, after: [], waits: [], state, checks: [], note: null, mergeSha: null, checkedAt: at(-1), ...input }) as Step;
-const chain = (steps: Step[], input: Partial<Chain> = {}): Chain => ({ rowId: "work", startedAt: null, startedBy: null, steps, waits: [], ...input });
+const chain = (steps: Step[], input: Partial<Chain> = {}): Chain => ({ rowId: "work", startedAt: null, startedBy: null, waivedAt: null, steps, waits: [], ...input });
 const until = (from: string): Wait => ({ rowId: "work", key: "hold", position: 1, after: [], why: "The games are on.", from, chain: null, chainDoneAt: null, event: null, eventAt: null });
 
 const READY = chain([step("ready")]);

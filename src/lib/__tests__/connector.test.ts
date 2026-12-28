@@ -97,7 +97,7 @@ describe("the connector", () => {
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', '"reviewed:<login>"', '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "A step can also be a wait", "A wait holds nothing", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
+    for (const word of ['"ci"', '"threads"', "- reviews:", "- any_of:", "**Verdict:** fix first", '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "A step can also be a wait", "A wait holds nothing", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -268,9 +268,9 @@ describe("the connector", () => {
       row: "find-and-fix-loops-elsewhere",
       by: "Loops thread",
       steps: [
-        { pr: "court-vision/backend#226", ready: ["ci", "threads", "reviewed:coderabbitai"] },
-        { pr: "https://github.com/court-vision/cron-runner/pull/19", key: "runner", after: ["backend-226"] },
-        { pr: "court-vision/docs#12", after: ["backend-226"], done: [], method: "squash", plan: "Move the plan to the docs repo" },
+        { pr: "court-vision/backend#226", reviews: [{ any_of: ["coderabbitai[bot]", "The second reader"], why: "It moves money." }, { any_of: ["maya"] }] },
+        { pr: "https://github.com/court-vision/cron-runner/pull/19", key: "runner", after: ["backend-226"], reviews: [] },
+        { pr: "court-vision/docs#12", after: ["backend-226"], reviews: [], done: [], method: "squash", plan: "Move the plan to the docs repo" },
       ],
     });
     expect(declared.isError).toBe(false);
@@ -283,14 +283,18 @@ describe("the connector", () => {
       "  1. backend-226: court-vision/backend#226 [pending]",
       "     summary: not read from GitHub yet",
       "     plan: not said",
-      "     ready: ci, threads, reviewed:coderabbitai; done: deployed; not read from GitHub yet",
+      "     needs: a review by coderabbitai or The second reader [not read] (It moves money.)",
+      "     needs: a review by maya [not read]",
+      "     ready: ci, threads; done: deployed; not read from GitHub yet",
       "  2. runner: court-vision/cron-runner#19, after backend-226 [pending]",
       "     summary: not read from GitHub yet",
       "     plan: not said",
+      "     reviews: none needed",
       "     ready: ci, threads; done: deployed; not read from GitHub yet",
       "  3. docs-12: court-vision/docs#12, after backend-226 [pending]",
       "     summary: not read from GitHub yet",
       "     plan: Move the plan to the docs repo",
+      "     reviews: none needed",
       "     ready: ci, threads; done: nothing; squash merge; not read from GitHub yet",
     ]);
 
@@ -317,8 +321,8 @@ describe("the connector", () => {
     github.add("court-vision/docs#14", { title: "Track work in Backboard", body: "## Files\n\n```\nCLAUDE.md\n```" });
     try {
       const steps = [
-        { key: "step-1", pr: "court-vision/backboard#1", done: [], plan: "Step 1: rows and docs" },
-        { key: "rule", pr: "court-vision/docs#14", done: [], plan: "The tracking rule says Backboard" },
+        { key: "step-1", pr: "court-vision/backboard#1", reviews: [], done: [], plan: "Step 1: rows and docs" },
+        { key: "rule", pr: "court-vision/docs#14", reviews: [], done: [], plan: "The tracking rule says Backboard" },
       ];
       const declared = await call("chain", { row: "tool", steps });
       expect(declared.isError).toBe(false);
@@ -333,11 +337,13 @@ describe("the connector", () => {
         "     title: Rows, docs and the connector",
         "     summary: One screen of rows, each with a doc, and the connector threads keep them through.",
         "     plan: Step 1: rows and docs",
+        "     reviews: none needed",
         expect.stringMatching(/^     ready: ci, threads; done: nothing; read from GitHub 20/),
         "  2. rule: court-vision/docs#14 [ready] every check passed",
         "     title: Track work in Backboard",
         "     summary: none: the description has no opening paragraph",
         "     plan: The tracking rule says Backboard",
+        "     reviews: none needed",
         expect.stringMatching(/^     ready: ci, threads; done: nothing; read from GitHub 20/),
       ]);
       expect(github.mergeAttempts).toBe(0);
@@ -360,7 +366,7 @@ describe("the connector", () => {
     await call("set", { id: "first", title: "Work that goes first" });
     const steps = (wait: Record<string, unknown>) => [
       { key: "hold", wait: { why: "The merge restarts the api.", from: "2126-12-26T09:00:00-06:00", chain: "first", event: "the job has run one clean night", ...wait } },
-      { pr: "court-vision/backend#226", key: "api", after: ["hold"] },
+      { pr: "court-vision/backend#226", key: "api", after: ["hold"], reviews: [] },
     ];
     const declared = await call("chain", { row: "waiting", steps: steps({}) });
     expect(declared.isError).toBe(false);
@@ -394,8 +400,8 @@ describe("the connector", () => {
       call("chain", {
         row: "registered",
         steps: [
-          { key: "registry", pr: "court-vision/registry#30", done: [], plan: "Register it" },
-          { key: "service", pr: "court-vision/service#5", after: ["registry"], done: [], plan: "Check it", needs: [{ check, step: "registry", why }] },
+          { key: "registry", pr: "court-vision/registry#30", reviews: [], done: [], plan: "Register it" },
+          { key: "service", pr: "court-vision/service#5", after: ["registry"], reviews: [], done: [], plan: "Check it", needs: [{ check, step: "registry", why }] },
         ],
       });
     try {
@@ -414,6 +420,30 @@ describe("the connector", () => {
     }
   });
 
+  test("a thread says which reviews a pull request needs, and reads which are missing", async () => {
+    await call("set", { id: "reviewed", title: "Reviewed work" });
+    github = new FakeGitHub();
+    github.add("court-vision/api#5", { reviews: [{ login: "maya", state: "COMMENTED" }] });
+    github.add("court-vision/docs#6", { state: "closed", merged: true, mergeSha: "4d83c21aaaa" });
+    const web = { key: "docs", pr: "court-vision/docs#6", done: [], plan: "Say it" };
+    const declare = (reviews?: unknown, docs: Record<string, unknown> = {}) =>
+      call("chain", { row: "reviewed", steps: [{ key: "api", pr: "court-vision/api#5", done: [], plan: "Build it", reviews }, { ...web, ...docs }] });
+    try {
+      const { text } = await declare([{ any_of: ["reviewer-a"], why: "It is a large change." }, { any_of: ["Maya"] }], { reviews: [] });
+      expect(text).toContain("     needs: a review by reviewer-a [waiting: none yet] (It is a large change.)\n     needs: a review by Maya [met: reviewed]\n");
+      // A name that is misspelled never comes. Who did review stands beside it, so it shows.
+      expect(text).toContain('api still misses: Review by reviewer-a. So far it was reviewed by "maya".');
+      expect((await call("tree", { under: "reviewed" })).text).toContain("chain 1 of 2, waiting for reviews");
+      // One that is merged by now needs no more said about it.
+      expect((await declare([])).isError).toBe(false);
+      expect((await declare(undefined)).text).toContain("It is missing on api.");
+    } finally {
+      github = null;
+      await call("chain", { row: "reviewed", steps: [] });
+      await call("set", { row: "reviewed", archived: true });
+    }
+  });
+
   test("a chain that cannot work is refused in words, and the one before it stays", async () => {
     const mistakes: [Record<string, unknown>[], string][] = [
       [[{ pr: "backend 226" }], "is not a pull request"],
@@ -428,13 +458,16 @@ describe("the connector", () => {
       [[{ pr: "court-vision/backend#226", ready: ["tests"] }], '"tests"'],
       [[{ pr: "court-vision/backend#226", done: ["ci"] }], '"ci"'],
       [[{ pr: "court-vision/backend#226" }, { pr: "court-vision/backend#226", key: "again" }], "in the chain twice"],
+      [[{ pr: "court-vision/backend#226", ready: ["ci", "reviewed:maya"] }], "Say in reviews who"],
+      [[{ pr: "court-vision/backend#226", reviews: [{ any_of: [] }] }], "names in any_of who can give it"],
+      [[{ pr: "court-vision/backend#226", reviews: [] }, { pr: "court-vision/docs#12" }], "Nothing was changed: say in reviews which reviews each pull request needs before the merge. It is missing on docs-12."],
     ];
     for (const [steps, words] of mistakes) {
       const out = await call("chain", { row: "find-and-fix-loops-elsewhere", steps });
       expect(out.isError).toBe(true);
       expect(out.text).toContain(words);
     }
-    const noRow = await call("chain", { row: "nope", steps: [{ pr: "court-vision/backend#226" }] });
+    const noRow = await call("chain", { row: "nope", steps: [{ pr: "court-vision/backend#226", reviews: [] }] });
     expect(noRow.isError).toBe(true);
     expect(noRow.text).toContain('"nope" does not exist');
 

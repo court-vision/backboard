@@ -7,7 +7,6 @@ import {
   deployedVerdict,
   normalizeChecks,
   parseCheck,
-  reviewedVerdict,
   sameLogin,
   silentSince,
   threadsVerdict,
@@ -16,18 +15,14 @@ import {
 describe("declaring checks", () => {
   test("a check is a word, sometimes with an argument", () => {
     expect(parseCheck("ci")).toEqual({ name: "ci", arg: null });
-    expect(parseCheck(" Reviewed : coderabbitai[bot] ")).toEqual({ name: "reviewed", arg: "coderabbitai[bot]" });
+    expect(parseCheck(" Deployed : Preview ")).toEqual({ name: "deployed", arg: "Preview" });
     expect(parseCheck("deployed:court-vision / production")).toEqual({ name: "deployed", arg: "court-vision / production" });
     expect(parseCheck("deployed:")).toEqual({ name: "deployed", arg: null });
   });
 
   test("a list is settled and loses its repeats", () => {
-    expect(normalizeChecks("ready", ["CI", "threads", "ci", "reviewed:Someone", "reviewed:someone"])).toEqual([
-      "ci",
-      "threads",
-      "reviewed:Someone",
-    ]);
-    expect(normalizeChecks("done", ["deployed", "deployed:Production"])).toEqual(["deployed", "deployed:Production"]);
+    expect(normalizeChecks("ready", ["CI", "threads", "ci"])).toEqual(["ci", "threads"]);
+    expect(normalizeChecks("done", ["deployed", "deployed:Production", "deployed:production"])).toEqual(["deployed", "deployed:Production"]);
     expect(normalizeChecks("ready", [])).toEqual([]);
   });
 
@@ -35,15 +30,15 @@ describe("declaring checks", () => {
     expect(() => normalizeChecks("ready", ["deployed"])).toThrow(CheckError);
     expect(() => normalizeChecks("ready", ["deployed"])).toThrow(/is a done check/);
     expect(() => normalizeChecks("done", ["ci"])).toThrow(/is a ready check/);
-    expect(() => normalizeChecks("ready", ["tests"])).toThrow(/ci, reviewed:<a GitHub login>, threads/);
-    expect(() => normalizeChecks("ready", ["reviewed"])).toThrow(/needs a GitHub login/);
+    expect(() => normalizeChecks("ready", ["tests"])).toThrow(/ci, threads/);
+    // Who has to review was a check once, and has a field of its own now.
+    expect(() => normalizeChecks("ready", ["reviewed:someone"])).toThrow(/Say in reviews who/);
     expect(() => normalizeChecks("ready", ["ci:fast"])).toThrow(/takes nothing/);
   });
 
   test("a check has a name for the screen", () => {
     expect(checkLabel("ci")).toBe("CI");
     expect(checkLabel("threads")).toBe("Review threads");
-    expect(checkLabel("reviewed:coderabbitai")).toBe("Reviewed by coderabbitai");
     expect(checkLabel("deployed")).toBe("Deploy");
     expect(checkLabel("deployed:Production")).toBe("Deploy to Production");
   });
@@ -64,28 +59,6 @@ describe("what a check says", () => {
     expect(sameLogin("coderabbitai", "coderabbitai[bot]")).toBe(true);
     expect(sameLogin("CodeRabbitAI[bot]", "coderabbitai")).toBe(true);
     expect(sameLogin("coderabbit", "coderabbitai")).toBe(false);
-  });
-
-  test("reviewed waits for a review or a comment, and stops on a request for changes", () => {
-    const check = "reviewed:coderabbitai";
-    expect(reviewedVerdict(check, "coderabbitai", [], [])).toMatchObject({ state: "waiting", note: "no review yet", check });
-    expect(reviewedVerdict(check, "coderabbitai", [], ["coderabbitai[bot]"])).toMatchObject({ state: "met", note: "commented" });
-    expect(reviewedVerdict(check, "coderabbitai", [{ login: "coderabbitai[bot]", state: "COMMENTED" }], [])).toMatchObject({ state: "met", note: "reviewed" });
-    expect(reviewedVerdict(check, "coderabbitai", [{ login: "someone-else", state: "APPROVED" }], [])).toMatchObject({ state: "waiting" });
-    expect(reviewedVerdict(check, "coderabbitai", [{ login: "coderabbitai[bot]", state: "CHANGES_REQUESTED" }], ["coderabbitai[bot]"])).toMatchObject({
-      state: "failed",
-      note: "asked for changes",
-    });
-  });
-
-  test("the last review that took a side is the one that stands", () => {
-    const reviews = [
-      { login: "pat", state: "CHANGES_REQUESTED" },
-      { login: "pat", state: "COMMENTED" },
-    ];
-    expect(reviewedVerdict("reviewed:pat", "pat", reviews, [])).toMatchObject({ state: "failed" });
-    expect(reviewedVerdict("reviewed:pat", "pat", [...reviews, { login: "pat", state: "APPROVED" }], [])).toMatchObject({ state: "met", note: "approved" });
-    expect(reviewedVerdict("reviewed:pat", "pat", [...reviews, { login: "pat", state: "DISMISSED" }], [])).toMatchObject({ state: "met", note: "reviewed" });
   });
 
   test("an open review thread blocks", () => {

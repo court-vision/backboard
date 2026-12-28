@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import { bodyWithin } from "../body";
-import { declareChain, readChain, startChain } from "../chain";
+import { advance, declareChain, readChain, startChain } from "../chain";
 import type { Db } from "../db";
 import { setRow } from "../store";
 import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
@@ -91,6 +91,12 @@ describe("what an event is about", () => {
     expect(reportOf("check_run", { repository, check_run: { head_sha: "abc" } })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
     expect(reportOf("check_suite", { repository, check_suite: { head_sha: "abc" } })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
     expect(reportOf("status", { repository, sha: "abc" })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
+    // An app's check says which pull requests it is about. What CI says of a commit is about that commit alone.
+    const check = (slug: string) => ({ head_sha: "abc", app: { slug }, pull_requests: [{ number: 226 }, {}] });
+    for (const event of ["check_run", "check_suite"]) {
+      expect(reportOf(event, { repository, [event]: check("reviewer-a") })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc", prs: [226] });
+      expect(reportOf(event, { repository, [event]: check("github-actions") })).toEqual({ kind: "head", repo: "court-vision/backend", sha: "abc" });
+    }
     expect(reportOf("deployment_status", { repository, deployment: { sha: "abc" } })).toEqual({ kind: "deploy", repo: "court-vision/backend", sha: "abc" });
   });
 
@@ -191,6 +197,28 @@ describe("a report from GitHub", () => {
     // A pull request no chain has is not looked at again.
     await send("issue_comment", { ...comment("reviewer-a[bot]"), issue: { number: 1, pull_request: {} } }, { later });
     expect(looks).toHaveLength(1);
+  });
+
+  test("a bot's check on an older commit is its review, and is heard after a push", async () => {
+    const backend = { full_name: "court-vision/backend" };
+    const older = (slug: string) => ({ repository: backend, check_run: { head_sha: "c1", app: { slug }, pull_requests: [{ number: 226 }] } });
+    const pull = gh.get("court-vision/backend", 226)!;
+    pull.commits = ["c1", pull.headSha];
+    await declareChain(db, { row: "work", steps: [{ key: "api", pr: "court-vision/backend#226", done: [], reviews: [{ any_of: ["reviewer-a"] }] }] });
+    await startChain(db, "work", "jlkendrick");
+    await advance(db, gh, "work");
+    expect((await readChain(db, "work"))?.steps[0]).toMatchObject({ state: "waiting" });
+
+    pull.runs = { c1: [{ app: "reviewer-a", conclusion: "success", title: null }] };
+    expect(await send("check_run", older("github-actions"))).toMatchObject({ body: { steps: 0 } });
+    expect(await send("check_run", older("reviewer-a"))).toMatchObject({ body: { rows: { work: { merged: ["court-vision/backend#226"] } } } });
+
+    // A step that asks for no review has no use for it.
+    gh.add("court-vision/backend#227");
+    await setRow(db, { id: "other", title: "Other" });
+    await declareChain(db, { row: "other", steps: [{ key: "api", pr: "court-vision/backend#227", reviews: [] }] });
+    await advance(db, gh, "other");
+    expect(await send("check_run", { repository: backend, check_run: { head_sha: "c1", app: { slug: "reviewer-a" }, pull_requests: [{ number: 227 }] } })).toMatchObject({ body: { steps: 0 } });
   });
 
   test("an edited description reaches its step, also one that is done", async () => {

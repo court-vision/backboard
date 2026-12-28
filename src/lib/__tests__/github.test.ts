@@ -185,7 +185,10 @@ describe("the GitHub client", () => {
       [CI("h6").statuses]: { body: { statuses: [] } },
       [CI("h6").suites]: { body: { check_suites: [] } },
     });
-    expect((await github.ci("court-vision/backend", "h6")).busyApps).toEqual(["reviewer-a"]);
+    const ci = await github.ci("court-vision/backend", "h6");
+    expect(ci.busyApps).toEqual(["reviewer-a"]);
+    // A bot that stopped at its limit lets a merge through, and is not shown as if it had passed.
+    expect(ci).toMatchObject({ failed: [], checks: [{}, {}, {}, { name: "Another review", state: "skipped" }] });
   });
 
   test("a workflow with jobs still to come is still running, even when every job so far passed", async () => {
@@ -235,8 +238,10 @@ describe("the GitHub client", () => {
           { user: { login: "coderabbitai[bot]" }, state: "COMMENTED", submitted_at: "2026-12-14T07:01:00Z" },
           { user: { login: "jlkendrick" }, state: "PENDING" },
           { user: null, state: "APPROVED" },
+          { user: { login: "maya" }, state: "COMMENTED", submitted_at: "2026-12-14T07:02:00Z", commit_id: "c1", author_association: "MEMBER", body: "## The second reader\r\n\r\n**Verdict:** fix first\r\n\r\nWhy." },
         ],
       },
+      [`GET ${R}/collaborators/maya/permission`]: { body: { permission: "write" } },
       [`GET ${R}/issues/226/comments?per_page=100&page=1`]: { body: [{ user: { login: "a" } }, { user: { login: "a" } }, { user: null }, { user: { login: "b" } }] },
       [`GET ${R}/issues/226/reactions?per_page=100&page=1`]: {
         body: [{ user: { login: "reviewer-a[bot]", type: "User" }, content: "eyes", created_at: "2026-12-14T07:00:10Z" }, { user: null, content: "+1" }],
@@ -247,12 +252,57 @@ describe("the GitHub client", () => {
       [`GET ${R}/deployments/7/statuses?per_page=1`]: { body: [{ state: "success", created_at: "2026-12-14T07:05:20Z" }] },
       [`GET ${R}/deployments/8/statuses?per_page=1`]: { body: [] },
     });
-    expect(await github.reviews("court-vision/backend", 226)).toEqual([{ login: "coderabbitai[bot]", state: "COMMENTED", at: "2026-12-14T07:01:00Z" }]);
+    expect(await github.reviews("court-vision/backend", 226)).toEqual([
+      { login: "coderabbitai[bot]", state: "COMMENTED", at: "2026-12-14T07:01:00Z", sha: null, signed: null },
+      { login: "maya", state: "COMMENTED", at: "2026-12-14T07:02:00Z", sha: "c1", signed: { name: "The second reader", clear: false } },
+    ]);
     expect(await github.reactions("court-vision/backend", 226)).toEqual([{ login: "reviewer-a[bot]", content: "eyes", at: "2026-12-14T07:00:10Z" }]);
     expect(await github.commenters("court-vision/backend", 226)).toEqual(["a", "b"]);
     expect(await github.deployments("court-vision/backend", "m1")).toEqual([
       { environment: "court-vision / production", state: "success", at: "2026-12-14T07:03:40Z", saidAt: "2026-12-14T07:05:20Z" },
       { environment: "Preview", state: "pending", at: undefined, saidAt: undefined },
+    ]);
+  });
+
+  test("takes a signed review only from someone who can write to the repository", async () => {
+    const signed = (login: string, author_association?: string) => ({ user: { login }, state: "COMMENTED", author_association, body: "## The second reader\n\n**Verdict:** clear" });
+    const reviews = `GET ${R}/pulls/226/reviews?per_page=100&page=1`;
+    const { github, calls } = stub({
+      [reviews]: { body: [signed("stranger", "NONE"), signed("helper", "CONTRIBUTOR"), signed("nobody"), signed("reader", "MEMBER"), signed("gone", "COLLABORATOR"), signed("maya", "MEMBER"), signed("maya", "MEMBER"), signed("pat", "OWNER")] },
+      [`GET ${R}/collaborators/reader/permission`]: { body: { permission: "read" } },
+      [`GET ${R}/collaborators/maya/permission`]: { body: { permission: "write" } },
+      [`GET ${R}/collaborators/pat/permission`]: { body: { permission: "admin" } },
+    });
+    const list = await github.reviews("court-vision/backend", 226);
+    expect(list).toHaveLength(8);
+    expect(list.filter((review) => review.signed).map((review) => review.login)).toEqual(["maya", "maya", "pat"]);
+    expect(calls).toHaveLength(5); // the list, and each of the four it could be from, once
+
+    // Whether the sender can write is not guessed when GitHub does not say.
+    const refused = stub({ [reviews]: { body: [signed("maya", "MEMBER")] }, [`GET ${R}/collaborators/maya/permission`]: { status: 403, body: { message: "Resource not accessible" } } });
+    expect(refused.github.reviews("court-vision/backend", 226)).rejects.toThrow(/403 .*collaborators\/maya\/permission: Resource not accessible/);
+  });
+
+  test("lists a pull request's commits, and what the apps that are not CI said of one", async () => {
+    const run = (slug: string, status: string, conclusion: string | null, title: string | null) => ({ status, conclusion, app: { slug }, output: { title } });
+    const { github } = stub({
+      [`GET ${R}/pulls/226/commits?per_page=100&page=1`]: { body: [{ sha: "c1" }, { sha: "c2" }] },
+      [`GET ${R}/commits/c1/check-runs?filter=latest&per_page=100&page=1`]: {
+        body: {
+          check_runs: [
+            { ...run("reviewer-a", "completed", "neutral", "Review limit reached"), pull_requests: [{ number: 226 }, { number: 230 }] },
+            run("reviewer-b", "completed", "success", ""),
+            run("reviewer-c", "in_progress", null, "Reviewing"),
+            run("github-actions", "completed", "success", "build"),
+            { status: "completed", conclusion: "success", app: null },
+          ],
+        },
+      },
+    });
+    expect(await github.commits("court-vision/backend", 226)).toEqual(["c1", "c2"]);
+    expect(await github.appRuns("court-vision/backend", "c1")).toEqual([
+      { app: "reviewer-a", conclusion: "neutral", title: "Review limit reached", prs: [226, 230] },
+      { app: "reviewer-b", conclusion: "success", title: null, prs: [] },
     ]);
   });
 
@@ -268,7 +318,8 @@ describe("the GitHub client", () => {
   });
 
   test("reads every page of review threads, with who opened each", async () => {
-    const by = (login: string) => ({ nodes: [{ author: { login } }] });
+    const at = "2026-12-14T07:01:00Z";
+    const by = (login: string) => ({ nodes: [{ createdAt: at, author: { login } }] });
     const { github, calls } = stub({
       "POST /graphql": (call) => {
         const cursor = (call.body as { variables: { cursor: string | null } }).variables.cursor;
@@ -280,8 +331,8 @@ describe("the GitHub client", () => {
       },
     });
     expect(await github.threads("court-vision/backend", 226)).toEqual([
-      { by: "coderabbitai", resolved: true },
-      { by: "jlkendrick", resolved: false },
+      { by: "coderabbitai", resolved: true, at },
+      { by: "jlkendrick", resolved: false, at },
       { by: null, resolved: false }, // the account was deleted
     ]);
     expect(calls).toHaveLength(2);
