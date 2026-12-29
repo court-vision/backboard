@@ -1,6 +1,6 @@
 import { checkLabel, type CheckState, type Verdict } from "@/lib/checks";
 import { namer, prName, prUrl, type Chain, type Namer, type Step, type StepState } from "@/lib/chain";
-import { chainStatus, heldByReviews, waitsFor, type ChainState } from "@/lib/chain-status";
+import { behind, chainStatus, heldByReviews, waitsFor, type ChainState } from "@/lib/chain-status";
 import { reviewCheck, reviewLabel } from "@/lib/reviews";
 import { FOUND_ID } from "@/lib/view";
 import { conditions, conditionWords, everyStep, isWait, isWaitedFor, waitState, type Condition, type Wait, type WaitState } from "@/lib/waits";
@@ -98,6 +98,7 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
   const sum = (part: "additions" | "deletions") => facts.reduce((all, one) => all + one[part], 0);
   const read = chain.steps.flatMap((step) => step.checkedAt ?? []).sort().at(-1);
   const canWaive = canRun && !finished && heldByReviews(chain);
+  const owed = canRun ? behind(chain) : null;
 
   return (
     <section className="blk" aria-labelledby="chain-h">
@@ -154,7 +155,17 @@ export function ChainSection({ chain, canRun, hasWebhook, now, problem, found, f
           </span>
         )}
       </p>
-      {unread > 0 && !started && (
+      {owed && (
+        <p className="sm">
+          {owed.limit ? (
+            <>GitHub has answered as many requests as it allows for now, so this may be behind since <LocalTime iso={owed.since} />.</>
+          ) : (
+            <>GitHub could not be read, so this may be behind since <LocalTime iso={owed.since} />.</>
+          )}{" "}
+          Backboard reads it again by itself at <LocalTime iso={owed.again} />.
+        </p>
+      )}
+      {unread > 0 && !started && !owed && (
         <p className="sm">
           GitHub has not been read for {unread === total ? "these steps" : `${unread} of the steps`} yet, so the count may be
           behind.{canRun && <> Check again reads them and merges nothing.</>}

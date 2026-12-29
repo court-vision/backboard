@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { currentUser, fromAnotherSite } from "@/lib/auth";
 import { advance, startChain, stopChain } from "@/lib/chain";
 import { getDb } from "@/lib/db";
-import { githubFromEnv } from "@/lib/github";
+import { githubFromEnv, LIMIT_WORDS } from "@/lib/github";
 import { baseUrl } from "@/lib/github-oauth";
 import { UserError } from "@/lib/store";
 import { viewFrom, viewParams } from "@/lib/view";
@@ -19,6 +19,7 @@ export const maxDuration = 60;
 
 /** Which line the screen shows when GitHub could not be read. A token GitHub refuses gets its own, because only the owner can fix it. */
 function problemOf(errors: string[]): string {
+  if (errors.some((error) => error.includes(LIMIT_WORDS))) return "limit";
   if (errors.some((error) => error.includes("GitHub answered 401"))) return "bad-token";
   if (errors.some((error) => error.includes("GitHub answered 403"))) return "forbidden";
   return "unread";

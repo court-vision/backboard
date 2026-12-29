@@ -1,15 +1,17 @@
 /**
- * One more look, some time after GitHub reported something. There are two:
+ * One more look, some time after GitHub reported something. There are three:
  *
  * - A moment after a bot commented. GitHub reports a comment and never an
  *   emoji, and a review bot uses both: it comments that it has begun or
  *   finished, and puts its eyes on the pull request or its thumb up a few
  *   seconds later. So a bot's comment is read twice, at once and then.
- * - When a deploy has been silent for too long (`watchDeploys` in chain.ts).
+ * - When a deploy has been silent for too long (`watchSteps` in chain.ts).
+ * - When GitHub can be read again, or may be, after it could not be (the same).
  *
  * Every look has one report behind it and asks for no other, so nothing here
- * repeats by itself. Only a look that could not be made, because the database
- * was away, is made again: nothing else would ask for it.
+ * repeats by itself. Only a look that could not be made is made again, because
+ * nothing else would ask for it: when the database was away, and when GitHub
+ * was, each time after a longer wait.
  */
 
 const MOMENT_MS = 10_000;

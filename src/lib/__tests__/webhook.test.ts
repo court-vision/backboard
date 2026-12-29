@@ -233,11 +233,22 @@ describe("a report from GitHub", () => {
     expect((await readChain(db, "work"))?.steps[0]).toMatchObject({ state: "done", summary: "New threads keep a row in Backboard." });
   });
 
-  test("answers with a failing status when GitHub cannot be read, so the report can be sent again", async () => {
+  test("a burst of reports about one pull request has it read twice, however many there are", async () => {
+    await advance(db, gh, "work");
+    const before = gh.reads.pull;
+    const check = { repository: { full_name: "court-vision/backend" }, check_run: { head_sha: "head-court-vision/backend#226" } };
+    const handled = await Promise.all(Array.from({ length: 12 }, () => send("check_run", check)));
+    expect(handled.every(({ status, body }) => status === 200 && body.ok === true)).toBe(true);
+    // Once for the first, and once for all that came while it was read.
+    expect(gh.reads.pull).toBe(before + 2);
+  });
+
+  test("answers with a failing status when GitHub cannot be read, and the step is read again by itself", async () => {
     gh.down = true;
     const handled = await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 226 } });
     expect(handled.status).toBe(502);
     expect(handled.body.ok).toBe(false);
+    expect((await readChain(db, "work"))?.steps[0].unread).toMatchObject({ limit: false });
     const none = await send("pull_request", { repository: { full_name: "court-vision/backend" }, pull_request: { number: 226 } }, { github: null });
     expect(none.status).toBe(503);
   });
