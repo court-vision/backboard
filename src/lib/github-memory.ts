@@ -48,12 +48,21 @@ export class GitHubMemory {
     return shut && shut.until > Date.now() ? shut : null;
   }
 
-  shutUntil(door: Door, shut: Shut): void {
+  /** Shuts a door, and returns how it stands: refusals can cross on their way, and the one that lasts longest holds. */
+  shutUntil(door: Door, shut: Shut): Shut {
+    const before = this.shutFor(door);
+    if (before && before.until > shut.until) return before;
     this.shut.set(door, shut);
+    return shut;
   }
 }
 
 // Next.js bundles each route on its own, so a variable of this module could exist more than once
 // in the process. The one on globalThis does not.
-const held = globalThis as typeof globalThis & { __backboardGitHub?: GitHubMemory };
-export const sharedMemory = (): GitHubMemory => (held.__backboardGitHub ??= new GitHubMemory());
+const held = globalThis as typeof globalThis & { __backboardGitHub?: { of: string; memory: GitHubMemory } };
+
+/** The memory of this process. `of` names the GitHub and the token it is about: with another of either it starts empty. */
+export function sharedMemory(of: string): GitHubMemory {
+  if (held.__backboardGitHub?.of !== of) held.__backboardGitHub = { of, memory: new GitHubMemory() };
+  return held.__backboardGitHub.memory;
+}

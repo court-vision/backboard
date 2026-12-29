@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
 import { githubClient, githubFromEnv, GitHubError, GitHubLimit, githubToken, graphqlUrl } from "../github";
-import { GitHubMemory } from "../github-memory";
+import { GitHubMemory, sharedMemory } from "../github-memory";
 
 type Call = { method: string; path: string; body: unknown; auth: string | null; mark: string | null };
 type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
@@ -495,6 +495,12 @@ describe("reading what has not changed", () => {
     }
   });
 
+  test("another token, or another GitHub, starts with nothing", () => {
+    const first = sharedMemory("a-token");
+    expect(sharedMemory("a-token")).toBe(first);
+    expect(sharedMemory("b-token")).not.toBe(first);
+  });
+
   test("what was read longest ago makes room, and an answer with no mark is not kept", () => {
     const memory = new GitHubMemory(2);
     memory.keep("a", '"1"', "a");
@@ -536,8 +542,9 @@ describe("GitHub's limit on requests", () => {
     expect(calls).toHaveLength(1);
     expect(quiet).toHaveBeenCalledTimes(1);
 
-    memory.shutUntil("rest", { until: Date.now() - 1, words: "" });
+    const clock = spyOn(Date, "now").mockReturnValue(error.until! + 1);
     await limitOf(github.merge("court-vision/backend", 226, { sha: "h1", method: "merge" }));
+    clock.mockRestore();
     expect(calls).toHaveLength(2);
   });
 
@@ -548,6 +555,21 @@ describe("GitHub's limit on requests", () => {
     expect((await limitOf(github.pull("court-vision/backend", 226))).until).toBeNull();
     await limitOf(github.pull("court-vision/backend", 226));
     expect(calls).toHaveLength(1);
+  });
+
+  test("of two limits the one that lasts longer holds, in one answer or in two that crossed", async () => {
+    const hour = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": seconds(3_600) };
+    const both = await limitOf(stub({ [PULL]: { status: 403, body: {}, headers: { "retry-after": "30", ...hour } } }).github.pull("court-vision/backend", 226));
+    expect((both.until! - Date.now()) / 1_000).toBeCloseTo(3_605, -1);
+
+    const { github } = stub({
+      [PULL]: { status: 403, body: { message: words }, headers: hour },
+      [`GET ${R}/pulls/227`]: { status: 429, body: {}, headers: { "retry-after": "30" } },
+      [`GET ${R}/pulls/228`]: { status: 429, body: {} },
+    });
+    const [first, ...later] = await Promise.all([226, 227, 228].map((pr) => limitOf(github.pull("court-vision/backend", pr))));
+    expect(later.map((one) => one.until)).toEqual([first.until, first.until]);
+    expect((await limitOf(github.pull("court-vision/backend", 227))).until).toBe(first.until);
   });
 
   test("GraphQL has a limit of its own, and says so in an answer that is otherwise fine", async () => {
@@ -569,6 +591,13 @@ describe("GitHub's limit on requests", () => {
       expect(error).toMatchObject({ passes: false });
     }
     expect(calls).toHaveLength(2);
+  });
+
+  test("GraphQL fails with a 200: that passes unless GitHub says what it has against the request", async () => {
+    const threads = (body: unknown) => stub({ "POST /graphql": { body } }).github.threads("court-vision/backend", 226).then(() => null, (reason: GitHubError) => reason);
+    expect(await threads(null)).toMatchObject({ passes: true });
+    expect(await threads({ data: null, errors: [{ message: "Something went wrong while executing your query." }] })).toMatchObject({ passes: true });
+    expect(await threads({ data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository" }] })).toMatchObject({ passes: false });
   });
 
   test("a failure of GitHub's own passes, and so does an answer that breaks off on the way", async () => {

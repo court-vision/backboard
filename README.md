@@ -87,15 +87,16 @@ became ready, and writes where each step stands in Postgres. A restart loses not
 Two things no report tells of: a deploy that goes silent, and that GitHub can be read again after it could
 not be. For both, a step is given a time at which GitHub is asked once more.
 
-**A deploy that goes silent**: its report got lost, or the deploy hangs. So a merged step has a time by which its deploy should have been heard of, 15 minutes after the
-last thing GitHub was told of it (or after the merge, when it was told nothing). Then Backboard asks
-GitHub once (`watchSteps` in `src/lib/chain.ts`):
+**A deploy that goes silent**: its report got lost, or the deploy hangs. So a merged step has a time by
+which its deploy should have been heard of, 15 minutes after the last thing GitHub was told of it (or after
+the merge, when it was told nothing). Then Backboard asks GitHub once (`watchSteps` in `src/lib/chain.ts`):
 
 - The deploy finished and its report got lost: the step is done and the chain goes on.
 - GitHub has something newer, such as a redeploy that began since: the 15 minutes count from that.
 - GitHub has nothing new, or cannot be read: the step is stuck. The screen says "Merged, deploy stuck",
-  and a started chain puts a line in what is on the owner. GitHub is not asked about that deploy again. If
-  it reports after all, the step moves on by itself and the line goes away.
+  and a started chain puts a line in what is on the owner. GitHub is not asked about that deploy again,
+  unless it was only away: then as below. If the deploy reports after all, the step moves on by itself and
+  the line goes away.
 
 **When GitHub could not be read**, the report that had it read is gone, and the next one may never come. So
 the step says since when it may be behind, and when GitHub is asked again (`unread` on the step, `unreadBy`

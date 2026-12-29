@@ -11,7 +11,7 @@ type Press = "start" | "waive" | "stop" | "check";
 const PROBLEMS: Record<string, string> = {
   "no-token": "Nothing was done: BACKBOARD_GITHUB_TOKEN is not set on the server, so GitHub cannot be read.",
   unread: "GitHub could not be read for every step. The steps it could not read are unchanged.",
-  limit: "GitHub takes no more requests for now, so some steps are unchanged. Backboard reads them again by itself.",
+  limit: "GitHub takes no more requests for now, so some steps are unchanged. Backboard reads the ones that are not done again by itself.",
   "bad-token":
     "GitHub turned the token away (401), so nothing was read. It has expired or was revoked: make a new one and set BACKBOARD_GITHUB_TOKEN.",
   forbidden:

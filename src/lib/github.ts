@@ -233,9 +233,10 @@ function overLimit(response: Response, body: unknown): boolean {
 /** When GitHub says it takes requests again, in milliseconds, or null when it does not say. */
 function opensAt({ headers }: Response): number | null {
   const after = Number(headers.get("retry-after") ?? Number.NaN);
-  if (Number.isFinite(after)) return Date.now() + after * 1_000 + SHUT_MARGIN_MS;
-  const reset = Number(headers.get("x-ratelimit-reset") ?? Number.NaN);
-  return headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) ? reset * 1_000 + SHUT_MARGIN_MS : null;
+  const reset = headers.get("x-ratelimit-remaining") === "0" ? Number(headers.get("x-ratelimit-reset") ?? Number.NaN) : Number.NaN;
+  // It has more than one limit, and both can be used up.
+  const named = [Date.now() + after * 1_000, reset * 1_000].filter(Number.isFinite);
+  return named.length ? Math.max(...named) + SHUT_MARGIN_MS : null;
 }
 
 /** The GitHub REST and GraphQL client the running app uses. `memory` is what it knows from the requests before. */
@@ -284,9 +285,10 @@ export function githubClient(
     if (overLimit(response, body)) {
       const until = opensAt(response);
       const words = `${LIMIT_WORDS} ${until === null ? "for a while" : `until ${new Date(until).toISOString()}`}: its limit is used up`;
-      memory.shutUntil(door, { until: until ?? Date.now() + SHUT_MS, words });
+      const own = { until: until ?? Date.now() + SHUT_MS, words };
+      const shut = memory.shutUntil(door, own);
       console.warn(`backboard: ${words}. It said: ${saidWhy(body)}`);
-      throw new GitHubLimit(words, until);
+      throw new GitHubLimit(shut.words, shut === own ? until : shut.until);
     }
     return { status: response.status, ok: response.ok, mark: response.headers.get("etag"), body };
   }
@@ -479,7 +481,7 @@ export function githubClient(
         });
         if (!answer.ok) throw no(answer, `for the review threads of ${repo}#${pr}`);
         const body = (answer.body ?? {}) as {
-          errors?: { message: string }[];
+          errors?: { type?: string; message: string }[];
           data?: {
             repository: {
               pullRequest: {
@@ -493,7 +495,9 @@ export function githubClient(
         };
         const threads = body.data?.repository?.pullRequest?.reviewThreads;
         if (!threads) {
-          throw new GitHubError(`GitHub could not list the review threads of ${repo}#${pr}: ${body.errors?.[0]?.message ?? "no data"}`);
+          // GraphQL answers 200 to nearly everything. A no has a type, such as NOT_FOUND or FORBIDDEN. A failure of its own, or half an answer, has none.
+          const passes = !body.errors?.some((error) => error.type);
+          throw new GitHubError(`GitHub could not list the review threads of ${repo}#${pr}: ${body.errors?.[0]?.message ?? "no data"}`, passes);
         }
         // A thread belongs to whoever wrote its first comment. A deleted account has no login.
         found.push(
@@ -568,5 +572,7 @@ export function githubClient(
 /** The client for the running app, or null when no token is set. */
 export function githubFromEnv(env: Env = process.env): GitHub | null {
   const token = githubToken(env);
-  return token ? githubClient(token, { api: env.BACKBOARD_GITHUB_API?.trim() || undefined, memory: sharedMemory() }) : null;
+  if (!token) return null;
+  const api = env.BACKBOARD_GITHUB_API?.trim() || undefined;
+  return githubClient(token, { api, memory: sharedMemory(`${api ?? ""} ${token}`) });
 }
