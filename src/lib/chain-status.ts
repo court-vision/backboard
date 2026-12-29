@@ -1,5 +1,5 @@
 import { CHECK_AFTER, parseCheck, type Verdict } from "./checks";
-import { type Chain, type Step, type StepState } from "./chain";
+import { type Chain, type Step, type StepState, type Unread } from "./chain";
 import { standingWaits, type Wait } from "./waits";
 
 /**
@@ -107,6 +107,14 @@ function doing(step: Step, name: string): string {
 
 /** The word for a step whose checks have not all answered. */
 const checking = (step: Step) => (onReviews(against(step, "waiting")) ? "In review" : "Checks running");
+
+/** Since when the chain may be behind GitHub, and when all of it will have been read again. null when nothing is owed. */
+export function behind(chain: Chain): Unread | null {
+  const owed = chain.steps.flatMap((step) => (step.state !== "done" && step.unread ? [step.unread] : []));
+  if (owed.length === 0) return null;
+  const last = owed.reduce((a, b) => (Date.parse(b.again) > Date.parse(a.again) ? b : a));
+  return { ...last, since: owed.reduce((a, b) => (Date.parse(b.since) < Date.parse(a.since) ? b : a)).since };
+}
 
 /** How one step stands, for a drawing: which look it gets, a word for it, and how much of it is behind it (0 to 1). */
 export type StepLook = { look: "idle" | "checking" | "ready" | "live" | "done" | "bad"; word: string; filled: number };

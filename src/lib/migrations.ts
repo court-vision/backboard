@@ -204,4 +204,14 @@ export const MIGRATIONS: Migration[] = [
        where exists (select 1 from jsonb_array_elements_text(ready) as list(one) where one like 'reviewed:%')`,
     ],
   },
+  {
+    name: "0011_chain_unread",
+    statements: [
+      // Set while GitHub could not be read for a step since a report on it came
+      // in: since when, when it is asked again, and whether its limit was used
+      // up. Null once it was read. It is kept so that a process that takes over
+      // knows when to look.
+      `alter table chain_steps add column unread jsonb`,
+    ],
+  },
 ];

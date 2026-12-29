@@ -4,6 +4,7 @@ import { advance, stepsFor, type Advance, type Report } from "./chain";
 import type { Db } from "./db";
 import { isBot } from "./facts";
 import type { GitHub } from "./github";
+import { joined } from "./joined";
 import { later } from "./later";
 
 /**
@@ -11,7 +12,8 @@ import { later } from "./later";
  * pull request merged, a check finished, a review landed, a deploy changed
  * state. Each report is checked against the shared secret, matched to the
  * steps it is about, and those chains are looked at again. Nothing polls. A
- * bot's comment is looked at once more a moment later: see later.ts.
+ * bot's comment is looked at once more a moment later: see later.ts. Reports
+ * that come while their step is being read share one more read: see joined.ts.
  */
 
 type Env = Record<string, string | undefined>;
@@ -118,15 +120,17 @@ export async function handleWebhook(
   }
 
   const { github } = deps;
+  const look = (rowId: string, keys: Set<string>) => joined([rowId, ...keys].join(" "), () => advance(db, github, rowId, keys));
   if (report.kind === "pr" && input.event === "issue_comment" && isBot(text(payload.comment?.user?.login) ?? "")) {
     (deps.later ?? later)(`${report.repo}#${report.pr}`, async () => {
-      for (const [rowId, keys] of await stepsFor(db, report)) await advance(db, github, rowId, keys);
+      for (const [rowId, keys] of await stepsFor(db, report)) await look(rowId, keys);
     });
   }
 
   const outcome: Record<string, Advance> = {};
-  for (const [rowId, keys] of rows) outcome[rowId] = await advance(db, github, rowId, keys);
-  // If GitHub could not be read, say so with a failing status: GitHub then shows the delivery as failed and can send it again.
+  for (const [rowId, keys] of rows) outcome[rowId] = await look(rowId, keys);
+  // If GitHub could not be read, say so with a failing status: GitHub then shows the delivery as failed. It is read again
+  // by itself where that can help (`unread` in chain.ts), so nobody has to send it again.
   const failed = Object.values(outcome).some((result) => result.errors.length > 0);
   return { status: failed ? 502 : 200, body: { ok: !failed, rows: outcome } };
 }

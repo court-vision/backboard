@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 
-import { advance, declareChain, deployMinutes, prName, readChain, startChain, stepsFor, stopChain, watchDeploys } from "../chain";
+import { advance, declareChain, deployMinutes, prName, readChain, startChain, stepsFor, stopChain, watchSteps } from "../chain";
 import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
 import { readRow, setRow } from "../store";
@@ -111,7 +111,7 @@ describe("a deploy that goes silent", () => {
     await start();
     await overdue();
     deploy("success", 5);
-    await watchDeploys(db, gh);
+    await watchSteps(db, gh);
     await moved();
     expect((await step("api")).state).toBe("done");
     expect(gh.merges).toEqual([API, "court-vision/frontend#187"]);
@@ -122,10 +122,10 @@ describe("a deploy that goes silent", () => {
     mergedAgo(20);
     await overdue();
     const before = gh.reads.deployments;
-    await watchDeploys(db, gh);
+    await watchSteps(db, gh);
     await moved();
     expect((await step("api")).state).toBe("stuck");
-    await watchDeploys(db, gh);
+    await watchSteps(db, gh);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(gh.reads.deployments).toBe(before + 1);
   });
@@ -134,7 +134,7 @@ describe("a deploy that goes silent", () => {
     await start();
     await overdue();
     gh.down = true;
-    await watchDeploys(db, gh);
+    await watchSteps(db, gh);
     await moved();
     expect((await step("api")).state).toBe("stuck");
     expect((await onYou())[1]).toContain("GitHub could not be read");
@@ -151,7 +151,7 @@ describe("a deploy that goes silent", () => {
     await start();
     await overdue();
     const before = { ...gh.reads };
-    await watchDeploys(db, gh);
+    await watchSteps(db, gh);
     await db.query(`update chain_steps set due_at = now() + interval '10 minutes' where key = 'api'`);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(gh.reads).toEqual(before);

@@ -1,5 +1,6 @@
 import type { CiFacts, Deployment, FailedRun, Review } from "./checks";
 import type { CiCheck, PullAbout, Reaction, Thread } from "./facts";
+import { GitHubMemory, sharedMemory, type Door } from "./github-memory";
 import { signedAs, type AppRun } from "./reviews";
 
 /**
@@ -55,8 +56,32 @@ export interface GitHub {
   runAgain(repo: string, id: number): Promise<RunAgainResult>;
 }
 
-/** GitHub could not be read: the network, a bad token, or its own failure. */
-export class GitHubError extends Error {}
+/**
+ * GitHub could not be read: the network, a bad token, or its own failure.
+ * `passes` is true when that can be over in a while with nobody doing anything,
+ * so that asking again is worth it.
+ */
+export class GitHubError extends Error {
+  constructor(
+    message: string,
+    readonly passes = false,
+  ) {
+    super(message);
+  }
+}
+
+export const LIMIT_WORDS = "GitHub takes no more requests";
+
+/** GitHub was asked for more than it allows. It did nothing of what was asked. */
+export class GitHubLimit extends GitHubError {
+  constructor(
+    words: string,
+    /** When it takes requests again, in milliseconds. null when it did not say. */
+    readonly until: number | null,
+  ) {
+    super(words, true);
+  }
+}
 
 type Env = Record<string, string | undefined>;
 
@@ -77,6 +102,10 @@ const INSIDERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const SUITE_FAILED = new Set(["failure", "startup_failure", "timed_out"]);
 // How long to wait before the one second try of a merge GitHub refused because the base branch had just moved.
 const BASE_MOVED_WAIT_MS = 2_000;
+// How long nothing is sent after GitHub refused for its limit and did not say until when. It asks for a minute at least.
+const SHUT_MS = 60_000;
+// GitHub's clock and this one can differ a little, and a moment too early is refused again.
+const SHUT_MARGIN_MS = 5_000;
 
 type CheckRun = {
   id?: number;
@@ -92,6 +121,20 @@ type CheckRun = {
   /** The open ones it is about, by its commit or its branch. */
   pull_requests?: { number: number }[] | null;
 };
+/** The same with nothing else in it. GitHub sends some four kilobytes for each. */
+const checkRun = (run: CheckRun): CheckRun => ({
+  id: run.id,
+  name: run.name,
+  status: run.status,
+  started_at: run.started_at,
+  conclusion: run.conclusion,
+  html_url: run.html_url,
+  details_url: run.details_url,
+  check_suite: run.check_suite && { id: run.check_suite.id },
+  app: run.app && { slug: run.app.slug },
+  output: run.output && { title: run.output.title },
+  pull_requests: run.pull_requests?.map((pull) => ({ number: pull.number })),
+});
 type CheckSuite = {
   id: number;
   status: string | null;
@@ -119,20 +162,102 @@ export function graphqlUrl(api: string): string {
   return /\/api\/v3$/i.test(base) ? base.replace(/\/v3$/i, "/graphql") : `${base}/graphql`;
 }
 
-/** The GitHub REST and GraphQL client the running app uses. */
+function toPull(said: unknown): Pull {
+  const body = said as {
+    state: string;
+    merged?: boolean;
+    draft?: boolean;
+    mergeable?: boolean | null;
+    head: { sha: string; ref?: string };
+    merge_commit_sha?: string | null;
+    title?: string | null;
+    body?: string | null;
+    user?: { login?: string } | null;
+    base?: { ref?: string } | null;
+    created_at?: string | null;
+    merged_at?: string | null;
+    additions?: number;
+    deletions?: number;
+    changed_files?: number;
+    commits?: number;
+    requested_reviewers?: { login?: string; type?: string }[] | null;
+    requested_teams?: { name?: string }[] | null;
+  };
+  const merged = body.merged === true;
+  return {
+    state: body.state === "open" ? "open" : "closed",
+    merged,
+    draft: body.draft === true,
+    mergeable: body.mergeable ?? null,
+    headSha: body.head.sha,
+    // Before a merge this field holds a trial merge commit, which is not the one that lands.
+    mergeSha: merged ? (body.merge_commit_sha ?? null) : null,
+    title: typeof body.title === "string" ? body.title : "",
+    body: typeof body.body === "string" ? body.body : "",
+    about: {
+      author: text(body.user?.login),
+      branch: text(body.head.ref),
+      base: text(body.base?.ref),
+      openedAt: text(body.created_at),
+      mergedAt: text(body.merged_at),
+      additions: count(body.additions),
+      deletions: count(body.deletions),
+      files: count(body.changed_files),
+      commits: count(body.commits),
+    },
+    asked: [...(body.requested_reviewers ?? []).map((user) => text(user.login)), ...(body.requested_teams ?? []).map((team) => text(team.name))].filter(
+      (name) => name !== null,
+    ),
+    askedBots: (body.requested_reviewers ?? [])
+      .filter((user) => user.type === "Bot")
+      .map((user) => text(user.login))
+      .filter((name) => name !== null),
+  };
+}
+
+type Answer = { status: number; ok: boolean; mark: string | null; body: unknown };
+
+const saidWhy = (body: unknown): string => {
+  const { message, errors } = (body ?? {}) as { message?: unknown; errors?: { message?: unknown }[] };
+  return text(message) ?? (Array.isArray(errors) ? text(errors[0]?.message) : null) ?? "";
+};
+
+/** Whether an answer says that GitHub was asked for more than it allows. GraphQL can say so in an answer that is otherwise fine. */
+function overLimit(response: Response, body: unknown): boolean {
+  if (response.status === 429) return true;
+  if (response.status === 403) return response.headers.has("retry-after") || /rate limit/i.test(saidWhy(body));
+  const { errors } = (body ?? {}) as { errors?: { type?: unknown; message?: unknown }[] };
+  return Array.isArray(errors) && errors.some((error) => /^RATE_LIMIT/i.test(String(error.type)) || /rate limit/i.test(String(error.message)));
+}
+
+/** When GitHub says it takes requests again, in milliseconds, or null when it does not say. */
+function opensAt({ headers }: Response): number | null {
+  const after = Number(headers.get("retry-after") ?? Number.NaN);
+  if (Number.isFinite(after)) return Date.now() + after * 1_000 + SHUT_MARGIN_MS;
+  const reset = Number(headers.get("x-ratelimit-reset") ?? Number.NaN);
+  return headers.get("x-ratelimit-remaining") === "0" && Number.isFinite(reset) ? reset * 1_000 + SHUT_MARGIN_MS : null;
+}
+
+/** The GitHub REST and GraphQL client the running app uses. `memory` is what it knows from the requests before. */
 export function githubClient(
   token: string,
-  options: { api?: string; fetchImpl?: typeof fetch; baseMovedWaitMs?: number } = {},
+  options: { api?: string; fetchImpl?: typeof fetch; baseMovedWaitMs?: number; memory?: GitHubMemory } = {},
 ): GitHub {
   const api = (options.api ?? "https://api.github.com").replace(/\/+$/, "");
   const graphql = graphqlUrl(api);
   const fetchImpl = options.fetchImpl ?? fetch;
   const baseMovedWaitMs = options.baseMovedWaitMs ?? BASE_MOVED_WAIT_MS;
+  const memory = options.memory ?? new GitHubMemory();
 
-  /** `path` is a REST path under `api`, or a whole address. */
-  async function send(path: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+  /** `path` is a REST path under `api`, or a whole address. With `mark`, GitHub answers 304 when what it said under that mark still holds. */
+  async function send(path: string, init: { method?: string; body?: unknown; mark?: string } = {}): Promise<Answer> {
+    const door: Door = path === graphql ? "graphql" : "rest";
+    const shut = memory.shutFor(door);
+    if (shut) throw new GitHubLimit(shut.words, shut.until);
+    let response: Response;
+    let body: unknown;
     try {
-      return await fetchImpl(path.startsWith("/") ? `${api}${path}` : path, {
+      response = await fetchImpl(path.startsWith("/") ? `${api}${path}` : path, {
         method: init.method ?? "GET",
         headers: {
           accept: "application/vnd.github+json",
@@ -140,33 +265,69 @@ export function githubClient(
           "user-agent": "backboard",
           "x-github-api-version": "2022-11-28",
           ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+          ...(init.mark === undefined ? {} : { "if-none-match": init.mark }),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         cache: "no-store",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
+      // The time counts for the body too. One that breaks off is no answer, and one that is no JSON says nothing.
+      const sent = await response.text();
+      try {
+        body = JSON.parse(sent);
+      } catch {
+        body = null;
+      }
     } catch (error) {
-      throw new GitHubError(`GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`);
+      throw new GitHubError(`GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`, true);
     }
+    if (overLimit(response, body)) {
+      const until = opensAt(response);
+      const words = `${LIMIT_WORDS} ${until === null ? "for a while" : `until ${new Date(until).toISOString()}`}: its limit is used up`;
+      memory.shutUntil(door, { until: until ?? Date.now() + SHUT_MS, words });
+      console.warn(`backboard: ${words}. It said: ${saidWhy(body)}`);
+      throw new GitHubLimit(words, until);
+    }
+    return { status: response.status, ok: response.ok, mark: response.headers.get("etag"), body };
   }
 
-  async function message(response: Response): Promise<string> {
-    const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
-    return typeof body?.message === "string" && body.message ? body.message : `HTTP ${response.status}`;
+  const why = (answer: Answer) => saidWhy(answer.body) || `HTTP ${answer.status}`;
+  /** The error for an answer that is a no. What went wrong at GitHub passes; what it has against the request does not. */
+  const no = (answer: Answer, what: string) => new GitHubError(`GitHub answered ${answer.status} ${what}: ${why(answer)}`, answer.status >= 500);
+
+  /**
+   * What `keep` takes out of GitHub's answer at `path`, or null when GitHub has
+   * nothing there. It is kept with GitHub's mark and handed out again while the
+   * mark holds, so `keep` is the same for everyone who reads that path, and
+   * takes no more than is used.
+   */
+  async function find<T extends object>(path: string, keep: (body: unknown) => T): Promise<T | null> {
+    const before = memory.at(path);
+    const answer = await send(path, { mark: before?.mark });
+    if (answer.status === 304 && before) {
+      memory.keep(path, before.mark, before.said);
+      return before.said as T;
+    }
+    if (answer.status === 404) return null;
+    // An answer with nothing in it was cut off on the way.
+    if (!answer.ok || answer.body === null) throw answer.ok ? new GitHubError(`GitHub's answer for ${path} could not be read`, true) : no(answer, `for ${path}`);
+    const said = keep(answer.body);
+    memory.keep(path, answer.mark, said);
+    return said;
   }
 
-  async function get<T>(path: string): Promise<T> {
-    const response = await send(path);
-    if (!response.ok) throw new GitHubError(`GitHub answered ${response.status} for ${path}: ${await message(response)}`);
-    return (await response.json()) as T;
+  async function get<T extends object>(path: string, keep: (body: unknown) => T): Promise<T> {
+    const said = await find(path, keep);
+    if (said === null) throw new GitHubError(`GitHub answered 404 for ${path}: Not Found`);
+    return said;
   }
 
-  /** Every page of a list. `pick` takes the list out of an answer that wraps it. */
-  async function all<T>(path: string, pick: (body: unknown) => T[] = (body) => body as T[]): Promise<T[]> {
+  /** Every page of a list. `keep` gives what is used of each entry, one for one. */
+  async function all<T>(path: string, keep: (body: unknown) => T[]): Promise<T[]> {
     const out: T[] = [];
     const joiner = path.includes("?") ? "&" : "?";
     for (let page = 1; page <= MAX_PAGES; page += 1) {
-      const items = pick(await get<unknown>(`${path}${joiner}per_page=${PAGE}&page=${page}`));
+      const items = await get(`${path}${joiner}per_page=${PAGE}&page=${page}`, keep);
       out.push(...items);
       if (items.length < PAGE) return out;
     }
@@ -176,79 +337,30 @@ export function githubClient(
 
   const repoPath = (repo: string) => `/repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
 
+  const checkRuns = (repo: string, sha: string) =>
+    all(`${repoPath(repo)}/commits/${encodeURIComponent(sha)}/check-runs?filter=latest`, (body) => (body as { check_runs: CheckRun[] }).check_runs.map(checkRun));
+
   /** Whether somebody can write to a repository. GitHub answers "write" for its Maintain role too, and "read" for Triage. */
   async function canWrite(repo: string, login: string): Promise<boolean> {
-    const path = `${repoPath(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
-    const response = await send(path);
-    if (response.status === 404) return false;
-    if (!response.ok) throw new GitHubError(`GitHub answered ${response.status} for ${path}: ${await message(response)}`);
-    const { permission } = (await response.json()) as { permission?: string };
-    return permission === "admin" || permission === "write";
+    const found = await find(`${repoPath(repo)}/collaborators/${encodeURIComponent(login)}/permission`, (body) => ({ permission: (body as { permission?: string }).permission }));
+    return found?.permission === "admin" || found?.permission === "write";
   }
 
   return {
-    async pull(repo, pr) {
-      const response = await send(`${repoPath(repo)}/pulls/${pr}`);
-      if (response.status === 404) return null;
-      if (!response.ok) throw new GitHubError(`GitHub answered ${response.status} for ${repo}#${pr}: ${await message(response)}`);
-      const body = (await response.json()) as {
-        state: string;
-        merged?: boolean;
-        draft?: boolean;
-        mergeable?: boolean | null;
-        head: { sha: string; ref?: string };
-        merge_commit_sha?: string | null;
-        title?: string | null;
-        body?: string | null;
-        user?: { login?: string } | null;
-        base?: { ref?: string } | null;
-        created_at?: string | null;
-        merged_at?: string | null;
-        additions?: number;
-        deletions?: number;
-        changed_files?: number;
-        commits?: number;
-        requested_reviewers?: { login?: string; type?: string }[] | null;
-        requested_teams?: { name?: string }[] | null;
-      };
-      const merged = body.merged === true;
-      return {
-        state: body.state === "open" ? "open" : "closed",
-        merged,
-        draft: body.draft === true,
-        mergeable: body.mergeable ?? null,
-        headSha: body.head.sha,
-        // Before a merge this field holds a trial merge commit, which is not the one that lands.
-        mergeSha: merged ? (body.merge_commit_sha ?? null) : null,
-        title: typeof body.title === "string" ? body.title : "",
-        body: typeof body.body === "string" ? body.body : "",
-        about: {
-          author: text(body.user?.login),
-          branch: text(body.head.ref),
-          base: text(body.base?.ref),
-          openedAt: text(body.created_at),
-          mergedAt: text(body.merged_at),
-          additions: count(body.additions),
-          deletions: count(body.deletions),
-          files: count(body.changed_files),
-          commits: count(body.commits),
-        },
-        asked: [...(body.requested_reviewers ?? []).map((user) => text(user.login)), ...(body.requested_teams ?? []).map((team) => text(team.name))].filter(
-          (name) => name !== null,
-        ),
-        askedBots: (body.requested_reviewers ?? [])
-          .filter((user) => user.type === "Bot")
-          .map((user) => text(user.login))
-          .filter((name) => name !== null),
-      };
+    pull(repo, pr) {
+      return find(`${repoPath(repo)}/pulls/${pr}`, toPull);
     },
 
     async ci(repo, sha) {
-      const ref = encodeURIComponent(sha);
+      const commit = `${repoPath(repo)}/commits/${encodeURIComponent(sha)}`;
       const [runs, combined, suites] = await Promise.all([
-        all<CheckRun>(`${repoPath(repo)}/commits/${ref}/check-runs?filter=latest`, (body) => (body as { check_runs: CheckRun[] }).check_runs),
-        all<Status>(`${repoPath(repo)}/commits/${ref}/status`, (body) => (body as { statuses: Status[] }).statuses),
-        all<CheckSuite>(`${repoPath(repo)}/commits/${ref}/check-suites`, (body) => (body as { check_suites: CheckSuite[] }).check_suites),
+        checkRuns(repo, sha),
+        all(`${commit}/status`, (body) => (body as { statuses: Status[] }).statuses.map(({ context, state, target_url }): Status => ({ context, state, target_url }))),
+        all(`${commit}/check-suites`, (body) =>
+          (body as { check_suites: CheckSuite[] }).check_suites.map(
+            ({ id, status, conclusion, latest_check_runs_count, app }): CheckSuite => ({ id, status, conclusion, latest_check_runs_count, app: app && { slug: app.slug, name: app.name } }),
+          ),
+        ),
       ]);
       const checks: CiCheck[] = [];
       const failedRuns: FailedRun[] = [];
@@ -298,18 +410,21 @@ export function githubClient(
     },
 
     async reviews(repo, pr) {
-      const list = await all<{ user: { login: string } | null; state: string; submitted_at?: string; commit_id?: string | null; body?: string | null; author_association?: string }>(
-        `${repoPath(repo)}/pulls/${pr}/reviews`,
+      type Sent = { user: { login: string } | null; state: string; submitted_at?: string; commit_id?: string | null; body?: string | null; author_association?: string };
+      const list = await all(`${repoPath(repo)}/pulls/${pr}/reviews`, (body) =>
+        (body as Sent[]).map((review) =>
+          review.user && review.state !== "PENDING"
+            ? {
+                login: review.user.login,
+                state: review.state,
+                at: review.submitted_at,
+                sha: text(review.commit_id),
+                signed: INSIDERS.has(review.author_association ?? "") ? signedAs(review.body ?? "") : null,
+              }
+            : null,
+        ),
       );
-      const found = list
-        .filter((review) => review.user && review.state !== "PENDING")
-        .map((review) => ({
-          login: review.user!.login,
-          state: review.state,
-          at: review.submitted_at,
-          sha: text(review.commit_id),
-          signed: INSIDERS.has(review.author_association ?? "") ? signedAs(review.body ?? "") : null,
-        }));
+      const found = list.filter((review) => review !== null);
       // A member of the organization may only be able to read, so whether a sender can write is asked, once each.
       const senders = [...new Set(found.flatMap((review) => (review.signed ? [review.login] : [])))];
       const writers = new Map(await Promise.all(senders.map(async (login): Promise<[string, boolean]> => [login, await canWrite(repo, login)])));
@@ -317,12 +432,11 @@ export function githubClient(
     },
 
     async commits(repo, pr) {
-      return (await all<{ sha: string }>(`${repoPath(repo)}/pulls/${pr}/commits`)).map((commit) => commit.sha);
+      return all(`${repoPath(repo)}/pulls/${pr}/commits`, (body) => (body as { sha: string }[]).map((commit) => commit.sha));
     },
 
     async appRuns(repo, sha) {
-      const runs = await all<CheckRun>(`${repoPath(repo)}/commits/${encodeURIComponent(sha)}/check-runs?filter=latest`, (body) => (body as { check_runs: CheckRun[] }).check_runs);
-      return runs.flatMap((run) =>
+      return (await checkRuns(repo, sha)).flatMap((run) =>
         run.status === "completed" && run.app?.slug && run.app.slug !== "github-actions"
           ? [{ app: run.app.slug, conclusion: run.conclusion ?? "", title: text(run.output?.title), prs: (run.pull_requests ?? []).map((pull) => pull.number) }]
           : [],
@@ -330,13 +444,15 @@ export function githubClient(
     },
 
     async commenters(repo, pr) {
-      const list = await all<{ user: { login: string } | null }>(`${repoPath(repo)}/issues/${pr}/comments`);
-      return [...new Set(list.flatMap((comment) => (comment.user ? [comment.user.login] : [])))];
+      const list = await all(`${repoPath(repo)}/issues/${pr}/comments`, (body) => (body as { user: { login: string } | null }[]).map((comment) => comment.user?.login ?? null));
+      return [...new Set(list)].filter((login) => login !== null);
     },
 
     async reactions(repo, pr) {
-      const list = await all<{ user: { login: string } | null; content: string; created_at: string }>(`${repoPath(repo)}/issues/${pr}/reactions`);
-      return list.flatMap((one) => (one.user ? [{ login: one.user.login, content: one.content, at: one.created_at }] : []));
+      const list = await all(`${repoPath(repo)}/issues/${pr}/reactions`, (body) =>
+        (body as { user: { login: string } | null; content: string; created_at: string }[]).map((one) => (one.user ? { login: one.user.login, content: one.content, at: one.created_at } : null)),
+      );
+      return list.filter((one) => one !== null);
     },
 
     async threads(repo, pr) {
@@ -345,7 +461,7 @@ export function githubClient(
       const found: Thread[] = [];
       let cursor: string | null = null;
       for (let page = 0; page < MAX_PAGES; page += 1) {
-        const response = await send(graphql, {
+        const answer = await send(graphql, {
           method: "POST",
           body: {
             query: `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -361,8 +477,8 @@ export function githubClient(
             variables: { owner, name, number: pr, cursor },
           },
         });
-        if (!response.ok) throw new GitHubError(`GitHub answered ${response.status} for the review threads of ${repo}#${pr}: ${await message(response)}`);
-        const body = (await response.json()) as {
+        if (!answer.ok) throw no(answer, `for the review threads of ${repo}#${pr}`);
+        const body = (answer.body ?? {}) as {
           errors?: { message: string }[];
           data?: {
             repository: {
@@ -394,13 +510,17 @@ export function githubClient(
     },
 
     async deployments(repo, sha) {
-      const list = await all<{ id: number; environment: string; created_at?: string }>(
-        `${repoPath(repo)}/deployments?sha=${encodeURIComponent(sha)}`,
+      type Sent = { id: number; environment: string; created_at?: string };
+      type Said = { state: string; created_at?: string };
+      const list = await all(`${repoPath(repo)}/deployments?sha=${encodeURIComponent(sha)}`, (body) =>
+        (body as Sent[]).map(({ id, environment, created_at }): Sent => ({ id, environment, created_at })),
       );
       return Promise.all(
         list.map(async (deployment) => {
           // Statuses come newest first, so the first one is where the deployment stands.
-          const [newest] = await get<{ state: string; created_at?: string }[]>(`${repoPath(repo)}/deployments/${deployment.id}/statuses?per_page=1`);
+          const [newest] = await get(`${repoPath(repo)}/deployments/${deployment.id}/statuses?per_page=1`, (body) =>
+            (body as Said[]).map(({ state, created_at }): Said => ({ state, created_at })),
+          );
           return { environment: deployment.environment, state: newest?.state ?? "pending", at: deployment.created_at, saidAt: newest?.created_at };
         }),
       );
@@ -408,21 +528,22 @@ export function githubClient(
 
     async merge(repo, pr, input) {
       const once = async (): Promise<MergeResult & { status?: number }> => {
-        const response = await send(`${repoPath(repo)}/pulls/${pr}/merge`, {
+        const answer = await send(`${repoPath(repo)}/pulls/${pr}/merge`, {
           method: "PUT",
           // `sha` makes GitHub refuse if the branch moved since its checks were read.
           body: { sha: input.sha, merge_method: input.method },
         });
-        if (response.ok) {
-          const body = (await response.json()) as { sha?: string; merged?: boolean; message?: string };
+        if (answer.ok) {
+          if (answer.body === null) throw new GitHubError(`GitHub's answer to the merge of ${repo}#${pr} could not be read`, true);
+          const body = answer.body as { sha?: string; merged?: boolean; message?: string };
           if (body.merged && body.sha) return { ok: true, sha: body.sha };
           return { ok: false, message: body.message ?? "GitHub did not say why" };
         }
         // 405 not mergeable, 409 the head moved, 403 or 404 not allowed: all are GitHub saying no.
-        if ([403, 404, 405, 409, 422].includes(response.status)) {
-          return { ok: false, message: await message(response), status: response.status };
+        if ([403, 404, 405, 409, 422].includes(answer.status)) {
+          return { ok: false, message: why(answer), status: answer.status };
         }
-        throw new GitHubError(`GitHub answered ${response.status} to the merge of ${repo}#${pr}: ${await message(response)}`);
+        throw no(answer, `to the merge of ${repo}#${pr}`);
       };
       let result = await once();
       // Two steps into the same branch can merge seconds apart. GitHub then refuses the second while it
@@ -436,10 +557,10 @@ export function githubClient(
 
     async runAgain(repo, id) {
       // A job of GitHub Actions and its check run have the same number.
-      const response = await send(`${repoPath(repo)}/actions/jobs/${id}/rerun`, { method: "POST" });
-      if (response.ok) return { ok: true };
-      if ([403, 404, 409, 422].includes(response.status)) return { ok: false, message: await message(response) };
-      throw new GitHubError(`GitHub answered ${response.status} to running job ${id} of ${repo} again: ${await message(response)}`);
+      const answer = await send(`${repoPath(repo)}/actions/jobs/${id}/rerun`, { method: "POST" });
+      if (answer.ok) return { ok: true };
+      if ([403, 404, 409, 422].includes(answer.status)) return { ok: false, message: why(answer) };
+      throw no(answer, `to running job ${id} of ${repo} again`);
     },
   };
 }
@@ -447,5 +568,5 @@ export function githubClient(
 /** The client for the running app, or null when no token is set. */
 export function githubFromEnv(env: Env = process.env): GitHub | null {
   const token = githubToken(env);
-  return token ? githubClient(token, { api: env.BACKBOARD_GITHUB_API?.trim() || undefined }) : null;
+  return token ? githubClient(token, { api: env.BACKBOARD_GITHUB_API?.trim() || undefined, memory: sharedMemory() }) : null;
 }

@@ -355,6 +355,7 @@ describe("the connector", () => {
       expect(again.isError).toBe(false);
       expect(again.text).toContain("GitHub could not be read for every step, and those are left as they were (a new step shows as not read): court-vision/docs#14:");
       expect(again.text).toContain("  1. rule-again: court-vision/docs#14 [pending]");
+      expect(again.text).toMatch(/\n     may be behind: GitHub could not be read since 20\S+\. Backboard reads it again by itself at 20\S+/);
     } finally {
       github = null;
       await call("chain", { row: "tool", steps: [] });

@@ -84,21 +84,41 @@ happened (a webhook), Backboard reads the facts for the steps that report is abo
 became ready, and writes where each step stands in Postgres. A restart loses nothing. The
 **Check again** button does the same read by hand.
 
-**A deploy that goes silent** is the one thing no report tells of: the report got lost, or the deploy
-hangs. So a merged step has a time by which its deploy should have been heard of, 15 minutes after the
+Two things no report tells of: a deploy that goes silent, and that GitHub can be read again after it could
+not be. For both, a step is given a time at which GitHub is asked once more.
+
+**A deploy that goes silent**: its report got lost, or the deploy hangs. So a merged step has a time by which its deploy should have been heard of, 15 minutes after the
 last thing GitHub was told of it (or after the merge, when it was told nothing). Then Backboard asks
-GitHub once (`watchDeploys` in `src/lib/chain.ts`):
+GitHub once (`watchSteps` in `src/lib/chain.ts`):
 
 - The deploy finished and its report got lost: the step is done and the chain goes on.
 - GitHub has something newer, such as a redeploy that began since: the 15 minutes count from that.
 - GitHub has nothing new, or cannot be read: the step is stuck. The screen says "Merged, deploy stuck",
-  and a started chain puts a line in what is on the owner. GitHub is not asked again. If the deploy
-  reports after all, the step moves on by itself and the line goes away.
+  and a started chain puts a line in what is on the owner. GitHub is not asked about that deploy again. If
+  it reports after all, the step moves on by itself and the line goes away.
 
-Each wait is one timer. Its time is kept with the step, so a process that starts sets the timers again
+**When GitHub could not be read**, the report that had it read is gone, and the next one may never come. So
+the step says since when it may be behind, and when GitHub is asked again (`unread` on the step, `unreadBy`
+in `src/lib/chain.ts`):
+
+- Its limit on requests is used up: at the time GitHub gives. Until then nothing is sent, a deploy is not
+  called stuck, and a merge it refused for that has not failed. It is made when GitHub takes requests again.
+- It did not answer, or failed itself: after a minute, then each time after it has been away for twice as
+  long, up to an hour later.
+- It turned the token away, or refused for another reason: not at all, since somebody has to do something first.
+
+Each of these is one timer. Its time is kept with the step, so a process that starts sets the timers again
 (`src/instrumentation.ts`). If the database is away when a timer goes off, the look is tried again after
 30 seconds, then after twice as long each time. Set `BACKBOARD_DEPLOY_MINUTES` where a healthy deploy can be silent for
 longer than 15 minutes.
+
+**GitHub's limit** is 5,000 requests in an hour for a person, counted over everything that acts as that
+person: Backboard's token, and any other token or app of theirs. A step takes ten requests or more to read, and
+a busy hour brings a thousand reports. Two things keep Backboard far below it:
+
+- It sends along the mark (ETag) of what GitHub last said at each address, and GitHub does not count the
+  answer "not changed". So a read costs what changed since the last one (`src/lib/github-memory.ts`).
+- Reports that come in while their step is being read share one more read after it (`src/lib/joined.ts`).
 
 A review bot that is still at work can open a thread any moment, so `threads` waits for it, in yellow,
 and is red only for threads that are open. No bot is named in the code or set up anywhere: one counts
@@ -612,7 +632,7 @@ The merge chain needs two more things. Without them a chain is stored and shown,
      Pull request reviews, Pull request review threads, Statuses
 
    A report whose signature does not match the secret is turned away. Without a webhook the chain
-   still works, and moves only when someone presses **Check again** or a deploy's time is up.
+   still works, and moves only when someone presses **Check again** or a step's time to be looked at has come.
 
 `.env.example` lists every variable.
 
@@ -650,6 +670,8 @@ bun run build
 | `src/lib/chain-map.ts` | Every chain as one graph: which are drawn, the lines between them, and where each goes. |
 | `src/lib/facts.ts` | What the screen says of a pull request beside its checks: its size, its CI, its reviewers. |
 | `src/lib/github.ts` | The GitHub API calls the chain makes. |
+| `src/lib/github-memory.ts` | What the client keeps between requests: what GitHub last said at each address, and until when it takes no more requests. |
+| `src/lib/joined.ts` | One more read for all the reports that come in while a step is being read. |
 | `src/lib/live.ts`, `src/app/api/live` | Tells the open screens that a chain moved, or that a row or a doc was written. |
 | `src/lib/pull-card.ts`, `src/app/api/pull` | What the card over a link to a pull request says. |
 | `src/lib/pull-names.ts` | The pull requests a doc names in plain text, which the screen makes links of. |
@@ -663,7 +685,7 @@ bun run build
 | `src/lib/prefs.ts` | How the owner left the screen laid out, kept in cookies: the list's width, whether it is hidden, its order, the sections he opened, the rows he collapsed. |
 | `src/lib/body.ts` | Reading what a request sends, up to a limit. |
 | `src/lib/webhook.ts`, `src/app/api/github/webhook` | GitHub's reports: the signature check, and which steps a report is about. |
-| `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, and when a deploy has been silent for too long. |
+| `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, when a deploy has been silent for too long, and when GitHub can be read again. |
 | `src/instrumentation.ts` | What runs when the server starts: it sets the timers for unfinished deploys again. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
 | `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |

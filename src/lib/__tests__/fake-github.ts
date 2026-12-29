@@ -1,6 +1,6 @@
 import type { CiFacts, Deployment, FailedRun, Review } from "../checks";
 import type { PullAbout, Reaction, Thread } from "../facts";
-import { GitHubError, type GitHub, type MergeResult, type Pull, type RunAgainResult } from "../github";
+import { GitHubError, GitHubLimit, type GitHub, type MergeResult, type Pull, type RunAgainResult } from "../github";
 import type { AppRun } from "../reviews";
 
 /** One pull request as the stand-in GitHub holds it. Tests change these fields to say what happened. */
@@ -78,6 +78,12 @@ export class FakeGitHub implements GitHub {
   reads = { pull: 0, ci: 0, reviews: 0, commenters: 0, reactions: 0, threads: 0, commits: 0, appRuns: 0, deployments: 0 };
   /** When true, every read fails the way an outage would. */
   down = false;
+  /** How many times it was asked for anything, in vain or not. */
+  asked = 0;
+  /** Whether what is wrong while it is down can be over by itself. */
+  passes = true;
+  /** While set, GitHub refuses everything for its limit, and says until when (null: it does not say). */
+  limitUntil?: number | null;
   /** The kinds of fact that cannot be read while the rest can. */
   broken = new Set<keyof FakeGitHub["reads"]>();
   /** Runs just before a merge lands, so a test can make something happen in that moment. */
@@ -123,7 +129,9 @@ export class FakeGitHub implements GitHub {
   }
 
   private check(kind?: keyof FakeGitHub["reads"]): void {
-    if (this.down || (kind && this.broken.has(kind))) throw new GitHubError("GitHub could not be reached: it is down in this test");
+    this.asked += 1;
+    if (this.limitUntil !== undefined) throw new GitHubLimit("GitHub takes no more requests", this.limitUntil);
+    if (this.down || (kind && this.broken.has(kind))) throw new GitHubError("GitHub could not be reached: it is down in this test", this.passes);
   }
 
   async pull(repo: string, pr: number): Promise<Pull | null> {

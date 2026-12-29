@@ -105,7 +105,7 @@ A step can also be a wait: something the owner should hold off for before he mer
 - from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
 - why: the reason, in a sentence or two for the owner.
 The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. The screen also draws every chain on one graph, with a line for each wait that names another row's chain, so when a chain goes after another row's, say it with chain and not in the words of an event. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
-Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that, so do not write a line for it in on_you. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that, so do not write a line for it in on_you. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. While GitHub cannot be read, because its limit on requests is used up for one, a step says since when it may be behind and when it is read again. That happens by itself, so do not ask the owner to press Check again for it. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 The opening of a pull request's description
 Under each step the screen shows what the pull request does, and that is the first paragraph of its description on GitHub. The owner reads that paragraph instead of opening the pull request, so open every description with a blurb written for them:
@@ -259,6 +259,9 @@ function chainBlock(chain: Chain | null): string {
     ...reviewLines(step),
     ...step.needs.map((need) => `     needs: the check "${need.check}" needs ${need.step} (${need.why})`),
     `     ready: ${step.ready.join(", ") || "nothing"}; done: ${step.done.join(", ") || "nothing"}${step.method === "merge" ? "" : `; ${step.method} merge`}${step.checkedAt ? `; read from GitHub ${step.checkedAt}` : "; not read from GitHub yet"}`,
+    ...(step.unread && step.state !== "done"
+      ? [`     may be behind: GitHub could not be read since ${step.unread.since}${step.unread.limit ? ", because its limit on requests is used up" : ""}. Backboard reads it again by itself at ${step.unread.again}`]
+      : []),
   ]));
   return [head, ...lines].join("\n");
 }
@@ -764,8 +767,9 @@ const DECLARE_READ_MS = 20_000;
 
 /**
  * Reads GitHub for a chain that was just declared, and says in a line how that
- * went. The chain is declared either way: a read that fails or runs out of
- * time leaves its steps unread, and the owner's Check again reads them later.
+ * went. The chain is declared either way. What GitHub could not be read for is
+ * read again by itself. What this ran out of time for waits for GitHub's next
+ * report, or for the owner's Check again.
  */
 async function readDeclared(db: Db, github: GitHub | null, row: string, budgetMs = DECLARE_READ_MS): Promise<string> {
   if (!github) return "GitHub was not read: BACKBOARD_GITHUB_TOKEN is not set on the server.";

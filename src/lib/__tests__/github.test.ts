@@ -1,13 +1,16 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
-import { githubClient, githubFromEnv, GitHubError, githubToken, graphqlUrl } from "../github";
+import { githubClient, githubFromEnv, GitHubError, GitHubLimit, githubToken, graphqlUrl } from "../github";
+import { GitHubMemory } from "../github-memory";
 
-type Call = { method: string; path: string; body: unknown; auth: string | null };
+type Call = { method: string; path: string; body: unknown; auth: string | null; mark: string | null };
+type Reply = { status?: number; body: unknown; headers?: Record<string, string> };
 
 /** A GitHub API made of canned answers, keyed by "METHOD path". */
 function stub(
-  answers: Record<string, { status?: number; body: unknown } | ((call: Call) => { status?: number; body: unknown })>,
+  answers: Record<string, Reply | ((call: Call) => Reply)>,
   api = "https://api.github.test/",
+  memory = new GitHubMemory(),
 ) {
   const calls: Call[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -17,14 +20,15 @@ function stub(
       path: url.pathname + url.search,
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
       auth: new Headers(init?.headers).get("authorization"),
+      mark: new Headers(init?.headers).get("if-none-match"),
     };
     calls.push(call);
     const found = answers[`${call.method} ${call.path}`];
     if (!found) return new Response(JSON.stringify({ message: "Not Found" }), { status: 404 });
     const answer = typeof found === "function" ? found(call) : found;
-    return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200 });
+    return new Response(answer.status === 304 ? null : JSON.stringify(answer.body), { status: answer.status ?? 200, headers: answer.headers });
   }) as typeof fetch;
-  return { calls, github: githubClient("a-token", { api, fetchImpl, baseMovedWaitMs: 0 }) };
+  return { calls, github: githubClient("a-token", { api, fetchImpl, baseMovedWaitMs: 0, memory }) };
 }
 
 const R = "/repos/court-vision/backend";
@@ -436,5 +440,149 @@ describe("the GitHub client", () => {
       }) as unknown as typeof fetch,
     });
     await expect(offline.pull("court-vision/backend", 226)).rejects.toThrow(/could not be reached/);
+  });
+});
+
+describe("reading what has not changed", () => {
+  const reactions = `GET ${R}/issues/226/reactions?per_page=100&page=1`;
+  const eyes = { user: { login: "reviewer-a[bot]" }, content: "eyes", created_at: "2026-12-29T20:00:00Z" };
+  /** GitHub at one address: it answers 304 to who has the mark of what it says now. */
+  const marked = (now: { mark: string; body: unknown }) => (call: Call) =>
+    call.mark === now.mark ? { status: 304, body: null } : { body: now.body, headers: { etag: now.mark } };
+
+  test("sends GitHub's mark along, and takes a 304 for what was said under it", async () => {
+    const now = { mark: 'W/"a"', body: [eyes] as unknown[] };
+    const { github, calls } = stub({ [reactions]: marked(now) });
+    const first = await github.reactions("court-vision/backend", 226);
+    expect(await github.reactions("court-vision/backend", 226)).toEqual(first);
+    expect(first).toHaveLength(1);
+    Object.assign(now, { mark: 'W/"b"', body: [eyes, { ...eyes, content: "+1" }] });
+    expect(await github.reactions("court-vision/backend", 226)).toHaveLength(2);
+    expect(await github.reactions("court-vision/backend", 226)).toHaveLength(2);
+    // It is asked every time, so what is new is never missed.
+    expect(calls.map((call) => call.mark)).toEqual([null, 'W/"a"', 'W/"a"', 'W/"b"']);
+  });
+
+  test("the client of the next request goes on with what the one before it knew", async () => {
+    const memory = new GitHubMemory();
+    const at = { [reactions]: marked({ mark: '"a"', body: [eyes] }) };
+    await stub(at, undefined, memory).github.reactions("court-vision/backend", 226);
+    const { github, calls } = stub(at, undefined, memory);
+    expect(await github.reactions("court-vision/backend", 226)).toHaveLength(1);
+    expect(calls[0].mark).toBe('"a"');
+  });
+
+  test("a pull request that was read is known again, and one that is gone is gone", async () => {
+    let gone = false;
+    const pull = marked({ mark: '"a"', body: { state: "open", head: { sha: "h1" }, title: "Add the route" } });
+    const { github } = stub({ [`GET ${R}/pulls/226`]: (call) => (gone ? { status: 404, body: { message: "Not Found" } } : pull(call)) });
+    const first = await github.pull("court-vision/backend", 226);
+    expect(await github.pull("court-vision/backend", 226)).toEqual(first);
+    gone = true;
+    expect(await github.pull("court-vision/backend", 226)).toBeNull();
+  });
+
+  test("two who read the same address for different things each get theirs", async () => {
+    const runs = { check_runs: [{ id: 3, name: "Review", status: "completed", conclusion: "failure", app: { slug: "reviewer-a" }, output: { title: "Two problems" }, pull_requests: [{ number: 226 }] }] };
+    const { github } = stub({
+      [`GET ${R}/commits/h1/check-runs?filter=latest&per_page=100&page=1`]: marked({ mark: '"a"', body: runs }),
+      [`GET ${R}/commits/h1/status?per_page=100&page=1`]: { body: { statuses: [] } },
+      [`GET ${R}/commits/h1/check-suites?per_page=100&page=1`]: { body: { check_suites: [] } },
+    });
+    for (let read = 0; read < 2; read += 1) {
+      expect((await github.ci("court-vision/backend", "h1")).failed).toEqual(["Review"]);
+      expect(await github.appRuns("court-vision/backend", "h1")).toEqual([{ app: "reviewer-a", conclusion: "failure", title: "Two problems", prs: [226] }]);
+    }
+  });
+
+  test("what was read longest ago makes room, and an answer with no mark is not kept", () => {
+    const memory = new GitHubMemory(2);
+    memory.keep("a", '"1"', "a");
+    memory.keep("b", '"1"', "b");
+    memory.keep("a", '"1"', "a");
+    memory.keep("c", '"1"', "c");
+    expect(["a", "b", "c"].map((address) => memory.at(address)?.said)).toEqual(["a", undefined, "c"]);
+    memory.keep("a", null, "newer");
+    expect(memory.at("a")).toBeUndefined();
+  });
+});
+
+describe("GitHub's limit on requests", () => {
+  const PULL = `GET ${R}/pulls/226`;
+  const words = "API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID.";
+  const seconds = (fromNow: number) => String(Math.floor(Date.now() / 1_000) + fromNow);
+  const quiet = spyOn(console, "warn").mockImplementation(() => undefined);
+  afterEach(() => quiet.mockClear());
+  const limitOf = async (read: Promise<unknown>): Promise<GitHubLimit> => {
+    const error = await read.then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(GitHubLimit);
+    return error as GitHubLimit;
+  };
+
+  test("once it is used up nothing more is sent until the time GitHub gives", async () => {
+    const memory = new GitHubMemory();
+    const reset = seconds(1_200);
+    const used = { status: 403, body: { message: words }, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": reset } };
+    const { github, calls } = stub({ [PULL]: used, [`PUT ${R}/pulls/226/merge`]: used }, undefined, memory);
+    const error = await limitOf(github.pull("court-vision/backend", 226));
+    expect(error.passes).toBe(true);
+    // A little later than it says, since two clocks are never quite the same.
+    expect(error.until! / 1_000 - Number(reset)).toBe(5);
+    expect(error.message).toBe(`GitHub takes no more requests until ${new Date(error.until!).toISOString()}: its limit is used up`);
+
+    // Neither this client nor the one of the next request asks again, and a merge is not refused but not made.
+    expect((await limitOf(github.merge("court-vision/backend", 226, { sha: "h1", method: "merge" }))).until).toBe(error.until);
+    await limitOf(stub({ [PULL]: used }, undefined, memory).github.pull("court-vision/backend", 226));
+    expect(calls).toHaveLength(1);
+    expect(quiet).toHaveBeenCalledTimes(1);
+
+    memory.shutUntil("rest", { until: Date.now() - 1, words: "" });
+    await limitOf(github.merge("court-vision/backend", 226, { sha: "h1", method: "merge" }));
+    expect(calls).toHaveLength(2);
+  });
+
+  test("too many at once is a limit too, with a number of seconds or with none", async () => {
+    const wait = await limitOf(stub({ [PULL]: { status: 429, body: {}, headers: { "retry-after": "30" } } }).github.pull("court-vision/backend", 226));
+    expect((wait.until! - Date.now()) / 1_000).toBeCloseTo(35, 0);
+    const { github, calls } = stub({ [PULL]: { status: 403, body: { message: "You have exceeded a secondary rate limit." }, headers: { "x-ratelimit-remaining": "4000", "x-ratelimit-reset": seconds(900) } } });
+    expect((await limitOf(github.pull("court-vision/backend", 226))).until).toBeNull();
+    await limitOf(github.pull("court-vision/backend", 226));
+    expect(calls).toHaveLength(1);
+  });
+
+  test("GraphQL has a limit of its own, and says so in an answer that is otherwise fine", async () => {
+    const { github, calls } = stub({
+      "POST /graphql": { body: { errors: [{ type: "RATE_LIMITED", message: words }] }, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": seconds(600) } },
+      [PULL]: { body: { state: "open", head: { sha: "h1" } } },
+    });
+    expect((await limitOf(github.threads("court-vision/backend", 226))).until).toBeGreaterThan(Date.now());
+    await limitOf(github.threads("court-vision/backend", 226));
+    expect(await github.pull("court-vision/backend", 226)).toMatchObject({ headSha: "h1" });
+    expect(calls).toHaveLength(2);
+  });
+
+  test("another refusal is no limit: it does not pass, and GitHub is still asked", async () => {
+    const { github, calls } = stub({ [PULL]: { status: 403, body: { message: "Resource not accessible" }, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": seconds(600) } } });
+    for (let read = 0; read < 2; read += 1) {
+      const error = await github.pull("court-vision/backend", 226).then(() => null, (reason: GitHubError) => reason);
+      expect(error).not.toBeInstanceOf(GitHubLimit);
+      expect(error).toMatchObject({ passes: false });
+    }
+    expect(calls).toHaveLength(2);
+  });
+
+  test("a failure of GitHub's own passes, and so does an answer that breaks off on the way", async () => {
+    const { github } = stub({ [PULL]: { status: 502, body: {} } });
+    await expect(github.pull("court-vision/backend", 226)).rejects.toMatchObject({ passes: true });
+    const breaking = (async () =>
+      new Response(
+        new ReadableStream({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('{"state":')),
+          pull: (controller) => controller.error(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+        }),
+      )) as unknown as typeof fetch;
+    const error = await githubClient("a-token", { fetchImpl: breaking }).pull("court-vision/backend", 226).then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(error).toMatchObject({ passes: true, message: "GitHub could not be reached: The operation was aborted due to timeout" });
   });
 });
