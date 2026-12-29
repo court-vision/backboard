@@ -103,9 +103,11 @@ in `src/lib/chain.ts`):
 
 - Its limit on requests is used up: at the time GitHub gives. Until then nothing is sent, a deploy is not
   called stuck, and a merge it refused for that has not failed. It is made when GitHub takes requests again.
-- It did not answer, or failed itself: after a minute, then each time after it has been away for twice as
-  long, up to an hour later.
+- It did not answer, or failed itself: after a minute, then after twice as long each time, up to an hour.
 - It turned the token away, or refused for another reason: not at all, since somebody has to do something first.
+
+Two reads of one step can overlap. One that began before a report was refused does not clear what the report
+left, since it may not know what the report was about.
 
 Each of these is one timer. Its time is kept with the step, so a process that starts sets the timers again
 (`src/instrumentation.ts`). If the database is away when a timer goes off, the look is tried again after

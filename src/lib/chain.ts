@@ -78,6 +78,10 @@ export type Unread = {
   again: string;
   /** Whether it was asked for more than it allows. */
   limit: boolean;
+  /** When a read of the step last failed. A read that began before then may not know what that one was for. */
+  last: string;
+  /** How long it is left alone after the last failure, in milliseconds. 0 when GitHub named the time itself. */
+  wait: number;
 };
 
 export type Step = {
@@ -172,23 +176,36 @@ const dueFrom = (since: number) => new Date(since + deployMinutes() * 60_000).to
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
+// How long a step is left alone when it is still due right after the chain was looked at, because another call is merging it, say.
+const STILL_DUE_MS = 10_000;
 
 /**
  * What a read that failed leaves on a step, or null when only somebody's doing
  * can mend it, such as a new token. GitHub mostly says until when its limit is
- * used up. Otherwise it is asked again after a minute, and each time after that
- * when it has been away for twice as long, up to an hour later.
+ * used up. Otherwise it is asked again after a minute, and then after twice as
+ * long each time, up to an hour.
  */
 function unreadBy({ unread }: Pick<Step, "unread">, error: GitHubError, now = Date.now()): Unread | null {
   if (!error.passes) return null;
-  // It is asked again soon enough already. The reports that come in until then change nothing.
-  if (unread && Date.parse(unread.again) > now) return unread;
-  const since = unread?.since ?? new Date(now).toISOString();
-  const wait = Math.min(Math.max(now - Date.parse(since), MINUTE_MS), HOUR_MS);
+  const last = new Date(now).toISOString();
+  // It is asked again soon enough already.
+  if (unread && Date.parse(unread.again) > now) return { ...unread, last };
+  const since = unread?.since ?? last;
   const limit = error instanceof GitHubLimit;
-  const until = limit && error.until !== null && error.until > now ? error.until : now + wait;
-  return { since, again: new Date(until).toISOString(), limit };
+  if (limit && error.until !== null && error.until > now) return { since, again: new Date(error.until).toISOString(), limit, last, wait: 0 };
+  const wait = Math.min(Math.max(2 * (unread?.wait ?? 0), MINUTE_MS), HOUR_MS);
+  return { since, again: new Date(now + wait).toISOString(), limit, last, wait };
 }
+
+/** What the screen shows of it. */
+const owed = (unread: Unread | null | undefined) => (unread ? [unread.since, unread.again, unread.limit] : null);
+
+/**
+ * What a read that began at `began` leaves in the column `unread`, when it would
+ * write `next`. If another read has failed since, what that one was for may not
+ * be in this one, so its mark stays and the step is read once more.
+ */
+const unreadSql = (next: string, began: string) => `case when (unread->>'last')::timestamptz >= ${began}::timestamptz then unread else ${next} end`;
 
 type StepRecord = {
   row_id: string;
@@ -844,21 +861,21 @@ export async function readPull(gh: GitHub, name: PrName): Promise<(Said & { pull
  * with the row locked: declared again a moment later, the chain no longer
  * shows that it was done.
  */
-async function save(db: Db, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
+async function save(db: Db, step: Step, seq: number, began: string, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
   const { written, waiting } = await db.tx(async (sql) => {
     if (outcome.state === "done") await sql.query(`select id from rows where id = $1 for update`, [step.rowId]);
-    const written = await writeOutcome(sql, step, seq, outcome, settled, said);
+    const written = await writeOutcome(sql, step, seq, began, outcome, settled, said);
     return { written, waiting: written && outcome.state === "done" ? await chainMayBeDone(sql, step.rowId) : [] };
   });
   if (!written) return false;
   // Most reports change nothing the screen shows (a check that already passed, reported twice).
-  const shown = (one: Outcome, words: Said) => [one.state, one.note, one.checks, one.unread ?? null, words.title, words.summary, words.facts];
+  const shown = (one: Outcome, words: Said) => [one.state, one.note, one.checks, owed(one.unread), words.title, words.summary, words.facts];
   if (step.checkedAt === null || !isDeepStrictEqual(shown(step, step), shown(outcome, said ?? step))) announce(step.rowId);
   for (const rowId of waiting) announce(rowId);
   return true;
 }
 
-async function writeOutcome(sql: Sql, step: Step, seq: number, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
+async function writeOutcome(sql: Sql, step: Step, seq: number, began: string, outcome: Outcome, settled: boolean, said: Said | null): Promise<boolean> {
   const written = await sql.query(
     `update chain_steps
         set state = $3, note = $4, checks = $5::jsonb, head_sha = $6, merge_sha = $7, checked_at = now(),
@@ -866,7 +883,7 @@ async function writeOutcome(sql: Sql, step: Step, seq: number, outcome: Outcome,
             summary = case when $11::boolean then $13 else summary end,
             facts = case when $11::boolean then $14::jsonb else facts end,
             due_at = $15,
-            unread = $16::jsonb,
+            unread = case when $3 = 'done' then null else ${unreadSql("$16::jsonb", "$17")} end,
             seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $8
         and (state <> 'merging' or $9 or checked_at < now() - make_interval(secs => $10))
@@ -888,6 +905,7 @@ async function writeOutcome(sql: Sql, step: Step, seq: number, outcome: Outcome,
       said?.facts ? JSON.stringify(said.facts) : null,
       outcome.dueAt ?? null,
       outcome.unread ? JSON.stringify(outcome.unread) : null,
+      began,
     ],
   );
   return written.length > 0;
@@ -895,21 +913,18 @@ async function writeOutcome(sql: Sql, step: Step, seq: number, outcome: Outcome,
 
 /**
  * Writes on a step whether GitHub is asked again after a read that failed, and
- * leaves the rest of it as it stands. If it was read for another report in the
- * meantime there is nothing to write (its time is compared a little wide, since
- * Postgres keeps it finer than a Date does). `seq` stays, so a read that is
- * still at work can be written.
+ * leaves the rest of it as it stands. `seq` stays, so a read that is still at
+ * work can be written.
  */
-async function markUnread(db: Db, step: Step, unread: Unread | null): Promise<void> {
-  if (isDeepStrictEqual(unread, step.unread)) return;
+async function markUnread(db: Db, step: Step, began: string, unread: Unread | null): Promise<void> {
+  if (!unread && !step.unread) return;
   const written = await db.query(
-    `update chain_steps set unread = $3::jsonb
+    `update chain_steps set unread = ${unreadSql("$3::jsonb", "$6")}
       where row_id = $1 and key = $2 and state <> 'done' and lower(repo) = lower($4) and pr = $5
-        and coalesce(checked_at < $6::timestamptz + interval '2 milliseconds', checked_at is null)
       returning key`,
-    [step.rowId, step.key, unread && JSON.stringify(unread), step.repo, step.pr, step.checkedAt],
+    [step.rowId, step.key, unread && JSON.stringify(unread), step.repo, step.pr, began],
   );
-  if (written.length) announce(step.rowId);
+  if (written.length && !isDeepStrictEqual(owed(unread), owed(step.unread))) announce(step.rowId);
 }
 
 /**
@@ -919,16 +934,16 @@ async function markUnread(db: Db, step: Step, unread: Unread | null): Promise<vo
  * where it was gone by. So two reports arriving together merge once, and a
  * stop pressed a moment ago holds.
  */
-async function claim(sql: Sql, step: Step, waivedAt: string | null): Promise<number | null> {
+async function claim(sql: Sql, step: Step, began: string, waivedAt: string | null): Promise<number | null> {
   const taken = await sql.query<{ seq: number }>(
     `update chain_steps
-        set state = 'merging', checked_at = now(), unread = null, seq = nextval('chain_step_seq')
+        set state = 'merging', checked_at = now(), unread = ${unreadSql("null", "$6")}, seq = nextval('chain_step_seq')
       where row_id = $1 and key = $2 and seq = $3
         and state not in ('merged', 'stuck', 'done')
         and (state <> 'merging' or checked_at < now() - make_interval(secs => $4))
         and exists (select 1 from rows where id = $1 and chain_started_at is not null and ($5::boolean = false or chain_waived_at is not null))
       returning seq`,
-    [step.rowId, step.key, step.seq, MERGE_CLAIM_SECONDS, waivedAt !== null],
+    [step.rowId, step.key, step.seq, MERGE_CLAIM_SECONDS, waivedAt !== null, began],
   );
   if (taken.length === 0) return null;
   announce(step.rowId);
@@ -1004,6 +1019,7 @@ async function runAgain(db: Db, gh: GitHub, step: Step, sha: string, judged: Jud
  * is the chain's.
  */
 async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], steps: Map<string, Standing>, waivedAt: string | null, result: Advance): Promise<{ outcome: Outcome; saved: boolean } | null> {
+  const began = new Date().toISOString();
   let outcome: Outcome;
   let seq = step.seq;
   let settled = false;
@@ -1040,7 +1056,7 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], steps: M
       } else if (waiting) {
         outcome = { ...base, state: "waiting", note: waiting };
       } else {
-        const claimed = await claim(db, step, waivedAt);
+        const claimed = await claim(db, step, began, waivedAt);
         if (claimed === null) {
           // Not started, stopped a moment ago, or another report is merging it right now.
           outcome = { ...base, state: "ready", note: "every check passed" };
@@ -1088,11 +1104,11 @@ async function look(db: Db, gh: GitHub, step: Step, waitsFor: string[], steps: M
     else if (deployDue(step) && !(error instanceof GitHubLimit)) {
       outcome = { ...kept, state: "stuck", note: `Nothing new has come in for ${count(deployMinutes(), "minute")}, and GitHub could not be read: ${error.message}` };
     } else {
-      await markUnread(db, step, unread);
+      await markUnread(db, step, began, unread);
       return null;
     }
   }
-  return { outcome, saved: await save(db, step, seq, outcome, settled, said) };
+  return { outcome, saved: await save(db, step, seq, began, outcome, settled, said) };
 }
 
 /**
@@ -1221,6 +1237,7 @@ const deployDue = (step: Step) => step.state === "merged" && (step.dueAt === nul
 
 /** When GitHub is next asked about a step though it reports nothing, in milliseconds, or null when it is not. */
 function nextLook(step: Step): number | null {
+  if (step.state === "done") return null;
   if (step.unread) return Date.parse(step.unread.again);
   return step.state === "merged" ? (step.dueAt === null ? 0 : Date.parse(step.dueAt)) : null;
 }
@@ -1236,13 +1253,15 @@ function nextLook(step: Step): number | null {
  */
 export async function watchSteps(db: Db, gh: GitHub, rowId: string | null = null): Promise<void> {
   const records = await db.query<StepRecord>(
-    `select * from chain_steps where (state = 'merged' or unread is not null) and ($1::text is null or row_id = $1)`,
+    `select * from chain_steps where state <> 'done' and (state = 'merged' or unread is not null) and ($1::text is null or row_id = $1)`,
     [rowId],
   );
-  for (const step of records.map(toStep)) watch(db, gh, step);
+  // Only a process that starts finds steps that nobody has looked at since their time came.
+  for (const step of records.map(toStep)) watch(db, gh, step, rowId === null ? 0 : STILL_DUE_MS);
 }
 
-function watch(db: Db, gh: GitHub, step: Step): void {
+/** `whenPast` is how long to wait where the time has already come. */
+function watch(db: Db, gh: GitHub, step: Step, whenPast: number): void {
   const { rowId, key } = step;
   const at = nextLook(step);
   if (at === null) return;
@@ -1252,9 +1271,10 @@ function watch(db: Db, gh: GitHub, step: Step): void {
     const due = now ? nextLook(now) : null;
     if (due === null) return;
     if (due <= Date.now()) await advance(db, gh, rowId, new Set([key]));
-    else watch(db, gh, now!);
+    else watch(db, gh, now!, 0);
   };
-  later(`the step ${key} of ${rowId}`, look, at - Date.now());
+  const ms = at - Date.now();
+  later(`the step ${key} of ${rowId}`, look, ms > 0 ? ms : whenPast);
 }
 
 /**
