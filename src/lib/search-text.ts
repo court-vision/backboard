@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { readAsk } from "./asks";
 import { prName, readChains, type Step } from "./chain";
+import { HELD } from "./chain-status";
 import type { Sql } from "./db";
 import { docBlocks, splitDoc, TASK } from "./doc";
 import { countOnYou } from "./on-you";
@@ -70,7 +71,7 @@ function rowPieces(row: TreeRow, steps: Step[], waits: Wait[]): Piece[] {
   const plain = (part: Place["part"], label: string, texts: string[]): Piece[] => texts.map((text, at) => ({ label, text, under: "", place: { part, at } }));
   return [
     ...plain("waiting", "Waiting on", row.waitingOn ? [row.waitingOn] : []),
-    ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary].filter(Boolean).join(" · "))),
+    ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary, HELD.includes(step.state) && step.note].filter(Boolean).join(" · "))),
     ...plain("wait", "Wait in the merge chain", waits.map((wait) => [wait.event, wait.chain?.title, wait.why].filter(Boolean).join(" · "))),
   ];
 }

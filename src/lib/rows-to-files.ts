@@ -33,8 +33,15 @@ const list = (value: unknown): unknown[] => {
 
 const onOneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** The lines a merge chain had put on the owner. They are read off the chain now. */
-const chains = (line: string) => line.startsWith("Merge chain: ");
+/**
+ * A line that was on the owner, as the words of a step. Without a word that says what it asks a step
+ * is not his, and the line was. What a merge chain had put there is read off the chain now.
+ */
+function asHis(line: string): string[] {
+  const words = onOneLine(line);
+  if (words.startsWith("Merge chain: ")) return [];
+  return [readAsk(words).kind ? words : `Decide: ${words}`];
+}
 
 /** The line that would close the code block a doc leaves open at its end, or null when it leaves none open. */
 function neverClosed(lines: string[]): string | null {
@@ -78,9 +85,8 @@ export async function rowsToFiles(sql: Sql): Promise<void> {
        left join (select distinct on (row_id) row_id, version, body from docs order by row_id, version desc) d on d.row_id = r.id`,
   );
   for (const row of rows) {
-    // Without a word that says what it asks, a step is not on him, and this line was.
-    const open = list(row.on_you).map((line) => onOneLine(String(line))).filter((line) => !chains(line)).map((line) => (readAsk(line).kind ? line : `Decide: ${line}`));
-    const ticked = list(row.old_owner_ticked).map((entry) => onOneLine((entry as { line: string }).line)).filter((line) => !chains(line) && !open.includes(line));
+    const open = list(row.on_you).map(String).flatMap(asHis);
+    const ticked = list(row.old_owner_ticked).flatMap((entry) => asHis((entry as { line: string }).line)).filter((line) => !open.includes(line));
     // A thread may have kept a line in its plan too, in the same words. That step then says what the line said.
     const doc = (row.body ?? "").replace(/\r\n?/g, "\n");
     const steps = planSteps(doc);
@@ -106,9 +112,13 @@ export async function rowsToFiles(sql: Sql): Promise<void> {
     const his = hisSteps(file);
 
     // This runs once, and the columns are not read after it. A row that does not come out whole stops it all, and the server from before goes on.
-    const back = readFile(file, null);
-    const whole = isDeepStrictEqual(back, { fields, text: text.trim() ? text.replace(/^\n+/, "") : "" }) && open.every((line) => his.some((step) => onOneLine(step.text) === line));
-    if (!whole) throw new Error(`The row ${row.id} does not come out of its file as it went in.`);
+    const whole = () =>
+      isDeepStrictEqual(readFile(file, null), { fields, text: text.trim() ? text.replace(/^\n+/, "") : "" }) && open.every((line) => his.some((step) => onOneLine(step.text) === line));
+    try {
+      if (!whole()) throw new Error("Something of it is missing.");
+    } catch (cause) {
+      throw new Error(`The row ${row.id} does not come out of its file as it went in: ${(cause as Error).message}`, { cause });
+    }
 
     const { planDone, planTotal } = splitDoc(file);
     await sql.query(

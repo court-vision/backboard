@@ -54,7 +54,7 @@ describe("moving the rows into their files", () => {
 
   test("a step that the plan had already, in a line's own words, is open or ticked as the line was", async () => {
     const { sql, run } = await before();
-    const ticked = ["Press: the switch", "Try: the list", "Ship it"].map((line) => ({ line, at: "2026-12-01T00:00:00Z", by: "wemby" }));
+    const ticked = ["Press: the switch", "Try: the list", "Pick a color"].map((line) => ({ line, at: "2026-12-01T00:00:00Z", by: "wemby" }));
     await sql.query(`insert into rows (id, title, on_you, owner_ticked) values ('desk', 'The desk', $1::jsonb, $2::jsonb)`, [
       JSON.stringify(["Decide: the color", "Try: it twice", "Pick a name"]),
       JSON.stringify(ticked),
@@ -64,9 +64,9 @@ describe("moving the rows into their files", () => {
     ]);
     await run();
     const [{ body }] = await sql.query<{ body: string }>(`select body from docs where version = 2`);
-    // His word is on his own steps only, so what a thread calls "Ship it" is still to do.
+    // A line of his without a word that says what it asks gets one, and a step without one stays the thread's.
     expect(body.split("---\n\n")[1]).toBe(
-      "## Plan\n- [x] Press: the switch\n- [x] Try: the list\n- [ ] Decide: the color\n- [x] Try: it twice\n- [ ] Try: it twice\n- [ ] Pick a name\n- [ ] Ship it\n- [ ] Decide: Pick a name",
+      "## Plan\n- [x] Press: the switch\n- [x] Try: the list\n- [ ] Decide: the color\n- [x] Try: it twice\n- [ ] Try: it twice\n- [ ] Pick a name\n- [ ] Ship it\n- [x] Decide: Pick a color\n- [ ] Decide: Pick a name",
     );
     const [{ asks }] = await sql.query<{ asks: { text: string }[] }>(`select asks from rows`);
     expect(asks.map((step) => step.text)).toEqual(["Decide: the color", "Try: it twice", "Decide: Pick a name"]);
@@ -96,7 +96,7 @@ describe("moving the rows into their files", () => {
   test("a row that would not come out of its file as it went in stops it", async () => {
     const { sql, run } = await before();
     await sql.query(`insert into rows (id, title, thread_url) values ('desk', 'The desk', 'javascript:alert(1)')`);
-    await expect(run()).rejects.toThrow("thread");
+    await expect(run()).rejects.toThrow("The row desk does not come out of its file as it went in: The field thread has to be an http or https URL.");
   });
 
   test("a server from before it cannot write a row or a doc beside it", async () => {

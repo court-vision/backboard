@@ -292,6 +292,10 @@ describe("what the owner saves from the screen", () => {
 
     await move("undo");
     await setField(db, "under", "status", "Done");
+    await makeRow(db, { id: "deeper", title: "Under that", status: "In progress", parentId: "under" });
+    expect((await save(...both)).finished).toBe(false);
+    await move("undo");
+    await setField(db, "deeper", "status", "Done");
     await db.query(`insert into chain_steps (row_id, key, position, repo, pr, state) values ('desk', 'api', 1, 'acme/api', 1, 'pending')`);
     expect((await save(...both)).finished).toBe(false);
     await move("undo");
@@ -368,6 +372,7 @@ describe("what the owner saves from the screen", () => {
     await editFile(db, { row: "desk", new: "A note." });
     await move("done");
     await move("undo");
+    expect((await ownerSaves(db, "desk", 9, 4)).map(({ version }) => version)).toEqual([4, 2]);
     const saves = await ownerSaves(db, "desk", 2);
     expect(saves.map(({ version, undo, by }) => [version, undo, by])).toEqual([[5, true, "wemby (on the screen)"], [4, false, "wemby (on the screen)"]]);
     expect((await ownerSaves(db, "desk", 9)).map(({ version }) => version)).toEqual([5, 4, 2]);

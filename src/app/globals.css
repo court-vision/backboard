@@ -1201,6 +1201,11 @@ a.row.sel:hover {
 .save-s p {
   overflow-wrap: anywhere;
 }
+/* A note that comes back can be long. Its button stays on the screen, and so does what is above the bar. */
+.save-s > div.grow {
+  max-height: 40vh;
+  overflow-y: auto;
+}
 .save-s p + p {
   margin-top: 6px;
 }

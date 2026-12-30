@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { createContext, startTransition, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AskKind } from "@/lib/asks";
-import { asked, countEdits, MAX_NOTE, withEdit, without, wordsOf, type Edit, type Edits, type SaveAnswer } from "@/lib/saving";
+import { asked, countEdits, MAX_NOTE, maybeSaved, withEdit, without, wordsOf, type Edit, type Edits, type SaveAnswer } from "@/lib/saving";
 
 import { Glyph } from "./glyph";
 
@@ -30,6 +30,24 @@ function useSaving(): Saving {
 
 const KEPT = "bb_unsaved";
 
+/** What the tab kept, or null. A browser can refuse to keep anything, and then it is only here until the page is loaded again. */
+function kept(): Edits | null {
+  try {
+    const edits: unknown = JSON.parse(sessionStorage.getItem(KEPT) ?? "null");
+    return edits && typeof edits === "object" ? (edits as Edits) : null;
+  } catch {
+    return null;
+  }
+}
+
+function keep(edits: Edits): void {
+  try {
+    sessionStorage.setItem(KEPT, JSON.stringify(edits));
+  } catch {
+    // It is still on the screen.
+  }
+}
+
 /**
  * Holds what the owner has ticked and written and not saved yet, for the whole tab: he can tick a
  * step in the list of what is on him, open its row to read more, and write his note there. It also
@@ -45,12 +63,12 @@ export function Saving({ children }: { children: React.ReactNode }) {
   const read = useRef(false);
   useEffect(() => {
     if (read.current) {
-      sessionStorage.setItem(KEPT, JSON.stringify(edits));
+      keep(edits);
       return;
     }
     read.current = true;
-    const kept = sessionStorage.getItem(KEPT);
-    if (kept && kept !== "{}") startTransition(() => setEdits((now) => ({ ...(JSON.parse(kept) as Edits), ...now })));
+    const before = kept();
+    if (before && countEdits(before) > 0) startTransition(() => setEdits((now) => ({ ...before, ...now })));
   }, [edits]);
 
   const saving = useMemo(
@@ -68,6 +86,7 @@ export function Saving({ children }: { children: React.ReactNode }) {
         setSaid(null);
         const answer = await send(edits);
         if (answer === null) {
+          setEdits((now) => maybeSaved(now, edits));
           setBusy(false);
           setSaid("no-answer");
           return;

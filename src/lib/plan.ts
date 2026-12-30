@@ -11,7 +11,10 @@ import { docOf } from "./front-matter";
  */
 
 export type PlanStep = {
-  /** Finds the step again after the doc has changed around it: its words, and which of the steps with those words it is. */
+  /**
+   * Finds the step again after the doc has changed around it: its words, and which of the steps with
+   * those words it is, out of how many. When one of them has gone, nobody can say which one is left.
+   */
   key: string;
   done: boolean;
   /** Its words, on one line, as markdown. */
@@ -58,7 +61,10 @@ function placed(lines: string[]): Placed[] {
     const under = details.map((line) => movedOut(line, edge)).join("\n").replace(/^\n+/, "").trimEnd();
     steps.push({ done: task[1] !== " ", text, ask: readAsk(text), under, at, end: end - 1, indent: marker });
   }
-  return steps.map((step, index) => ({ ...step, key: `${steps.slice(0, index).filter((other) => other.text === step.text).length} ${step.text}` }));
+  return steps.map((step) => {
+    const all = steps.filter((other) => other.text === step.text);
+    return { ...step, key: `${all.indexOf(step)}${all.length > 1 ? `/${all.length}` : ""} ${step.text}` };
+  });
 }
 
 /** The steps of the plan in a row's file, in order. */

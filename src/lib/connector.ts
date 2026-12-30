@@ -309,7 +309,7 @@ async function notesOn(db: Db, { row, doc, before }: Saved, unread: boolean): Pr
     if (ticked.has(ask.words)) notes.push(`"${step.text}" is in the plan as an open step and as a ticked one. If the owner has ticked it, take the open one out. If something new is on them, say what is new.`);
   }
   if (!before) return notes;
-  const saves = await ownerSaves(db, row.id, SAVES_SHOWN);
+  const saves = await ownerSaves(db, row.id, SAVES_SHOWN, before.version);
   // What they saved right before this change, which an edit may have been made without knowing of.
   const missed = unread ? saves.filter((save, index) => save.version === before.version - index) : [];
   if (missed.length) notes.push(`The owner saved this row on the screen since a thread last wrote it. If you have not read that yet, it is this:\n${missed.map(saveBlock).join("\n")}`);
@@ -324,8 +324,15 @@ async function notesOn(db: Db, { row, doc, before }: Saved, unread: boolean): Pr
 /** \`unread\`: the thread may not have read the version it changed. */
 async function saved(db: Db, made: Saved, { unread = false } = {}): Promise<string> {
   const { row, doc, before } = made;
-  const lines = [[before ? `"${row.id}" is now at version ${doc.version}` : `Made the row "${row.id}"`, `status "${row.status}"`, plan(doc)].filter(Boolean).join(", ") + ".", ...(await notesOn(db, made, unread))];
-  // The doc is saved whatever its diagrams and images do; this only tells the thread how they came out.
+  const lines = [[before ? `"${row.id}" is now at version ${doc.version}` : `Made the row "${row.id}"`, `status "${row.status}"`, plan(doc)].filter(Boolean).join(", ") + "."];
+  // From here on the file is saved. Whatever fails now must not read as if it was not, or the thread would send it again.
+  try {
+    lines.push(...(await notesOn(db, made, unread)));
+  } catch (error) {
+    console.error("backboard connector: the notes on a saved row failed", error);
+    lines.push("It is saved. Whether the owner has saved something on this row since you read it could not be looked up, so read the row again.");
+  }
+  // This only tells the thread how the diagrams and images of the doc came out.
   for (const report of [() => diagramReport(doc.body), () => imageReport(db, doc.body)]) {
     try {
       const said = await report();

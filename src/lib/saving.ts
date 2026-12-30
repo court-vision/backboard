@@ -55,6 +55,20 @@ export function without(edits: Edits, sent: Edits, failed: string[]): Edits {
   return left;
 }
 
+/**
+ * What is still to be saved when it is not known whether `sent` was. A step he put back as it was
+ * meanwhile may be saved the other way by now, so putting it back is saved as well.
+ */
+export function maybeSaved(edits: Edits, sent: Edits): Edits {
+  let left = edits;
+  for (const [row, steps] of Object.entries(sent)) {
+    for (const [key, edit] of Object.entries(steps)) {
+      if (!left[row]?.[key]) left = withEdit(left, row, key, { was: edit.done, done: edit.was, note: "" });
+    }
+  }
+  return left;
+}
+
 export const countEdits = (edits: Edits): number => Object.values(edits).reduce((sum, steps) => sum + Object.keys(steps).length, 0);
 
 export const asked = (edits: Edits, zone: string): SaveAsked => ({
@@ -63,4 +77,4 @@ export const asked = (edits: Edits, zone: string): SaveAsked => ({
 });
 
 /** A step's words, from its key. */
-export const wordsOf = (key: string): string => key.replace(/^\d+ /, "");
+export const wordsOf = (key: string): string => key.replace(/^\d+(\/\d+)? /, "");

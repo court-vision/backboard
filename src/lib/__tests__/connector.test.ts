@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { createConnector, INSTRUCTIONS } from "../connector";
@@ -525,6 +525,19 @@ describe("the connector", () => {
     expect(over.text).toMatch(/The row was Done by what the owner did on the screen at 20\S+, and now says "On you"\. If they have not asked for more in a thread since, set it back to Done/);
     expect((await readRow(db, row)).row.status).toBe("On you");
     expect((await call("edit", { row, old: "status: On you", new: "status: Done" })).text).toBe(`"${row}" is now at version 8, status "Done", plan 1 of 1.`);
+    // A row that is saved is said to be saved, whatever fails after that, or a thread would add its line twice.
+    const real = db.query;
+    const asks = spyOn(db, "query").mockImplementation((text, params) => {
+      if (text.includes("d.made in ('owner', 'undo')")) return Promise.reject(new Error("the database is away"));
+      return real(text, params);
+    });
+    const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+    const kept = await call("edit", { row, new: "One line." });
+    asks.mockRestore();
+    quiet.mockRestore();
+    expect(kept.isError).toBe(false);
+    expect(kept.text).toContain(`"${row}" is now at version 9`);
+    expect(kept.text).toContain("could not be looked up, so read the row again.");
     await putAway(row);
   });
 

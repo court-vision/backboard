@@ -56,6 +56,9 @@ describe("the text of the rows", () => {
     await saveSteps(db, { row: "top", changes: [{ key: "0 **Press:** Turn the [key](https://example.com/key)", done: true, note: "It was a llama." }], by: "sam", day: "2026-12-30" });
     expect((await search(db, parseQuery("key")!))[0].passages[0].label).toBe("Plan, done");
     expect(await found("llama")).toEqual(["top", "under"]);
+    // Why a pull request is held up is on the screen, so it is found too. What went well is not.
+    await db.query(`insert into chain_steps (row_id, key, position, repo, pr, state, note) values ('other', 'api', 1, 'acme/api', 7, 'blocked', 'CI: failed: ostrich'), ('other', 'web', 2, 'acme/web', 8, 'done', 'ostrich')`);
+    expect((await search(db, parseQuery("ostrich")!)).map(({ row, passages }) => [row.id, passages.map(({ text }) => text)])).toEqual([["other", ["acme/api#7 · CI: failed: ostrich"]]]);
     // The word that says what a step asks is not one of its words.
     expect(await found("press")).toEqual([]);
   });

@@ -499,12 +499,17 @@ export async function innerFirst<T extends { row: string }>(db: Sql, rows: T[]):
   return rows.toSorted((a, b) => (place.get(b.row) ?? -1) - (place.get(a.row) ?? -1));
 }
 
-/** Whether a row whose plan is done has work left all the same: in its merge chain, or in a row under it. */
+/** Whether a row whose plan is done has work left all the same: in its merge chain, or in a row anywhere under it. */
 async function somethingLeft(sql: Sql, id: string): Promise<boolean> {
   const left = await sql.query(
-    `select 1 from chain_steps where row_id = $1 and state <> 'done'
+    `with recursive under as (
+       select id, status from rows where parent_id = $1 and not archived
+       union all
+       select rows.id, rows.status from rows join under on rows.parent_id = under.id where not rows.archived
+     )
+     select 1 from under where lower(btrim(status)) <> 'done'
      union all
-     select 1 from rows where parent_id = $1 and not archived and lower(btrim(status)) <> 'done'`,
+     select 1 from chain_steps where row_id = $1 and state <> 'done'`,
     [id],
   );
   return left.length > 0;
@@ -535,13 +540,13 @@ export async function ownerMove(db: Db, input: { row: string; move: "done" | "un
 }
 
 /** The versions of a row's file that the owner saved on the screen, newest first, each with what it changed. */
-export async function ownerSaves(db: Sql, rowId: string, most: number): Promise<{ version: number; at: string; by: string | null; before: string; after: string; undo: boolean }[]> {
+export async function ownerSaves(db: Sql, rowId: string, most: number, upTo?: number): Promise<{ version: number; at: string; by: string | null; before: string; after: string; undo: boolean }[]> {
   const records = await db.query<DocRecord & { before: string }>(
     `select d.*, b.body as before from docs d
        join docs b on b.row_id = d.row_id and b.version = d.version - 1
-      where d.row_id = $1 and d.made in ('owner', 'undo')
+      where d.row_id = $1 and d.made in ('owner', 'undo') and ($3::int is null or d.version <= $3)
       order by d.version desc limit $2`,
-    [rowId, most],
+    [rowId, most, upTo ?? null],
   );
   return records.map((r) => ({ version: r.version, at: iso(r.written_at), by: r.written_by, before: r.before, after: r.body, undo: r.made === "undo" }));
 }

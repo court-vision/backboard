@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { asked, countEdits, withEdit, without, type Edit, type Edits } from "../saving";
+import { asked, countEdits, maybeSaved, withEdit, without, type Edit, type Edits } from "../saving";
 
 const ticked: Edit = { was: false, done: true, note: "" };
 const NONE: Edits = {};
@@ -26,5 +26,14 @@ describe("what is not saved yet", () => {
     expect(without(since, sent, [])).toEqual({ desk: { b: { was: true, done: true, note: "And one more thing" } } });
     // He took the tick back while it was being saved, so taking it back is what is left to save.
     expect(without(withEdit(sent, "desk", "b", { ...ticked, done: false }), sent, [])).toEqual({ desk: { b: { was: true, done: false, note: "" } } });
+  });
+
+  test("after a save with no answer all of it is left, and so is what he put back meanwhile", () => {
+    const sent = withEdit(withEdit(NONE, "desk", "a", ticked), "desk", "b", ticked);
+    expect(maybeSaved(sent, sent)).toEqual(sent);
+    // The tick may be in the file by now, so taking it back has to be sent.
+    const back = maybeSaved(withEdit(sent, "desk", "b", { ...ticked, done: false }), sent);
+    expect(back).toEqual({ desk: { a: ticked, b: { was: true, done: false, note: "" } } });
+    expect(maybeSaved(NONE, sent)).toEqual({ desk: { a: { was: true, done: false, note: "" }, b: { was: true, done: false, note: "" } } });
   });
 });
