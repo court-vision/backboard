@@ -28,6 +28,7 @@ nothing about Court Vision.
   - [x] Find out why nothing happens
   - [ ] Decide: should an export with no rows say so, or give an empty file?
     - An empty file looks broken in most spreadsheets.
+  - [ ] Make the export do what the answer says
   - [ ] Try: the export on your phone
   ```
 
@@ -37,6 +38,9 @@ nothing about Court Vision.
   owner can do it, and work waits for it), `Decide:` (a question that needs an answer) or `Try:`
   (something to look at or try, or an optional chore; no work waits for it). What is "on you" is these
   steps, the open ones, read from the plan. It is written nowhere else.
+- **Work that hangs on an answer is a step of its own**, like the third one above, written when the
+  question is. When the question is the last open step, its tick closes the row, whatever the note
+  under it says.
 - **Every change is a new version of the file**, whoever made it: a thread through the connector, or
   the owner on the screen. There is no other way to change a row, so each version is the whole of it,
   and any two can be compared.
