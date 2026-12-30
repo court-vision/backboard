@@ -4,9 +4,9 @@ import { advance, declareChain, prAt, type StepInput } from "../chain";
 import type { Db } from "../db";
 import { GitHubError } from "../github";
 import { pullCard, type PullCard } from "../pull-card";
-import { setRow, writeDoc } from "../store";
 import { FakeGitHub, openThreads, red, failedRun } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, writeDoc } from "./rows";
 
 const API = { repo: "acme/api", pr: 7 };
 
@@ -16,7 +16,7 @@ let gh: FakeGitHub;
 beforeEach(async () => {
   db = await testDb();
   gh = new FakeGitHub();
-  await setRow(db, { id: "work", title: "The work" });
+  await makeRow(db, { id: "work", title: "The work" });
 });
 
 const declare = async (row = "work", input: Partial<StepInput> = {}) => {
@@ -99,7 +99,7 @@ describe("the card of a pull request that a merge chain has", () => {
 
   test("comes from the chain that was read last when two have it", async () => {
     gh.add("acme/api#7");
-    await setRow(db, { id: "later", title: "The later work" });
+    await makeRow(db, { id: "later", title: "The later work" });
     await declare();
     await declare("later");
     expect((await card()).row).toEqual({ id: "later", title: "The later work" });
@@ -110,7 +110,7 @@ describe("the card of a pull request that a merge chain has", () => {
 
 describe("the card of any other pull request", () => {
   beforeEach(async () => {
-    await writeDoc(db, { row: "work", body: "It came after [the route](https://github.com/acme/api/pull/7/files)." });
+    await writeDoc(db, "work", "It came after [the route](https://github.com/acme/api/pull/7/files).");
   });
 
   test("is there only for one that Backboard leads to", async () => {
@@ -118,7 +118,7 @@ describe("the card of any other pull request", () => {
     gh.add("acme/api#7");
     expect(await card()).toMatchObject({ word: "Open" });
     expect(await card({ repo: "Acme/API", pr: 7 })).toMatchObject({ word: "Open" });
-    await writeDoc(db, { row: "work", body: "Moved to https://github.com/acme/api/pull/70 and https://github.com/acme/webXapp/pull/7, not acme/api#8." });
+    await writeDoc(db, "work", "Moved to https://github.com/acme/api/pull/70 and https://github.com/acme/webXapp/pull/7, not acme/api#8.");
     expect(await card({ repo: "acme/api", pr: 70 })).toMatchObject({ word: "Open" });
     expect(await card()).toMatchObject({ word: "Open" }); // an earlier version of a doc can still be read
     const reads = { ...gh.reads };
@@ -130,8 +130,8 @@ describe("the card of any other pull request", () => {
 
   test("is there for one that a doc only names, when a chain has its repository", async () => {
     for (const name of ["acme/api#7", "acme/api#8", "acme/api#80", "acme/web#8"]) gh.add(name);
-    await setRow(db, { id: "names", title: "Names" });
-    await writeDoc(db, { row: "names", body: "First api#8, then web#8." });
+    await makeRow(db, { id: "names", title: "Names" });
+    await writeDoc(db, "names", "First api#8, then web#8.");
     expect(await card({ repo: "acme/api", pr: 8 })).toBeNull();
     await declare();
     expect(await card({ repo: "acme/api", pr: 8 })).toMatchObject({ word: "Open", row: null });

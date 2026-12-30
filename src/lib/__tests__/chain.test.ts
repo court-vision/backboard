@@ -18,9 +18,11 @@ import {
 import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
 import { follow } from "../live";
-import { readRow, setRow, UserError } from "../store";
+import { readRow } from "../store";
+import { UserError } from "../user-error";
 import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, onOwner, writeDoc } from "./rows";
 
 const PROD = "court-vision / production";
 
@@ -38,7 +40,7 @@ let gh: FakeGitHub;
 beforeEach(async () => {
   db = await testDb();
   gh = new FakeGitHub();
-  await setRow(db, { id: "work", title: "Work" });
+  await makeRow(db, { id: "work", title: "Work" });
   gh.add("court-vision/backend#226");
   gh.add("court-vision/cron-runner#19");
   gh.add("court-vision/data-platform#121");
@@ -53,7 +55,7 @@ const counted = async () => {
   const { done, total } = chainStatus((await readChains(db)).get("work")!, prName);
   return { done, total };
 };
-const onYou = async (row = "work") => (await readRow(db, row)).row.onYou;
+const onYou = () => onOwner(db, "work");
 const deploy = (name: string, state: string, environment = PROD) => {
   gh.pulls.get(name)!.deployments = [{ environment, state }];
 };
@@ -347,20 +349,19 @@ describe("running a chain", () => {
     expect((await stepsFor(db, { kind: "pr", repo: "court-vision/backend", pr: 999 })).size).toBe(0);
   });
 
-  test("a failing check blocks the step, says so in on_you, and clears when it passes", async () => {
-    await setRow(db, { row: "work", onYou: ["Read the plan"] });
+  test("a failing check blocks the step, puts that on the owner, and clears when it passes", async () => {
+    await writeDoc(db, "work", "## Plan\n- [ ] Try: Read the plan");
     gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: [], failed: ["build"] };
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
     expect(await states()).toEqual({ api: "blocked", cron: "pending", dp: "pending", web: "pending" });
-    expect(await onYou()).toEqual(["Read the plan", "Merge chain: court-vision/backend#226 is blocked. CI: failed: build"]);
-    expect((await readRow(db, "work")).row.updatedBy).toBe("Backboard");
+    expect(await onYou()).toEqual(["Try: Read the plan", "Merge chain: court-vision/backend#226 is blocked. CI: failed: build"]);
     expect(gh.merges).toEqual([]);
 
     gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: ["build"], failed: [] };
     await advance(db, gh, "work");
     expect((await step("api")).state).toBe("waiting");
-    expect(await onYou()).toEqual(["Read the plan"]);
+    expect(await onYou()).toEqual(["Try: Read the plan"]);
 
     gh.get("court-vision/backend", 226)!.ci = { total: 3, pending: [], failed: [] };
     await advance(db, gh, "work");
@@ -381,7 +382,7 @@ describe("running a chain", () => {
     expect(gh.merges).toEqual(["court-vision/backend#226"]);
   });
 
-  test("a step that waits for another says nothing in on_you, whatever its own checks say", async () => {
+  test("a step that waits for another puts nothing on the owner, whatever its own checks say", async () => {
     gh.get("court-vision/cron-runner", 19)!.ci = { total: 1, pending: [], failed: ["test"] };
     gh.get("court-vision/backend", 226)!.ci = { total: 1, pending: ["test"], failed: [] };
     await startChain(db, "work", "jlkendrick");
@@ -693,24 +694,18 @@ describe("running a chain", () => {
     expect((await step("api")).state).toBe("done");
   });
 
-  test("a thread can neither drop nor write the chain's own on_you lines", async () => {
+  test("what holds up a running chain is on the owner until it is stopped, and is written nowhere", async () => {
     gh.get("court-vision/backend", 226)!.threads = openThreads(1);
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
-    const line = "Merge chain: court-vision/backend#226 is blocked. Review threads: 1 open";
-    expect(await onYou()).toEqual([line]);
-
-    await setRow(db, { row: "work", onYou: ["Pick a name", "Merge chain: all good, nothing to see"] });
-    expect(await onYou()).toEqual(["Pick a name", line]);
-    await setRow(db, { row: "work", onYou: [] });
-    expect(await onYou()).toEqual([line]);
-
+    expect(await onYou()).toEqual(["Merge chain: court-vision/backend#226 is blocked. Review threads: 1 open"]);
+    expect((await readRow(db, "work")).doc.version).toBe(1);
     await stopChain(db, "work");
     expect(await onYou()).toEqual([]);
   });
 
   test("starting needs a chain", async () => {
-    await setRow(db, { id: "empty", title: "Empty" });
+    await makeRow(db, { id: "empty", title: "Empty" });
     await expect(startChain(db, "empty", "jlkendrick")).rejects.toThrow(/no chain to start/);
     await expect(startChain(db, "nope", "jlkendrick")).rejects.toThrow(UserError);
     expect(await advance(db, gh, "empty")).toEqual({ merged: [], changed: [], errors: [] });

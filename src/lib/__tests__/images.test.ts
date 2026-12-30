@@ -6,7 +6,7 @@ import type { Db } from "../db";
 import { newPass, PASS_MINUTES, readPass } from "../image-pass";
 import { addImage, imageId, imageIds, imagePath, imageReport, imageSizes, MAX_IMAGE_BYTES, readImage } from "../images";
 import { newSession, signSession } from "../session";
-import { UserError } from "../store";
+import { UserError } from "../user-error";
 import { testDb } from "./pglite";
 
 const TOKEN = "test-token-that-is-long-enough-0001";

@@ -2,14 +2,15 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 
 import { Logo } from "@/components/logo";
-import { lineKey } from "@/lib/asks";
 import { readChain, readChains, type Chain } from "@/lib/chain";
 import { chainMap, nextToGo } from "@/lib/chain-map";
 import { ConfigError, getDb } from "@/lib/db";
 import { docHeadings, splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
 import { imageIds, imageSizes, type Size } from "@/lib/images";
-import { chainAsks, countOnYou, onYouList } from "@/lib/on-you";
+import { fieldsOf } from "@/lib/front-matter";
+import { chainAsks, countOnYou, heldUp, onYouList } from "@/lib/on-you";
+import { isHis, planSteps } from "@/lib/plan";
 import { COLLAPSED_COOKIE, LIST_HIDDEN_COOKIE, LIST_WIDTH_COOKIE, parseCollapsed, parseListHidden, parseListWidth, parseSections, parseSort, sectionOpen, SECTIONS_COOKIE, SORT_COOKIE } from "@/lib/prefs";
 import { repoNames, type Repos } from "@/lib/pull-names";
 import { isDone, isLater, SECTION_TITLE, sectionRows, type Section } from "@/lib/sections";
@@ -18,16 +19,16 @@ import { search } from "@/lib/search-text";
 import { liveMark } from "@/lib/live";
 import { kin, ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
-import { docAt, docVersions, listRows, markStands, markWrittenOver, readRow, UserError, type Doc, type RowRead, type TreeRow } from "@/lib/store";
-import { justTicked } from "@/lib/ticked";
+import { docAt, docVersions, listRows, readRow, type Doc, type RowRead, type TreeRow } from "@/lib/store";
+import { UserError } from "@/lib/user-error";
 import { FOUND_ID, viewQuery, type Listed, type View } from "@/lib/view";
 import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
 
-import { AskLine } from "./ask-line";
 import { ChainSection } from "./chain";
 import { ChainLine } from "./chain-line";
 import { ChainMapView } from "./chain-map";
+import { HisStep, Said } from "./his-step";
 import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
 import { Markdown } from "./markdown";
@@ -35,6 +36,7 @@ import { Move } from "./move";
 import { NestedRow } from "./nested-row";
 import { OnYouList } from "./on-you";
 import { Finder, RowMarks } from "./results";
+import { SaveBar } from "./saving";
 import { EndLink, Frame, ViewLink, Views } from "./searching";
 import { SortPicker } from "./sort-picker";
 import { ListToggle, Split } from "./split";
@@ -47,14 +49,12 @@ type Props = {
   selected?: string;
   /** What the list shows, and what he is searching for. */
   view: View;
-  /** An earlier version of the open row's doc to show instead of the newest. */
+  /** An earlier version of the open row to show instead of the newest. */
   version?: number;
   /** What went wrong with the last press of a merge chain button, if anything. */
   chainProblem?: string;
-  /** The last press of Mark done was not made, because the row had changed since the page was drawn. */
+  /** The last press of Mark done or Undo did nothing, because the row had changed since the page was drawn. */
   rowChanged?: boolean;
-  /** Which line he just ticked off in the list of what is on him (see lib/ticked). */
-  tickedOn?: string;
 };
 
 type Versions = Awaited<ReturnType<typeof docVersions>>;
@@ -63,7 +63,8 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * The one screen: every row in a list on the left, the open row on the right, and a divider
  * between them that drags. Each side scrolls on its own. It shows what is stored. What it can
  * change is small and the owner's own: a row's merge chain (start it, stop it, read GitHub again),
- * and his side of a row (mark it Done, tick off a line that is on him, and undo either).
+ * and his side of a row: tick his steps of the plan with a note or without (./saving), mark the row
+ * Done, and undo either. Each of these saves a new version of the row's file.
  *
  * The rows are in the order he picked above the list (lib/sort), and a row whose merge chain is not
  * finished says where the chain stands. When a chain moves, the screen draws itself again (./live).
@@ -82,13 +83,12 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  * The server searches too, for a page whose address has a search: to show what it finds until the
  * browser can, and to know the place in the open row that answers it.
  */
-export async function Board({ user, selected, view, version, chainProblem, rowChanged, tickedOn }: Props) {
+export async function Board({ user, selected, view, version, chainProblem, rowChanged }: Props) {
   const query = parseQuery(view.q);
   let rows: TreeRow[];
-  let open: RowRead | null = null;
+  let open: (RowRead & { shown: Doc }) | null = null;
   let chain: Chain | null = null;
   let chains: Map<string, Chain>;
-  let shown: Doc | null = null;
   let versions: Versions = [];
   let images: ReadonlyMap<string, Size> = new Map();
   let results: Result[] = [];
@@ -102,7 +102,9 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     if (query) results = await search(db, query);
     if (selected !== undefined) {
       try {
-        open = await readRow(db, selected);
+        const read = await readRow(db, selected);
+        const older = version === undefined ? null : await docAt(db, read.row.id, version);
+        open = { ...read, shown: older ?? read.doc };
       } catch (error) {
         if (!(error instanceof UserError)) throw error;
         missing = true;
@@ -111,11 +113,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     if (open) {
       chain = await readChain(db, open.row.id);
       versions = await docVersions(db, open.row.id);
-      shown = open.doc;
-      if (version !== undefined && open.doc && version !== open.doc.version) {
-        shown = (await docAt(db, open.row.id, version)) ?? open.doc;
-      }
-      if (shown) images = await imageSizes(db, imageIds(shown.body));
+      images = await imageSizes(db, imageIds(open.shown.body));
     }
   } catch (error) {
     if (error instanceof ConfigError) {
@@ -147,7 +145,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   // The list is what he sees when he is not searching, so its links have no search to keep.
   const href = (id: string) => `${rowPath(id)}${viewQuery({ list: view.list, q: "" })}`;
   // The place in the open row that answers the search best. It is a place in the newest doc.
-  const found = shown === (open?.doc ?? null) ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
+  const found = open?.shown.version === open?.doc.version ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
 
   const repos = repoNames([...chains.values()].flatMap((each) => each.steps.map((step) => step.repo)));
 
@@ -157,7 +155,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     ) : view.list === "chains" ? (
       <ChainMapView map={chainMap(sorted, chains, now)} selected={open?.row.id} canRun={githubToken() !== null} now={now} />
     ) : view.list === "you" ? (
-      <OnYouList list={mine} ticked={justTicked(rows, tickedOn)} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
+      <OnYouList list={mine} repos={repos} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
     ) : (
       sectionRows(sorted, countOf).map((section) => (
         <SectionList
@@ -190,7 +188,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
         }
       >
         {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} shown={shown} versions={versions} images={images} repos={repos} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
+          <Detail open={open} chain={chain} chainProblem={chainProblem} versions={versions} images={images} repos={repos} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -208,6 +206,7 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
           </div>
         )}
       </Split>
+      <SaveBar />
     </Shell>
   );
 }
@@ -378,7 +377,6 @@ function Detail({
   open,
   chain,
   chainProblem,
-  shown,
   versions,
   images,
   repos,
@@ -387,10 +385,10 @@ function Detail({
   listHidden,
   now,
 }: {
-  open: RowRead;
+  /** The row, and the version of its file to show. */
+  open: RowRead & { shown: Doc };
   chain: Chain | null;
   chainProblem?: string;
-  shown: Doc | null;
   versions: Versions;
   /** The stored images the doc shows, by id. */
   images: ReadonlyMap<string, Size>;
@@ -402,47 +400,53 @@ function Detail({
   listHidden: boolean;
   now: number;
 }) {
-  const { row, doc, above } = open;
+  const { row, doc, shown, above } = open;
   const foundAt = (part: Place["part"]) => (found?.part === part ? found.at : undefined);
-  const foundId = (part: Place["part"], at: number) => (foundAt(part) === at ? FOUND_ID : undefined);
-  const parts = shown ? splitDoc(shown.body) : null;
-  const old = shown !== null && doc !== null && shown.version !== doc.version;
-  const mark = row.ownerMark;
-  // A chain that is his to start is on him without a line that says so. Its button is right under the box.
-  const toStart = !row.archived && chain !== null && chainAsks(row, chain, now) === "now";
-  const onYou = row.onYou.length + (toStart ? 1 : 0);
-  const marked = markStands(row);
-  // Newest first: the line he just ticked is the one he may want back.
-  const ticked = [...row.ticked].reverse();
+  const parts = splitDoc(shown.body);
+  const old = shown.version !== doc.version;
+  // An earlier version shows the row as it was. The ones from before a row's fields were in its file do not have them.
+  const { title, status, waitingOn, threadUrl, archived } = (old && fieldsOf(shown.body)) || row;
+  const still = old || archived;
+  const his = planSteps(shown.body).filter(isHis);
+  const [asks, done] = [his.filter((step) => !step.done), his.filter((step) => step.done)];
+  // What a chain asks of him is not in the plan. Its button is right under the box.
+  const toStart = !still && chain !== null && chainAsks(row, chain, now) === "now";
+  const held = still || !chain ? [] : heldUp(chain);
+  const onYou = asks.length + held.length + (toStart ? 1 : 0);
   // The doc's sections, for the line of links above it. A doc with one section has nowhere to jump to.
-  const headings = parts?.rest ? docHeadings(parts.rest) : [];
+  const headings = parts.rest ? docHeadings(parts.rest) : [];
   const top = Math.min(...headings.map((heading) => heading.level));
   const contents = headings.filter((heading) => heading.level === top);
   const anchors = new Map(headings.map((heading) => [heading.line, heading.id]));
   const path = rowPath(row.id);
 
   return (
-    <article className="sheet" aria-label={row.title}>
+    <article className="sheet" aria-label={title}>
       <RowMarks drawn={now} />
-      {/* The header stays put while the row scrolls under it: its title, its status and his one move on the whole row. */}
+      {/* The header stays put while the row scrolls under it: its title, its status and his moves on the whole row. */}
       <header className="hd">
         <ViewLink className="btn only-m" path="/">
           ‹ List
         </ViewLink>
         <ListToggle hidden={listHidden} />
-        <h2 className="ttl">{row.title}</h2>
-        <span className={`chip ${tone(row.status)}`}>{row.status}</span>
-        {row.archived && <span className="chip t-idle">Archived</span>}
+        <h2 className="ttl">{title}</h2>
+        <span className={`chip ${tone(status)}`}>{status}</span>
+        {archived && <span className="chip t-idle">Archived</span>}
         <span className="grow" />
-        {!row.archived && marked && <Move row={row.id} move="not-done" label="Undo" about="Undo marking this row done" />}
-        {/* The mark is made on the row as this page shows it: `seen` is when it last changed. */}
-        {!row.archived && !marked && !isDone(row.status) && <Move row={row.id} move="done" seen={row.updatedAt} label="Mark done" />}
+        {!still && doc.made === "owner" && <Move row={row.id} move="undo" seen={doc.version} label="Undo" about="Undo what you last saved on this row" />}
+        {!still && !isDone(status) && <Move row={row.id} move="done" seen={doc.version} label="Mark done" />}
       </header>
 
       <div className="scroll">
         {rowChanged && (
           <p className="note" role="alert">
-            Nothing was marked: this row changed after the page you pressed on was drawn. This is the row as it is now. Mark it done if that still fits.
+            Nothing was done: this row changed after the page you pressed on was drawn. This is the row as it is now. Press again if that still fits.
+          </p>
+        )}
+        {old && (
+          <p className="note" role="status">
+            This is the row as it was at version {shown.version}, saved <LocalTime iso={shown.writtenAt} />
+            {shown.writtenBy && <> by {shown.writtenBy}</>}. <ViewLink path={path}>Read the newest, version {doc.version}</ViewLink>.
           </p>
         )}
         <p className="meta sm">
@@ -450,12 +454,7 @@ function Detail({
             Updated <LocalTime iso={row.updatedAt} />
             {row.updatedBy && <> by {row.updatedBy}</>}
           </span>
-          {row.threadUrl ? <a href={row.threadUrl} rel="noreferrer noopener">Open the thread</a> : <span className="mu">No thread linked</span>}
-          {marked && mark && (
-            <span className="mu">
-              Marked {mark.status} by {mark.by}, <LocalTime iso={mark.at} />
-            </span>
-          )}
+          {threadUrl ? <a href={threadUrl} rel="noreferrer noopener">Open the thread</a> : <span className="mu">No thread linked</span>}
           {above.length > 0 && (
             <span className="mu">
               Reads its own doc and the {above.length === 1 ? "doc" : "docs"} of{" "}
@@ -468,14 +467,9 @@ function Detail({
             </span>
           )}
         </p>
-        {mark?.overridden && markWrittenOver(row) && (
-          <p className="mu sm over">
-            {mark.by} marked this row {mark.status}, <LocalTime iso={mark.at} />. {mark.overridden.by ?? "A thread"} set it to {mark.overridden.status}, <LocalTime iso={mark.overridden.at} />.
-          </p>
-        )}
-        {row.waitingOn && (
-          <p className="waiting" id={foundId("waiting", 0)}>
-            <span className="h">Waiting on</span> <span data-words>{row.waitingOn}</span>
+        {waitingOn && (
+          <p className="waiting" id={foundAt("waiting") === 0 ? FOUND_ID : undefined}>
+            <span className="h">Waiting on</span> <span data-words>{waitingOn}</span>
           </p>
         )}
 
@@ -489,33 +483,26 @@ function Detail({
           {onYou > 0 ? (
             <ul className="box">
               {toStart && (
-                <li className="line">
-                  <p className="grow">
-                    <b className="kind">Press</b> The merge chain below is ready to start.
-                  </p>
-                </li>
+                <Said>
+                  <b className="kind">Press</b> The merge chain below is ready to start.
+                </Said>
               )}
-              {row.onYou.map((line, index) => (
-                <AskLine key={lineKey(row.onYou, index)} row={row.id} line={line} still={row.archived} id={foundId("on-you", index)} />
+              {held.map((line) => (
+                <Said key={line}>{line}</Said>
+              ))}
+              {asks.map((step) => (
+                <HisStep key={step.key} row={row.id} step={step} repos={repos} still={still} />
               ))}
             </ul>
           ) : (
             <p className="mu">Nothing.</p>
           )}
-          {ticked.length > 0 && (
-            <details className="ticked" open={foundAt("ticked") !== undefined}>
-              <summary className="mu sm">Ticked off on the screen ({ticked.length})</summary>
+          {done.length > 0 && (
+            <details className="ticked">
+              <summary className="mu sm">Ticked ({done.length})</summary>
               <ul className="box">
-                {ticked.map((entry, index) => (
-                  <li className="line" key={entry.line} id={foundId("ticked", ticked.length - 1 - index)}>
-                    <p className="grow">
-                      <s data-words>{entry.line}</s>{" "}
-                      <span className="mu sm">
-                        {entry.by}, <LocalTime iso={entry.at} />
-                      </span>
-                    </p>
-                    {!row.archived && <Move row={row.id} move="untick" line={entry.line} label="Put back" about={`Put back: ${entry.line}`} />}
-                  </li>
+                {done.map((step) => (
+                  <HisStep key={step.key} row={row.id} step={step} done repos={repos} still={still} />
                 ))}
               </ul>
             </details>
@@ -526,13 +513,7 @@ function Detail({
           <ChainSection chain={chain} canRun={githubToken() !== null} hasWebhook={webhookSecret() !== null} now={now} problem={chainProblem} found={foundAt("step")} foundWait={foundAt("wait")} />
         )}
 
-        {old && shown && doc && (
-          <p className="note" role="status">
-            You are reading version {shown.version} of this doc. <ViewLink path={path}>Read the newest, version {doc.version}</ViewLink>.
-          </p>
-        )}
-
-        {parts?.plan != null && (
+        {parts.plan !== null && (
           <section className="blk plan" aria-labelledby="plan-h">
             <div className="blk-h">
               <h3 className="h" id="plan-h">
@@ -552,9 +533,8 @@ function Detail({
         )}
 
         {/* A doc that is only a plan has nothing left to show here. */}
-        {(!shown || parts?.rest) && (
+        {parts.rest && (
           <section className="doc" aria-label="Doc">
-            {!shown && <p className="mu">No doc yet.</p>}
             {contents.length > 1 && (
               <nav className="toc sm" aria-label="In this doc">
                 <span className="mu">In this doc</span>
@@ -565,38 +545,34 @@ function Detail({
                 ))}
               </nav>
             )}
-            {parts?.rest && (
-              <Markdown images={images} anchors={anchors} repos={repos} found={foundAt("doc")}>
-                {parts.rest}
-              </Markdown>
-            )}
+            <Markdown images={images} anchors={anchors} repos={repos} found={foundAt("doc")}>
+              {parts.rest}
+            </Markdown>
           </section>
         )}
 
-        {shown && (
-          <div className="mu sm versions">
-            <p>
-              Doc version {shown.version}, written <LocalTime iso={shown.writtenAt} />
-              {shown.writtenBy && <> by {shown.writtenBy}</>}.
-            </p>
-            {versions.length > 1 && (
-              <details open={old}>
-                <summary>All {versions.length} versions</summary>
-                <p>
-                  {versions.map((entry) =>
-                    entry.version === shown.version ? (
-                      <b key={entry.version}>{entry.version}</b>
-                    ) : (
-                      <ViewLink key={entry.version} path={path} version={entry.version}>
-                        {entry.version}
-                      </ViewLink>
-                    ),
-                  )}
-                </p>
-              </details>
-            )}
-          </div>
-        )}
+        <div className="mu sm versions">
+          <p>
+            Version {shown.version}, saved <LocalTime iso={shown.writtenAt} />
+            {shown.writtenBy && <> by {shown.writtenBy}</>}.
+          </p>
+          {versions.length > 1 && (
+            <details open={old}>
+              <summary>All {versions.length} versions</summary>
+              <p>
+                {versions.map((entry) =>
+                  entry.version === shown.version ? (
+                    <b key={entry.version}>{entry.version}</b>
+                  ) : (
+                    <ViewLink key={entry.version} path={path} version={entry.version}>
+                      {entry.version}
+                    </ViewLink>
+                  ),
+                )}
+              </p>
+            </details>
+          )}
+        </div>
       </div>
     </article>
   );

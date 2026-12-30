@@ -1,10 +1,14 @@
+import type { Sql } from "./db";
+import { rowsToFiles } from "./rows-to-files";
+
 /**
  * Schema changes, applied in order the first time a server process touches the
  * database (see `migrate` in db.ts). Each entry runs once and is then recorded
  * in `schema_migrations`. Add new entries at the end; never edit one that has
  * shipped. One statement per string, because not every driver accepts several.
+ * What takes more than SQL is a function.
  */
-export type Migration = { name: string; statements: string[] };
+export type Migration = { name: string; statements: (string | ((sql: Sql) => Promise<void>))[] };
 
 export const MIGRATIONS: Migration[] = [
   {
@@ -212,6 +216,29 @@ export const MIGRATIONS: Migration[] = [
       // up. Null once it was read. It is kept so that a process that takes over
       // knows when to look.
       `alter table chain_steps add column unread jsonb`,
+    ],
+  },
+  {
+    name: "0012_rows_are_files",
+    statements: [
+      // From here on a row is its file: the newest body in docs opens with the
+      // row's fields, and what is on the owner is the open steps of its plan
+      // that are his. The columns of rows are an index of the newest file.
+      // `asks` is its steps on the owner, as plan.ts reads them.
+      `alter table rows add column asks jsonb`,
+      // How a version was made: "thread", "owner" (saved from the screen),
+      // "undo" (the owner took back what he had saved), or "backboard".
+      `alter table docs add column made text`,
+      `update docs set made = 'thread'`,
+      `alter table docs alter column made set not null`,
+      // These two are read here for the last time. They keep what they held.
+      `alter table rows rename column owner_mark to old_owner_mark`,
+      `alter table rows rename column owner_ticked to old_owner_ticked`,
+      rowsToFiles,
+      // No default, so that a server from before this, which still runs for a
+      // moment beside the new one, cannot write a row that has no file.
+      // on_you stays for that moment too: that server's merge chains read it.
+      `alter table rows alter column asks set not null`,
     ],
   },
 ];

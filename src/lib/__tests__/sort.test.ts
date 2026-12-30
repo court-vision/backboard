@@ -5,15 +5,16 @@ import type { TreeRow } from "../store";
 
 const row = (id: string, depth: number, input: Partial<TreeRow> = {}) =>
   ({ id, depth, title: id, onYou: [], createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-01T00:00:00Z", ...input }) as TreeRow;
+const steps = (count: number) => Array.from({ length: count }, (_, at) => ({ key: `${at} Try: it`, text: "Try: it", under: "" }));
 const day = (n: number) => `2026-12-${String(n).padStart(2, "0")}T00:00:00.000Z`;
 const sortRows = (rows: TreeRow[], sort: SortName) => sorted(rows, sort, (one) => one.onYou.length);
 const order = (rows: TreeRow[], sort: SortName) => sortRows(rows, sort).map((one) => one.id);
 
 const ROWS = [
   row("phone", 0, { title: "Phone screens", createdAt: day(3), updatedAt: day(5) }),
-  row("phone-2", 1, { title: "Step 10", createdAt: day(4), updatedAt: day(20), onYou: ["Try it"] }),
-  row("phone-1", 1, { title: "step 9", createdAt: day(5), updatedAt: day(6), onYou: ["Look", "Pick"] }),
-  row("alerts", 0, { title: "alerts", createdAt: day(1), updatedAt: day(12), onYou: ["Set the token", "Try it"] }),
+  row("phone-2", 1, { title: "Step 10", createdAt: day(4), updatedAt: day(20), onYou: steps(1) }),
+  row("phone-1", 1, { title: "step 9", createdAt: day(5), updatedAt: day(6), onYou: steps(2) }),
+  row("alerts", 0, { title: "alerts", createdAt: day(1), updatedAt: day(12), onYou: steps(2) }),
   row("engine", 0, { title: "Engine", createdAt: day(8), updatedAt: day(8) }),
 ];
 

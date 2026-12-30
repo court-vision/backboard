@@ -1,0 +1,90 @@
+import { describe, expect, test } from "bun:test";
+
+import { changeSteps, hisSteps, planSteps } from "../plan";
+
+const DOC = `Lead.
+
+## Plan
+
+- [x] Build it
+- [ ] **Decide:** which one, A
+  or B?
+  - A is quick.
+  - B lasts.
+
+  \`\`\`
+  - [ ] not a step
+  \`\`\`
+- [ ] Ship it
+  1. [ ] Press: the switch
+- [ ] Try: the list
+- [ ] Try: the list
+- [x] Press: the old switch
+
+### Later
+* [ ] Try: it on a phone
+
+## Rules
+- [ ] Try: a box outside the plan
+`;
+
+describe("the steps of a plan", () => {
+  test("each has its words on one line, whether it is done, what it asks of the owner, and what is under it", () => {
+    expect(planSteps(DOC).map((step) => [step.done, step.ask.kind, step.text])).toEqual([
+      [true, null, "Build it"],
+      [false, "decide", "**Decide:** which one, A or B?"],
+      [false, null, "Ship it"],
+      [false, "press", "Press: the switch"],
+      [false, "try", "Try: the list"],
+      [false, "try", "Try: the list"],
+      [true, "press", "Press: the old switch"],
+      [false, "try", "Try: it on a phone"],
+    ]);
+    expect(planSteps(DOC)[1].under).toBe("- A is quick.\n- B lasts.\n\n```\n- [ ] not a step\n```");
+    expect(planSteps("No plan here.\n- [ ] Try: it")).toEqual([]);
+  });
+
+  test("what is on the owner is the open ones that are his, and two with the same words are two", () => {
+    expect(hisSteps(DOC).map((step) => step.key)).toEqual([
+      "0 **Decide:** which one, A or B?",
+      "0 Press: the switch",
+      "0 Try: the list",
+      "1 Try: the list",
+      "0 Try: it on a phone",
+    ]);
+  });
+});
+
+describe("what the owner changes in a plan", () => {
+  const WHO = "wemby, 2026-12-30";
+  const change = (key: string, done: boolean, note = "") => ({ key, done, note });
+
+  test("a tick and a note change the step's own lines and no others", () => {
+    const next = changeSteps(DOC, [change("0 **Decide:** which one, A or B?", true, " B, \n it lasts. "), change("1 Try: the list", true), change("0 Press: the switch", false, "Where is it?")], WHO);
+    expect(next).toMatchObject({ missed: [], ticked: true, unticked: false, changed: true });
+    const before = DOC.split("\n");
+    const lines = next.text.split("\n");
+    expect(lines.filter((line) => !before.includes(line))).toEqual([
+      "- [x] **Decide:** which one, A",
+      "  - **wemby, 2026-12-30:** B, it lasts.",
+      "     - **wemby, 2026-12-30:** Where is it?",
+      "- [x] Try: the list",
+    ]);
+    // Each note is the last thing under its step.
+    expect(lines[lines.indexOf("  - **wemby, 2026-12-30:** B, it lasts.") + 1]).toBe("- [ ] Ship it");
+    expect(planSteps(next.text).filter((step) => step.done).map((step) => step.key)).toEqual(["0 Build it", "0 **Decide:** which one, A or B?", "1 Try: the list", "0 Press: the old switch"]);
+    expect(planSteps(next.text)[3].under).toBe("- **wemby, 2026-12-30:** Where is it?");
+  });
+
+  test("a step that is gone, was reworded, or is not his is left alone and comes back", () => {
+    const changes = [change("0 Try: the lists", true, "Fine."), change("0 Ship it", true)];
+    expect(changeSteps(DOC, changes, WHO)).toEqual({ text: DOC, missed: changes, ticked: false, unticked: false, changed: false });
+  });
+
+  test("a tick can be taken back, and the same save twice writes its note once", () => {
+    expect(changeSteps(DOC, [change("0 Press: the old switch", false)], WHO)).toMatchObject({ ticked: false, unticked: true, changed: true });
+    const once = changeSteps(DOC, [change("0 Try: the list", true, "Good.")], WHO).text;
+    expect(changeSteps(once, [change("0 Try: the list", true, "Good.")], WHO).changed).toBe(false);
+    expect(changeSteps(once, [change("0 Try: the list", true, "Better.")], WHO).text).toContain("Good.\n  - **wemby, 2026-12-30:** Better.");
+  });
+});

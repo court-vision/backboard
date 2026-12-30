@@ -4,8 +4,8 @@ import { declareChain } from "../chain";
 import type { Db } from "../db";
 import { excerpt, parseQuery, stretches, type Query } from "../search";
 import { search } from "../search-text";
-import { ownerMove, setRow, writeDoc } from "../store";
 import { testDb } from "./pglite";
+import { makeRow, setField, writeDoc } from "./rows";
 
 const query = (text: string): Query => {
   const parsed = parseQuery(text);
@@ -115,24 +115,24 @@ describe("finding rows", () => {
 
   beforeAll(async () => {
     db = await testDb();
-    await setRow(db, { id: "backboard", title: "Backboard", status: "Done" });
-    await writeDoc(db, { row: "backboard", body: "The screen.\n\n## Plan\n\n- [x] The merge chain\n- [ ] Search\n\n## Rules\n\nA diagram is a picture. Ask before adding a library.\n" });
-    await setRow(db, { id: "d2", title: "Drawings in docs", parent: "backboard" });
-    await writeDoc(db, { row: "d2", body: "An old version about Graphviz." });
-    await writeDoc(db, {
-      row: "d2",
-      body: "## Rules\n\nJames picked a **diagram** library: [D2](https://d2lang.com/tour).\n\n## Options\n\n| Name | Why |\n| --- | --- |\n| Mermaid | known by more people |\n\n```d2\nthread -> connector\n```\n",
+    await makeRow(db, { id: "backboard", title: "Backboard", status: "Done", doc: "The screen.\n\n## Plan\n\n- [x] The merge chain\n- [ ] Search\n\n## Rules\n\nA diagram is a picture. Ask before adding a library.\n" });
+    await makeRow(db, { id: "d2", title: "Drawings in docs", parentId: "backboard", doc: "An old version about Graphviz." });
+    await writeDoc(db, "d2", "## Rules\n\nJames picked a **diagram** library: [D2](https://d2lang.com/tour).\n\n## Options\n\n| Name | Why |\n| --- | --- |\n| Mermaid | known by more people |\n\n```d2\nthread -> connector\n```\n");
+    await makeRow(db, {
+      id: "flows",
+      title: "Durable flows",
+      status: "On you",
+      waitingOn: "the first night in production",
+      doc: "## Plan\n- [ ] Decide: Go on step 3, or leave the pickups where they are?\n- [x] Try: Look at the third draft",
     });
-    await setRow(db, { id: "flows", title: "Durable flows", status: "On you", waitingOn: "the first night in production", onYou: ["Go on step 3, or leave the pickups where they are?", "Look at the third draft"] });
-    await ownerMove(db, { row: "flows", move: "tick", line: "Look at the third draft", by: "sam" });
     await declareChain(db, { row: "flows", steps: [{ pr: "acme/api#226" }] });
     await db.query(`update chain_steps set title = 'Due events', summary = 'Check-ins happen at their own times.'`);
-    await setRow(db, { id: "parked", title: "Parked", archived: true });
-    await setRow(db, { id: "under-parked", title: "A diagram of the league", parent: "parked" });
+    await makeRow(db, { id: "parked", title: "Parked", archived: true });
+    await makeRow(db, { id: "under-parked", title: "A diagram of the league", parentId: "parked" });
   }, 30_000);
 
   test("a phrase is not found across the end of one text and the start of the next", async () => {
-    // The line is "Look at the third draft", and the title "Durable flows" stands beside the id "flows".
+    // The step is "Look at the third draft", and the title "Durable flows" stands beside the id "flows".
     expect(await ids('"third draft"')).toEqual(["flows"]);
     expect(await ids('"draft look"')).toEqual([]);
     expect(await ids('"flows flows"')).toEqual([]);
@@ -145,8 +145,8 @@ describe("finding rows", () => {
       return [first.row.id, first.passages[0]?.label, first.passages[0]?.place];
     };
     expect(await place("durable")).toEqual(["flows", undefined, undefined]);
-    expect(await place("pickups")).toEqual(["flows", "On you", { part: "on-you", at: 0 }]);
-    expect(await place("third draft")).toEqual(["flows", "Ticked off", { part: "ticked", at: 0 }]);
+    expect(await place("pickups")).toEqual(["flows", "On you", { part: "plan", at: 1 }]);
+    expect(await place("third draft")).toEqual(["flows", "Plan, done", { part: "plan", at: 2 }]);
     expect(await place("first night")).toEqual(["flows", "Waiting on", { part: "waiting", at: 0 }]);
     expect(await place("api#226")).toEqual(["flows", "Pull request", { part: "step", at: 0 }]);
     expect(await place("check-ins")).toEqual(["flows", "Pull request", { part: "step", at: 0 }]);
@@ -192,15 +192,14 @@ describe("finding rows", () => {
   });
 
   test("a row that says it in one place is not hidden by one that has every word apart", async () => {
-    await setRow(db, { id: "long", title: "Long plan" });
-    await writeDoc(db, { row: "long", body: "Mermaid swims.\n\nA known shore.\n\nSome people.\n\nThe tide." });
+    await makeRow(db, { id: "long", title: "Long plan", doc: "Mermaid swims.\n\nA known shore.\n\nSome people.\n\nThe tide." });
     try {
       expect((await found("mermaid known people tide")).map((result) => [result.row.id, result.missing])).toEqual([
         ["d2", ["tide"]],
         ["long", []],
       ]);
     } finally {
-      await setRow(db, { row: "long", archived: true });
+      await setField(db, "long", "archived", "true");
     }
   });
 

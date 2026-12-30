@@ -7,10 +7,11 @@ import { chainGraph } from "../graph";
 import { follow } from "../live";
 import { parseQuery } from "../search";
 import { search } from "../search-text";
-import { setRow, UserError } from "../store";
+import { UserError } from "../user-error";
 import { everyStep, isWaitedFor, nextTime, openWays, untilWords, waitState, type WaitInput } from "../waits";
 import { FakeGitHub } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow } from "./rows";
 
 let db: Db;
 let gh: FakeGitHub;
@@ -27,7 +28,7 @@ const wait = (input: WaitInput, after: string[] = [], key = "hold"): StepInput =
 beforeEach(async () => {
   db = await testDb();
   gh = new FakeGitHub();
-  for (const [id, title] of [["work", "Work"], ["other", "The other work"]]) await setRow(db, { id, title });
+  for (const [id, title] of [["work", "Work"], ["other", "The other work"]]) await makeRow(db, { id, title });
   for (const name of ["acme/api#1", "acme/web#2", "acme/lib#3", "acme/lib#4"]) gh.add(name);
 });
 

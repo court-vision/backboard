@@ -1,6 +1,6 @@
 import { count, plainLogin, sameLogin, type Review, type Verdict } from "./checks";
 import type { Reaction } from "./facts";
-import { UserError } from "./store";
+import { UserError } from "./user-error";
 import { MAX_WHY } from "./waits";
 
 /**

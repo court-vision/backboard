@@ -1,35 +1,63 @@
 # Backboard
 
-Where a project's work is organized. Backboard stores nested **rows**, each with an optional **doc**,
-shows them on one screen, and gives Claude a connector to read and write them. It checks nothing a
-thread writes and works nothing out from it: a row says what a thread wrote there. The one thing it
-does is merge a row's pull requests in order, when its owner says so. The owner can also close out
-his side of a row from the screen: mark it done, or tick off a line that is on him.
+Where a project's work is organized. Backboard stores nested **rows**, each of them one markdown
+file, shows them on one screen, and gives Claude a connector to read and write them. It checks nothing
+a thread writes and works nothing out from it: a row says what a thread wrote there. The one thing it
+does is merge a row's pull requests in order, when its owner says so. The owner answers from the
+screen: they tick the steps that are theirs, with a note or without, and that changes the same file.
 
 It was built for Court Vision's way of working (many Claude threads, one person steering) but knows
 nothing about Court Vision.
 
 ## The model
 
-- A **row** is one piece of work: a title, a status (a word the thread sets), and what is on the
-  owner. It may also have a link to its thread, a doc, a merge chain, and rows under it. Rows nest
-  to any depth.
-- A line that is **on the owner** starts with a word that says what it asks for: `Press:` (only the
+- A **row** is one piece of work, and it is one markdown file. Rows nest to any depth.
+- The file **opens with the row's fields**, one to a line, and under them is its **doc**
+  (`src/lib/front-matter.ts`):
+
+  ```markdown
+  ---
+  title: Fix the export button
+  status: On you
+  waiting_on: a try on a phone
+  thread: https://claude.ai/code/...
+  parent: web-app
+  ---
+
+  ## Plan
+  - [x] Find out why nothing happens
+  - [ ] Decide: should an export with no rows say so, or give an empty file?
+    - An empty file looks broken in most spreadsheets.
+  - [ ] Try: the export on your phone
+  ```
+
+- **`## Plan`** is a checklist of all that is left to do (`src/lib/plan.ts`). The screen draws it, and
+  shows it as done of total. Everything else in a doc is free text: rules, lessons, design notes.
+- A step that is **the owner's** starts with a word that says what it asks for: `Press:` (only the
   owner can do it, and work waits for it), `Decide:` (a question that needs an answer) or `Try:`
-  (something to look at or try, or an optional chore; no work waits for it). The screen puts the
-  lines of all rows in one list by that word. See "What is on you" under The screen.
-- A **doc** is markdown a thread writes however the work needs. One section has a fixed form,
-  because the screen draws it: `## Plan` is a checklist (`- [ ]` and `- [x]`), shown as done of
-  total. Everything else in a doc is free text: rules, lessons, design notes.
+  (something to look at or try, or an optional chore; no work waits for it). What is "on you" is these
+  steps, the open ones, read from the plan. It is written nowhere else.
+- **Every change is a new version of the file**, whoever made it: a thread through the connector, or
+  the owner on the screen. There is no other way to change a row, so each version is the whole of it,
+  and any two can be compared.
 - A fenced code block marked `d2` in a doc is drawn as a **diagram** (see "Diagrams" under The
   screen). A doc shows **images** too (see "Images" there). Everything else in a doc is shown as the
   markdown a thread wrote.
-- A thread **reads** its row's doc and the doc of every row above it, so a rule written once on a
-  top row reaches every thread under it.
-- A thread **writes** to its own row and to its parent.
+- A thread **reads** its row's file and the file of every row above it, so a rule written once on a
+  top row reaches every thread under it. It **writes** to its own row and to its parent.
 - The plan's form is kept by the instructions the connector hands Claude (`INSTRUCTIONS` in
-  `src/lib/connector.ts`), not by code. Nothing a thread writes is validated, except a merge chain,
-  which has to be one that can run.
+  `src/lib/connector.ts`), not by code. Nothing a thread writes is validated, except a row's fields,
+  and a merge chain, which has to be one that can run.
+
+Three things are kept beside the file, because they are not what somebody wrote about the row:
+
+- **The merge chain.** Its start is an order that the owner alone can give, and Backboard then merges
+  on GitHub by it. In the file it would be a line that any thread can write. The rest of it is a copy of
+  what GitHub says, which changes by itself many times an hour.
+- **Where a row stands among the ones beside it.** It says something about the list, not about the row.
+- **What the list, the search and the counts read** (`rows` in the database): the fields of the newest
+  version, its open steps that are the owner's, and how far its plan is. The write that saves a version
+  sets them from it (`save` in `src/lib/store.ts`), and nothing else writes them.
 
 ## The merge chain
 
@@ -73,8 +101,7 @@ GitHub at once, so the screen says from the start which ones are merged, ready o
 read merges nothing: a chain just declared is not started. The owner starts it from the screen. From then
 on Backboard merges a step when the steps before it are done and its ready checks pass, and it
 counts the step as done when its done checks pass. A step whose check says no, or whose deploy goes
-silent, stops there, and with it every step after it, and a line starting `Merge chain:` appears in
-what is on the owner. A pull request merged by hand is taken as merged. Declaring the chain again
+silent, stops there, and with it every step after it, and what is on the owner says so. A pull request merged by hand is taken as merged. Declaring the chain again
 stops it until the owner starts it again, because the owner's press covered the chain as it was. A
 step declared again with the same pull request keeps where it stood, except that a done step whose
 done checks changed counts only as merged until the new checks are read.
@@ -94,7 +121,7 @@ the merge, when it was told nothing). Then Backboard asks GitHub once (`watchSte
 - The deploy finished and its report got lost: the step is done and the chain goes on.
 - GitHub has something newer, such as a redeploy that began since: the 15 minutes count from that.
 - GitHub has nothing new, or cannot be read: the step is stuck. The screen says "Merged, deploy stuck",
-  and a started chain puts a line in what is on the owner. GitHub is not asked about that deploy again,
+  and a chain that was started is on the owner. GitHub is not asked about that deploy again,
   unless it was only away: then as below. If the deploy reports after all, the step moves on by itself and
   the line goes away.
 
@@ -273,40 +300,43 @@ for it, in the write that finished it.
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with eight calls:
+The connector is an MCP server at `/api/mcp` with seven calls:
 
 | Call | What it does |
 | --- | --- |
 | `tree` | Lists the rows, each parent followed by the rows under it. |
 | `search` | Finds rows by the words in them, best first, each with the places that match. See "Search" below. |
-| `read` | One row: its fields, its merge chain, its doc, and the doc of every row above it. |
-| `set` | Creates a row, or changes the fields passed: status, what it waits on, what is on the owner, its place. |
-| `write` | Replaces a row's doc. Earlier versions are kept. `if_version` refuses a write over a change the caller has not read. |
-| `edit` | Replaces one exact piece of a doc, or adds to its end. This is how a step gets ticked. |
+| `read` | One row: its file, what the owner last saved in it as a diff, its merge chain, and the file of every row above it. |
+| `write` | Makes a row from its file, or replaces the whole file of one. `if_version` refuses a write over a change the caller has not read. A field that is left out stays as it was. |
+| `edit` | Replaces one exact piece of a file, or adds to its end. This is how a status is changed and a step is ticked. |
 | `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
 | `chain` | Declares a row's merge chain, the reviews each pull request needs, its waits and what its checks need too, replacing the one it had. An empty list removes it. |
 
-Nothing is deleted. A row leaves the list when `archived` is set, and every version of a doc stays.
+Nothing is deleted. A row leaves the list with `archived: true`, and every version of its file stays.
 Claude cannot start a chain or merge anything: only the owner can, from the screen.
 
 Claude Code hands a session only the first 4,096 characters of a connector's instructions (measured
 2026-12-22), and `INSTRUCTIONS` is longer than that. The descriptions of the calls arrive whole. So
 what every thread has to know goes near the top of the instructions or on the call it is about.
 
+A thread is not told when the owner saves something. It sees it when it reads its row, as a diff, and an
+`edit` that was made without that read is answered with it. A session that began before a row was one file
+may still call `set`, which is gone, and is told how the same thing is done now.
+
 ## Search
 
 One search (`src/lib/search.ts`) serves the owner's search field and the connector's `search` call,
 so both find the same rows in the same order.
 
-- **Where it looks:** a row's title and id, what it waits on, what is on the owner (the lines he
-  ticked off too), the newest version of its doc, and the pull requests and waits of its merge chain.
+- **Where it looks:** a row's title and id, what it waits on, its plan and the rest of its doc in the
+  newest version, and the pull requests and waits of its merge chain.
   Archived rows are found too, last, and marked as archived.
 - **What it matches:** words, not meaning. A word is found from the start of a word, with its other
   endings (`merge` finds merged and merging), and part of a name counts (`alert user` finds
   `OPS_ALERT_USER_IDS`). Words in double quotes are found side by side. Common words (the, what,
   did) are left out.
 - **The order:** rows with the most of the words in one place first (one paragraph, list item, table
-  row or line on the owner, with the row's title and the heading above it counting too), then those
+  row or step of the plan, with the row's title and the heading above it counting too), then those
   with them side by side, then those with them in the title. A row that lacks some of the words is
   listed only when it has more of them together than any other, or when no row has them all, and it
   says what it lacks.
@@ -335,7 +365,7 @@ status, plan progress, how long ago each changed and how many things are on you.
 chain is not finished has a small drawing of it and says where it stands. The rows under a row stand
 on a shade of their own with a lighter title, and a line ties them to it (`src/lib/nesting.ts`), so
 a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
-stays put (its title, its status, Mark done), then what is on you, its merge chain, its plan, and
+stays put (its title, its status, Undo and Mark done), then what is on you, its merge chain, its plan, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
 The switch in the top bar changes the list to what is on you across all rows, and counts it, or to
 every merge chain as one graph.
@@ -410,22 +440,21 @@ exactly.
 
 One list of everything on you, across all rows (`src/lib/on-you.ts`), in parts:
 
-- **Press now**: the merge chains that are ready to start, and the lines that start with `Press:`.
+- **Press now**: the merge chains that are ready to start, and the open steps that start with `Press:`.
   A chain that was started and stopped has its line here too.
-- **Decide**: the lines that start with `Decide:`.
-- **Try when you like**: the lines that start with `Try:`.
-- **Not sorted**: the lines that start with none of the three. Nothing is guessed from the rest of a
-  line. A thread that writes one is told how to sort it, and the line is kept either way.
+- **Decide**: the open steps that start with `Decide:`.
+- **Try when you like**: the open steps that start with `Try:`.
 
-No thread writes a line for a merge chain that is ready. Whether it is follows from its steps, so a
-chain is in the list from the moment it could go through, and out of it once you start it. The
-chains that are not started and could not go through now, or have a wait on them, stand under Press
+Each step is drawn as its row's plan has it, with what is written under it, so there is one text to
+read and to keep true. No thread writes a step for a merge chain. Whether it is ready follows from its
+steps, so a chain is in the list from the moment it could go through, and out of it once you start it.
+The chains that are not started and could not go through now, or have a wait on them, stand under Press
 now as **Not yet**, with what holds them up. They are not counted. A row that is set aside for Later
 does not put its chain here.
 
 Each part lists the rows that ask, in the order the list is in. A click on a row opens it. The box
-before a line ticks it off (see "What you can change from the screen"), and the list then says what
-was ticked, with a button that puts it back. A part stays open or closed as you last left it.
+before a step and the pencil after it are the same as in the open row: see "What you can change from
+the screen". A part stays open or closed as you last left it.
 
 ### Every merge chain as one graph
 
@@ -508,33 +537,33 @@ chart, a GIF. The images are kept in Backboard's own database, so there is nothi
 
 ### What you can change from the screen
 
-Two moves on the open row, each with its own undo (`ownerMove` in `src/lib/store.ts`):
+Everything you change is a new version of the row's file, by you, with the time. So a thread that reads
+its row sees what you did, and every version can be opened at the foot of the row.
 
-- **Tick off** a line that is on you: you did it, decided it or saw it. The line leaves the row and
-  sits under "Ticked off on the screen", where **Put back** returns it. The box before a line in the
-  list of what is on you is the same move.
-- **Mark done**: the status becomes Done and every line on you is ticked off. **Undo** puts the row
-  back as it was. The mark is made on the row as your page showed it: if a thread changed the row
-  after the page was drawn, nothing is marked and the page shows the row as it is now, so a line
-  you never saw is not ticked off.
+**Tick a step, or write a note, and Save.** The box before each of your steps ticks it, and the pencil
+opens a field for a note. Ticking a `Decide:` opens it too, for the answer. You can do this for as many
+steps as you like, on several rows, in the list or in the open row (the same step is one thing in both).
+Nothing is saved before you press **Save** in the bar at the foot of the screen, or Ctrl or Cmd and Enter in a
+note. Each row then gets one new version. What you have not saved stays in the tab, also when you reload it.
 
-Those are the moves that are safe to make without a thread, for two reasons. They are about your
-side of a row: whether you are satisfied, and what is on you. And nothing has to happen next, which
-matters because Backboard cannot tell a thread that you made one. A move that needs Claude to act
-(more work on a row, a change of plan, stop working on this) still belongs in chat, and the plan,
+- The tick is `[x]` in the plan. The note is a line under the step, signed: `- **maya, 2026-12-30:** An
+  empty file.` Nothing else in the file changes (`changeSteps` in `src/lib/plan.ts`).
+- **The last open step makes the row Done**, if its merge chain is done and so is every row under it.
+- When steps of the thread's are left and the status was `On you`, it becomes `Answered`: it is the
+  thread's turn. Any other status stays as the thread set it. A tick you take back makes it `On you` again.
+- If a thread changed or removed a step while you had it open, your tick is not put on words you did not
+  read. The other steps are saved, and the bar says which one was not, with your note.
+
+**Mark done** ticks every step that is yours and sets the status to Done, whatever else is open. A thread
+that changes it after that is told that it was you, and to set it back unless you asked for more.
+
+**Undo** takes back what you saved last on the row, with a new version that has the text from before it. It is
+there until a thread writes the row. Like Mark done, it is made on the row as your page showed it: if a
+thread changed the row after the page was drawn, nothing is done and the page shows the row as it is now.
+
+A move that needs Claude to act at once (more work on a row, a change of plan, stop working on this) still
+belongs in chat, because Backboard cannot tell a thread that you saved something. The rest of the plan,
 the doc, the merge chain's steps and where a row sits stay a thread's to write.
-
-A move is stored as yours, with the time, and the connector shows it to every thread that reads or
-writes the row. Two things then hold whatever a thread sends, so that a thread with an older picture
-of the row cannot quietly put it back:
-
-- A line you ticked off stays off, also when it is sent again with another word for its kind. The
-  thread is told it was left out, and writes a new line when something new is on you.
-- A thread can write another status over your Done, because work can start again on your word in a
-  thread. It is told that your mark stands unless you asked for that, and the row keeps a note of
-  what you marked and who changed it, which the screen shows under the row's header.
-
-The merge chain's own lines ("Merge chain: ...") follow the chain and cannot be ticked.
 
 ### The merge chain on the screen
 
@@ -597,7 +626,7 @@ says at once that it is at work ("Starting…"), the press is sent from the page
 drawn again in place (`src/components/chain-buttons.tsx`). After a start the buttons keep their places for a
 second, so that the second tap of a double tap does not land on Stop.
 
-Beyond these and the two moves above, the screen is read-only: threads write through the connector.
+Beyond these and what is above, the screen is read-only: threads write through the connector.
 
 ## Setting it up
 
@@ -655,15 +684,19 @@ bun run build
 | Path | What is there |
 | --- | --- |
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
-| `src/lib/store.ts` | Every read and write of rows and docs. The connector and the screen both go through it. |
-| `src/lib/doc.ts` | Finds the Plan section in a doc, the headings of the rest, and the pieces search looks through. |
+| `src/lib/store.ts` | Every read and write of rows. The connector and the screen both go through it, and every write goes through its `save`. |
+| `src/lib/front-matter.ts` | The fields a row's file opens with: their schema, reading them and writing them. |
+| `src/lib/plan.ts` | The steps of a plan, which are the owner's, and ticking one or putting a note under it. |
+| `src/lib/doc.ts` | The parts of a doc: its Plan section, the headings of the rest, and the pieces search looks through. |
+| `src/lib/diff.ts` | The lines that differ between two versions. |
+| `src/lib/rows-to-files.ts` | The migration that moved each row's fields, and what was on the owner, into its file. |
 | `src/lib/search.ts` | Search: taking the words apart, the index, finding and ordering rows, and cutting the passages to show. It runs in the browser and on the server. |
 | `src/lib/search-text.ts`, `src/app/api/text` | The text a search looks in, read from the database, and sending a tab the part it does not have. |
 | `src/lib/text-copy.ts` | A tab's copy of that text, and its index. |
 | `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
 | `src/lib/images.ts`, `src/app/image` | The images docs show: storing one, sending it to a browser or a shell, and which images of a doc are there. |
 | `src/lib/image-pass.ts` | The pass a thread's shell sends and fetches images with. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The eight calls, the instructions Claude gets, and the token check. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/reviews.ts` | The reviews a step needs: declaring them, reading a signed one, and where each stands. |
@@ -679,9 +712,9 @@ bun run build
 | `src/lib/pull-card.ts`, `src/app/api/pull` | What the card over a link to a pull request says. |
 | `src/lib/pull-names.ts` | The pull requests a doc names in plain text, which the screen makes links of. |
 | `src/lib/summary.ts` | A pull request's summary, taken from the first paragraph of its description. |
-| `src/lib/asks.ts` | The word a line on the owner starts with, and the part of the list it puts the line in. |
-| `src/lib/on-you.ts` | The list of what is on you: which lines and which chains go where, and the count. |
-| `src/lib/ticked.ts` | Which line was just ticked off in that list, as the page's address says it. |
+| `src/lib/asks.ts` | The word a step of the owner's starts with, and the part of the list it puts the step in. |
+| `src/lib/on-you.ts` | The list of what is on you: which steps and which chains go where, and the count. |
+| `src/lib/saving.ts`, `src/app/api/save` | What the owner has changed and not saved yet, and his Save. |
 | `src/lib/sections.ts` | Which of the list's three sections a row sits in. |
 | `src/lib/sort.ts` | The orders the list can be in. |
 | `src/lib/nesting.ts` | The rows above and under each row, and the lines that tie the rows under a row to it. |
@@ -691,11 +724,12 @@ bun run build
 | `src/lib/later.ts` | One more look some time after a report: a moment after a bot commented, when a deploy has been silent for too long, and when GitHub can be read again. |
 | `src/instrumentation.ts` | What runs when the server starts: it sets the timers for unfinished deploys again. |
 | `src/app/api/chain` | The screen's three merge chain buttons. |
-| `src/app/api/row` | The owner's moves on a row: mark done, tick off a line, and their undos. |
+| `src/app/api/row` | The owner's moves on a whole row: Mark done, and Undo. |
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
-| `src/components/on-you.tsx`, `ask-line.tsx` | The list of what is on you, and one line of it with its button, which the open row draws too. |
+| `src/components/on-you.tsx`, `his-step.tsx` | The list of what is on you, and one step of it, which the open row draws too. |
+| `src/components/saving.tsx` | A step's box and note, the bar with Save, and what is kept in the tab until then. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
 | `src/components/pull-tip.tsx` | The card over a link to a pull request. |
 | `src/components/chain-map.tsx` | The drawing of every chain as one graph. |
@@ -712,5 +746,6 @@ bun run build
 
 - Steps that do something other than merge a pull request.
 - A GitHub App in place of a personal token, so that Backboard holds a narrower key.
-- Changing more of a row from the screen than marking it done and ticking off a line: its plan,
-  its doc, its place in the tree, parking or archiving it.
+- Changing more of a row from the screen than its owner's steps and Done: the rest of its plan, its
+  doc, its place in the tree, parking or archiving it.
+- Telling a thread that the owner saved something. It sees that when it reads its row.

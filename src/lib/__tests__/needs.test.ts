@@ -5,9 +5,10 @@ import { chainStatus } from "../chain-status";
 import { ciVerdict } from "../checks";
 import type { Db } from "../db";
 import { asJudged, judge, type Need, type Rerun, type Standing } from "../needs";
-import { readRow, setRow, UserError } from "../store";
+import { UserError } from "../user-error";
 import { FakeGitHub, failedRun, red } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, onOwner } from "./rows";
 
 const MINUTE = 60_000;
 const at = (minutes: number) => new Date(Date.now() + minutes * MINUTE).toISOString();
@@ -135,7 +136,7 @@ describe("a chain with a check that needs another step", () => {
   beforeEach(async () => {
     db = await testDb();
     gh = new FakeGitHub();
-    await setRow(db, { id: "work", title: "Work" });
+    await makeRow(db, { id: "work", title: "Work" });
     gh.add("acme/registry#1");
     gh.add("acme/api#2", { ci: red(failedRun("contract", 7, at(-60))) });
     gh.add("acme/web#3");
@@ -144,7 +145,7 @@ describe("a chain with a check that needs another step", () => {
   const api = () => gh.pulls.get("acme/api#2")!;
   const step = async (key: string) => (await readChain(db, "work"))!.steps.find((one) => one.key === key)!;
   const status = async () => chainStatus((await readChain(db, "work"))!, prName);
-  const onYou = async () => (await readRow(db, "work")).row.onYou;
+  const onYou = () => onOwner(db, "work");
   const declare = async (steps: StepInput[] = [REGISTRY, API]) => {
     await declareChain(db, { row: "work", steps });
     await advance(db, gh, "work", "all");

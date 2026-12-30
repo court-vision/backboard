@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Chakra_Petch, Geist, Geist_Mono } from "next/font/google";
 
 import { PullTip } from "@/components/pull-tip";
+import { Saving } from "@/components/saving";
 import { Tooltip } from "@/from-frontend/components/desk/Tooltip";
 
 import "./globals.css";
@@ -23,7 +24,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className={`${body.variable} ${mono.variable} ${wordmark.variable}`}>
       <body>
-        {children}
+        <Saving>{children}</Saving>
         <Tooltip className="tip" />
         <PullTip />
       </body>

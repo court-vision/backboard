@@ -61,7 +61,7 @@ export async function migrate(db: Db): Promise<void> {
     );
     for (const migration of MIGRATIONS) {
       if (applied.has(migration.name)) continue;
-      for (const statement of migration.statements) await sql.query(statement);
+      for (const statement of migration.statements) await (typeof statement === "string" ? sql.query(statement) : statement(sql));
       await sql.query("insert into schema_migrations (name) values ($1)", [migration.name]);
     }
   });
