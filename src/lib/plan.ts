@@ -33,7 +33,10 @@ const width = (text: string) => [...text].reduce((at, char) => at + (char === "\
 const spaceOf = (line: string) => /^\s*/.exec(line)![0];
 const indentOf = (line: string) => width(spaceOf(line));
 /** A line moved out by so many columns. */
-const movedOut = (line: string, by: number) => (line.trim() === "" ? "" : " ".repeat(indentOf(line) - by) + line.trimStart());
+const movedOut = (line: string, by: number) => (line.trim() === "" ? "" : " ".repeat(Math.max(0, indentOf(line) - by)) + line.trimStart());
+
+/** Plain words. Right under an item or its words they go on with it, also at the left edge. */
+const isText = (line: string) => line.trim() !== "" && ![ITEM, HEADING, FENCE, TABLE_ROW].some((other) => other.test(line));
 
 function placed(lines: string[]): Placed[] {
   const plan = planLines(lines);
@@ -43,21 +46,19 @@ function placed(lines: string[]): Placed[] {
     const task = plan.code[at] ? null : TASK.exec(lines[at]);
     if (!task) continue;
     const marker = width(ITEM.exec(lines[at])![0]); // how far in the lines under the step stand
-    const more = (index: number) => {
-      const line = lines[index];
-      return !plan.code[index] && line.trim() !== "" && ![ITEM, HEADING, FENCE, TABLE_ROW].some((other) => other.test(line));
-    };
+    const more = (index: number) => !plan.code[index] && isText(lines[index]);
+    const goesOn = (index: number) => more(index) && !plan.code[index - 1] && (ITEM.test(lines[index - 1]) || more(index - 1));
     let words = at + 1;
     while (words < plan.to && more(words)) words += 1;
     let end = words;
     for (let index = words; index < plan.to; index += 1) {
       if (lines[index].trim() === "") continue;
-      if (indentOf(lines[index]) < marker) break;
+      if (indentOf(lines[index]) < marker && !goesOn(index)) break;
       end = index + 1;
     }
     const text = [lines[at].slice(task[0].length), ...lines.slice(at + 1, words)].map((line) => line.trim()).join(" ").trim();
     const details = lines.slice(words, end);
-    const edge = Math.min(...details.filter((line) => line.trim() !== "").map(indentOf));
+    const edge = Math.min(...details.filter((line) => line.trim() !== "").map(indentOf).filter((indent) => indent >= marker));
     const under = details.map((line) => movedOut(line, edge)).join("\n").replace(/^\n+/, "").trimEnd();
     steps.push({ done: task[1] !== " ", text, ask: readAsk(text), under, at, end: end - 1, indent: marker });
   }
@@ -120,7 +121,10 @@ export function changeSteps(text: string, changes: StepChange[], signed: string)
     const words = change.note.replace(/\s+/g, " ").trim();
     const note = noteOf(signed, words);
     // A save that got no answer is sent again, and may have been made the first time.
-    if (words && !step.under.split("\n").includes(note)) lines.splice(step.end + 1, 0, " ".repeat(step.indent) + note);
+    if (!words || step.under.split("\n").includes(note)) continue;
+    // Words that stand right under the step without being its own would become the note's.
+    const apart = isText(lines[step.end + 1] ?? "") ? [""] : [];
+    lines.splice(step.end + 1, 0, " ".repeat(step.indent) + note, ...apart);
   }
   const next = lines.join("\n");
   return {

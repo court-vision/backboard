@@ -101,6 +101,20 @@ describe("what the owner changes in a plan", () => {
     expect(planSteps(next)[1].under).toBe(`- **${WHO}:** Gray.`);
   });
 
+  test("a note stands after the last line of the step, also when that line is at the left edge", () => {
+    const doc = "## Plan\n- [ ] Decide: the color\n  - [ ] Decide: and in the\ndark?\n- [ ] Try: it\n  - on a\nphone\n\nThe end.";
+    expect(planSteps(doc).map((step) => step.under)).toEqual(["- [ ] Decide: and in the\ndark?", "", "- on a\nphone"]);
+    expect(changeSteps(doc, [change("0 Decide: the color", true, "Blue."), change("0 Decide: and in the dark?", true, "Gray."), change("0 Try: it", true, "Fine.")], WHO).text).toBe(
+      `## Plan\n- [x] Decide: the color\n  - [x] Decide: and in the\ndark?\n    - **${WHO}:** Gray.\n  - **${WHO}:** Blue.\n- [x] Try: it\n  - on a\nphone\n  - **${WHO}:** Fine.\n\nThe end.`,
+    );
+  });
+
+  test("words right under a step that are not its own do not become its note's", () => {
+    const doc = "## Plan\n- [ ] Try: it\n  | a |\nAll of it by Friday.";
+    const next = changeSteps(doc, [change("0 Try: it", true, "Fine.")], WHO).text;
+    expect(next).toBe(`## Plan\n- [x] Try: it\n  | a |\n  - **${WHO}:** Fine.\n\nAll of it by Friday.`);
+  });
+
   test("a step that is gone, was reworded, or is not his is left alone and comes back", () => {
     const changes = [change("0 Try: the lists", true, "Fine."), change("0 Ship it", true)];
     expect(changeSteps(DOC, changes, WHO)).toEqual({ text: DOC, missed: changes, ticked: false, unticked: false, changed: false });

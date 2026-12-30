@@ -5,8 +5,8 @@
 
 /** One of his steps as he left it on the screen. */
 export type Edit = {
-  /** Whether it was ticked before he touched it. */
-  was: boolean;
+  /** Whether it was ticked before he touched it. Null when a Save got no answer, so that nobody knows. */
+  was: boolean | null;
   done: boolean;
   note: string;
   /** What stood under the step when he last changed something on it. */
@@ -50,7 +50,7 @@ export function without(edits: Edits, sent: Edits, failed: string[]): Edits {
     if (failed.includes(row)) continue;
     for (const [key, edit] of Object.entries(steps)) {
       // A step that is not in the edits any more is as it was before he touched it.
-      const now = left[row]?.[key] ?? { done: edit.was, note: "", seen: edit.seen };
+      const now = left[row]?.[key] ?? { done: edit.was ?? edit.done, note: "", seen: edit.seen };
       left = withEdit(left, row, key, now === edit ? { ...edit, was: edit.done, note: "" } : { ...now, was: edit.done });
     }
   }
@@ -58,14 +58,15 @@ export function without(edits: Edits, sent: Edits, failed: string[]): Edits {
 }
 
 /**
- * What is still to be saved when it is not known whether `sent` was. A step he put back as it was
- * meanwhile may be saved the other way by now, so putting it back is saved as well.
+ * What is still to be saved when it is not known whether `sent` was. Each of its steps may be ticked
+ * either way by now, so what he makes of it is to be saved whatever it is, also if he puts it back.
  */
 export function maybeSaved(edits: Edits, sent: Edits): Edits {
   let left = edits;
   for (const [row, steps] of Object.entries(sent)) {
     for (const [key, edit] of Object.entries(steps)) {
-      if (!left[row]?.[key]) left = withEdit(left, row, key, { was: edit.done, done: edit.was, note: "", seen: edit.seen });
+      const now = left[row]?.[key] ?? { done: edit.was ?? edit.done, note: "", seen: edit.seen };
+      left = withEdit(left, row, key, { ...now, was: null });
     }
   }
   return left;

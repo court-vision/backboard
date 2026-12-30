@@ -29,12 +29,17 @@ describe("what is not saved yet", () => {
     expect(without(withEdit(sent, "desk", "b", { ...ticked, done: false }), sent, [])).toEqual({ desk: { b: { was: true, done: false, note: "", seen } } });
   });
 
-  test("after a save with no answer all of it is left, and so is what he put back meanwhile", () => {
+  test("after a save with no answer all of it is left, and so is what he puts back, then or later", () => {
     const sent = withEdit(withEdit(NONE, "desk", "a", ticked), "desk", "b", ticked);
-    expect(maybeSaved(sent, sent)).toEqual(sent);
+    const unsure = { ...ticked, was: null };
+    expect(maybeSaved(sent, sent)).toEqual({ desk: { a: unsure, b: unsure } });
     // The tick may be in the file by now, so taking it back has to be sent.
-    const back = maybeSaved(withEdit(sent, "desk", "b", { ...ticked, done: false }), sent);
-    expect(back).toEqual({ desk: { a: ticked, b: { was: true, done: false, note: "", seen } } });
-    expect(maybeSaved(NONE, sent)).toEqual({ desk: { a: { was: true, done: false, note: "", seen }, b: { was: true, done: false, note: "", seen } } });
+    const back = { ...unsure, done: false };
+    expect(maybeSaved(withEdit(sent, "desk", "b", { ...ticked, done: false }), sent)).toEqual({ desk: { a: unsure, b: back } });
+    const later = withEdit(maybeSaved(sent, sent), "desk", "b", back);
+    expect(later).toEqual({ desk: { a: unsure, b: back } });
+    // Once one is answered it is known again.
+    expect(without(later, later, [])).toEqual({});
+    expect(without(withEdit(later, "desk", "a", back), later, [])).toEqual({ desk: { a: { ...ticked, was: true, done: false } } });
   });
 });

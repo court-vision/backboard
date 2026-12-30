@@ -40,7 +40,6 @@ const LABEL: Record<ChainState, string> = {
 };
 
 /** The states in which someone has to look at a step. */
-/** The states in which somebody has to act on a step. */
 export const HELD: StepState[] = ["blocked", "failed", "stuck"];
 
 /** What a step's checks say against merging it, apart from waiting for its turn. */
