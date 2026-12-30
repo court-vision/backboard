@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { CHAIN_ON_YOU_PREFIX } from "./asks";
 import {
   CHECK_AFTER,
   CheckError,
@@ -24,7 +23,7 @@ import { later } from "./later";
 import { announce } from "./live";
 import { asJudged, checkNeeds, judge, refused, type Judged, type Need, type NeedInput, type Rerun, type Standing } from "./needs";
 import { checkReviews, quietly, quietBots, reviewVerdict, unaskedVerdict, wantsRuns, wentPast, type AppRun, type ReviewAsk, type ReviewAskInput, type Seen } from "./reviews";
-import { UserError } from "./store";
+import { UserError } from "./user-error";
 import { summaryOf } from "./summary";
 import { chainMayBeDone, checkWait, reach, readWaits, toWait, WAITS_SQL, type DeclaredWait, type Wait, type WaitInput, type WaitRecord } from "./waits";
 
@@ -161,7 +160,6 @@ export const MAX_STEPS = 30;
 export const MAX_PLAN = 200;
 const KEY_SHAPE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const METHODS: MergeMethod[] = ["merge", "squash", "rebase"];
-const ON_YOU_PREFIX = CHAIN_ON_YOU_PREFIX;
 // A step stays "merging" only for the length of one call to GitHub. If the process died in between,
 // the claim is given up after this long so the step can be looked at again.
 const MERGE_CLAIM_SECONDS = 120;
@@ -479,9 +477,9 @@ export async function stepOf(db: Sql, { repo, pr }: PrName): Promise<{ step: Ste
   return record ? { step: toStep(record), row: { id: record.row_id, title: record.row_title } } : null;
 }
 
-async function lockRow(sql: Sql, rowId: string): Promise<StartRecord & { on_you: unknown }> {
-  const [row] = await sql.query<StartRecord & { on_you: unknown }>(
-    `select chain_started_at, chain_started_by, on_you from rows where id = $1 for update`,
+async function lockRow(sql: Sql, rowId: string): Promise<StartRecord> {
+  const [row] = await sql.query<StartRecord>(
+    `select chain_started_at, chain_started_by from rows where id = $1 for update`,
     [rowId],
   );
   if (!row) throw new UserError(`The row "${rowId}" does not exist. Call tree to see the rows.`);
@@ -567,12 +565,11 @@ export async function declareChain(
         ],
       );
     }
-    const kept = list<string>(row.on_you).filter((line) => !String(line).startsWith(ON_YOU_PREFIX));
     await sql.query(
-      `update rows set chain_started_at = null, chain_started_by = null, chain_waived_at = null, on_you = $2::jsonb,
-              updated_at = now(), updated_by = coalesce($3, updated_by)
+      `update rows set chain_started_at = null, chain_started_by = null, chain_waived_at = null,
+              updated_at = now(), updated_by = coalesce($2, updated_by)
         where id = $1`,
-      [input.row, JSON.stringify(kept), by],
+      [input.row, by],
     );
     const waiting: string[] = [];
     for (const id of mayBeDone) waiting.push(...(await chainMayBeDone(sql, id)));
@@ -633,12 +630,8 @@ export async function startChain(db: Db, rowId: string, by: string, { waive = fa
 /** Stops a started chain. Nothing more is merged until it is started again. What is merged stays merged. */
 export async function stopChain(db: Db, rowId: string): Promise<void> {
   await db.tx(async (sql) => {
-    const row = await lockRow(sql, rowId);
-    const kept = list<string>(row.on_you).filter((line) => !String(line).startsWith(ON_YOU_PREFIX));
-    await sql.query(`update rows set chain_started_at = null, chain_started_by = null, chain_waived_at = null, on_you = $2::jsonb where id = $1`, [
-      rowId,
-      JSON.stringify(kept),
-    ]);
+    await lockRow(sql, rowId);
+    await sql.query(`update rows set chain_started_at = null, chain_started_by = null, chain_waived_at = null where id = $1`, [rowId]);
   });
   announce(rowId);
 }
@@ -1218,7 +1211,6 @@ export async function advance(
   }
 
   await watchSteps(db, gh, rowId);
-  await syncOnYou(db, rowId);
   return result;
 }
 
@@ -1275,42 +1267,6 @@ function watch(db: Db, gh: GitHub, step: Step, whenPast: number): void {
   };
   const ms = at - Date.now();
   later(`the step ${key} of ${rowId}`, look, ms > 0 ? ms : whenPast);
-}
-
-/**
- * Keeps the row's on_you in step with a started chain: one line for each
- * step that someone has to act on. Only lines that start with ON_YOU_PREFIX
- * are touched, so what a thread wrote stays.
- */
-async function syncOnYou(db: Db, rowId: string): Promise<void> {
-  const changed = await db.tx(async (sql) => {
-    const row = await sql.query<StartRecord & { on_you: unknown }>(
-      `select chain_started_at, chain_started_by, on_you from rows where id = $1 for update`,
-      [rowId],
-    );
-    if (row.length === 0) return false;
-    const current = list<string>(row[0].on_you).map(String);
-    const mine: string[] = [];
-    if (row[0].chain_started_at !== null) {
-      for (const step of await stepsOf(sql, rowId)) {
-        if (step.state === "blocked") mine.push(`${ON_YOU_PREFIX}${prName(step)} is blocked. ${step.note ?? ""}`.trim());
-        if (step.state === "failed") mine.push(`${ON_YOU_PREFIX}${prName(step)} failed. ${step.note ?? ""}`.trim());
-        if (step.state === "stuck") {
-          mine.push(
-            `${ON_YOU_PREFIX}${prName(step)} is merged, but its deploy looks stuck. ${step.note ?? ""}. Look at the deploy where it runs. The chain goes on by itself once GitHub hears that it finished.`,
-          );
-        }
-      }
-    }
-    const next = [...current.filter((line) => !line.startsWith(ON_YOU_PREFIX)), ...mine];
-    if (next.length === current.length && next.every((line, index) => line === current[index])) return false;
-    await sql.query(`update rows set on_you = $2::jsonb, updated_at = now(), updated_by = 'Backboard' where id = $1`, [
-      rowId,
-      JSON.stringify(next),
-    ]);
-    return true;
-  });
-  if (changed) announce(rowId);
 }
 
 /* ---- finding the steps a report from GitHub is about ------------------- */

@@ -2,74 +2,74 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "mcp-handler";
 import { z } from "zod";
 
-import { readAsk } from "./asks";
 import { advance, checkSteps, declareChain, MAX_PLAN, MAX_STEPS, prName, readChain, readChains, type Chain, type Step, type StepInput } from "./chain";
 import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
 import { diagramReport } from "./diagrams";
+import { lineDiff } from "./diff";
+import { fieldsOf } from "./front-matter";
 import { githubFromEnv, type GitHub } from "./github";
 import { baseUrl } from "./github-oauth";
 import { newPass, PASS_MINUTES } from "./image-pass";
 import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
 import { MAX_NEEDS, sameCheck } from "./needs";
+import { countOnYou } from "./on-you";
+import { isHis, planSteps } from "./plan";
 import { MAX_REVIEWERS, MAX_REVIEWS, reviewCheck, reviewLabel } from "./reviews";
 import { excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
-import {
-  docAt,
-  editDoc,
-  listRows,
-  markStands,
-  markWrittenOver,
-  readRow,
-  setRow,
-  UserError,
-  writeDoc,
-  type Doc,
-  type Row,
-  type RowWithDoc,
-  type SetRowResult,
-  type TreeRow,
-} from "./store";
+import { isDone } from "./sections";
+import { ANSWERED, docAt, editFile, listRows, ownerSaves, readRow, saysOnYou, writeFile, type Doc, type Saved, type TreeRow } from "./store";
+import { UserError } from "./user-error";
 import { MAX_QUERY } from "./view";
 import { everyStep, isWait, MAX_EVENT, MAX_WHY, untilWords, waitState, type Wait } from "./waits";
 
 /**
- * What Claude gets: eight calls and the text below. Backboard checks nothing a
- * thread writes in a row or a doc, so this text is the only thing that keeps
- * the rows and the fixed part of a doc in shape. The one thing it holds a
- * thread to is what the owner did from the screen (see ownerMove in store.ts). Change it with care: every
- * thread that has the connector reads it when its session starts.
+ * What Claude gets: seven calls and the text below. Backboard checks nothing a
+ * thread writes but the fields of a row, so this text is the only thing that
+ * keeps the rows in shape. Change it with care: every thread that has the
+ * connector reads it when its session starts, and it reads no more than about
+ * the first 4,000 characters. What a thread cannot do without stands in those.
  */
-export const INSTRUCTIONS = `Backboard is where this project's work is organized. It stores rows and their docs and shows them to the owner on one screen. It checks nothing you write and works nothing out from it: a row says what a thread wrote there, so keep what you write true.
+export const INSTRUCTIONS = `Backboard is where this project's work is organized. It keeps rows and shows them to the owner on one screen. It does not check what you write, so keep it true.
 
-A row is one piece of work: a title, a status, what is on the owner, and optionally a link to its thread, a doc, a merge chain, and rows under it. Rows nest to any depth.
+A row is one piece of work, and it is one markdown file. The file opens with the row's fields, and its doc is under them:
+---
+title: Fix the export button
+status: In progress
+waiting_on:
+thread: https://claude.ai/code/...
+parent: web-app
+---
+
+## Plan
+- [x] Find out why nothing happens
+- [ ] Open the pull request
+- [ ] Try: the export on your phone
+
+Everything about the row is in its file, so there is one way to change any of it: edit replaces one exact piece of the file, and write replaces the whole of it. Each change is kept as a version. Only the merge chain, further down, has a call of its own.
 
 Before you work
-- Call tree and find your row. If there is none, create it with set, under the row the work belongs to.
-- Call search for what titles do not say: where something was decided, which row holds a rule or a pull request, whether work like yours already has a row. Search before you ask the owner what they may have settled already, and before you create a row.
-- Call read on your row. It returns your row's doc and the doc of every row above it. Those docs hold the plan and the rules you work under. Follow them. If your work has to depart from one, tell the owner and write down what they decide; never depart quietly.
+- Call tree and find your row. If there is none, make it with write. Its parent is the row the work belongs to.
+- Call search for what titles do not say: where something was decided, a rule, a pull request. Do that before you ask the owner what may be settled, and before you make a row.
+- Call read on your row. You get its file and those of the rows above it. They hold the plan and the rules you work under. If your work has to depart from one, tell the owner and write down what they decide.
 
-While you work, keep your row true
-- status: a word or two, set whenever it changes. Use one of these when it fits: Not started, In progress, Waiting, In review, On you, Later, Done. While you wait for something, set status to Waiting and waiting_on to what you wait for and until when.
-  The screen lists rows in three sections, and two status words decide where a top-level row sits, so write them exactly. Done, with every row under it Done too, puts it under Done. Later, with every row under it Later or Done, puts it under Later. Every other row is under Live. Later and Done stay closed until the owner opens them, so set Done only when the work is finished and nothing is left on the owner, set Later only for work nobody is on, and give any other state its own word.
-- on_you: every decision or action the owner owes on this row, one line each, written so they can act on it without opening the thread. The owner reads the lines of all rows as one list, in parts, and the word a line starts with puts it in its part:
-  "Press: " for what only the owner can do and work waits for, such as a setting or a secret. "Decide: " for a question that needs an answer. "Try: " for something to look at or try, or an optional chore, that no work waits for.
-  A merge chain needs no line: the list shows it by itself once it is ready to start.
-  Send the whole list each time. An empty list clears it. Clear a line when they have done it. Lines that start with "Merge chain:" are Backboard's own, about a running chain: they stay whatever you send. A line the owner ticked off on the screen stays off whatever you send: see below.
-- thread_url: the link to your thread.
+Keep your row true
+- status: a word or two, changed whenever it changes: Not started, In progress, Waiting, In review, On you, Later, Done, or another that fits. Done and Later, written exactly so, close the row away on the screen. So use Done only when nothing is left, on the owner either, and Later only for work nobody is on.
+- waiting_on: while you wait, what for and until when.
+- thread: the link to your thread. archived: true takes a row off the list.
+- "## Plan" is a checklist of all that is left to do, one step a line: "- [ ] step", and "- [x] step" once it is done.
+- What the owner has to do is a step of the plan too, and the word it starts with says that it is theirs. "Press: " is for what only they can do and work waits for. "Decide: " is for a question that needs an answer. "Try: " is for something to look at or an optional chore, which no work waits for. The screen's "On you" list is these steps, the open ones, of all rows. So write each so that it can be acted on without your thread, with its options and links in lines indented under it, and write it nowhere else. A merge chain that is ready to start is in that list by itself: write no step for it.
 
 What the owner does on the screen
-The owner can make two moves on a row from the screen. Each is his word about his side of the row, and Backboard keeps it as his: read, set and tree show it.
-- He ticks off a line that is on him: he has done it, decided it or seen it. The line leaves on_you and stays off. If you send the same line again, Backboard leaves it out and says so. When something new is on him, write a new line that says what is new.
-- He marks the row Done. The status becomes Done and every line on him is ticked off. Leave the status as he marked it. Set another status only when he has asked for more work on the row since, in a thread. If you think something is left, tell him in your thread and leave the row as it is.
-He can undo either move on the screen. Backboard does not tell a thread when he makes a move, so read your row before you write to it, and go by what it says now, not by what you remember of it.
+The owner ticks their steps, with a note or without, and saves. That changes the same file: the step is ticked, and the note is under it, signed. read shows you what they saved, as a diff. A note is their answer, so go by it, and do not ask again for what they ticked.
+- With the last open step ticked, the row becomes Done by itself, unless its merge chain or a row under it is not done. If steps of yours are left and the status said On you, it becomes Answered: go on with them, and set your own status.
+- The owner can also mark a row Done whatever is left. Leave it so, unless they have since asked for more in a thread.
+Nothing tells you when they save. Read your row when you come back to it, and go by what it says now.
 
-The doc
-A doc is markdown and yours to shape. One section has a fixed form, because the screen draws it:
-- "## Plan" is a checklist, one step per line: "- [ ] step", and "- [x] step" once it is done. The screen shows done of total as a bar. Tick a step with edit when it is done. Add a step with edit when the work grows.
-Everything else is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
+The rest of the doc
+Under the plan the doc is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
 
 Diagrams
 A fenced code block marked d2 is drawn on the screen as a diagram, from the D2 language (https://d2lang.com). Draw one where a picture says it faster than prose: how services connect, the steps of a flow, what waits on what, how a design changes what runs now.
@@ -91,7 +91,7 @@ When the work ends in pull requests, declare them with chain instead of listing 
 - reviews: the reviews the pull request needs before the merge. Say it on every pull request, with an empty list for one that needs none. See below.
 - needs: the checks of this pull request that cannot pass before another step is done, each with the step it needs and why. See below.
 - done: the checks that must pass after the merge for the step to count as done. "deployed" (every deployment GitHub records for the merge commit succeeded) or "deployed:<environment>". Give an empty list for a repository where a merge deploys nothing.
-- plan: the plan step the pull request belongs to, in the words of that line of "## Plan" in the row's doc, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
+- plan: the plan step the pull request belongs to, in the words of that step of the row's plan, so the owner sees which step the merge finishes. Give it on every step of a row that has a plan.
 Which reviews a pull request needs follows from the owner's rules, in the project's own instructions or in the docs above your row. Never leave one that is still missing to be known, in chat or in the doc: declare it in reviews, where each entry is one review that has to be there.
 - any_of: who can give it. One of them is enough, so two reviews that are both needed are two entries. A name is the reviewer's login on GitHub, a person's or a bot's. For a reviewer with no login of its own it is the heading its reviews open with.
 - why: why this pull request needs it, in a sentence for the owner. Leave it out when there is nothing to say.
@@ -101,11 +101,11 @@ A check can be red for a reason that another step of the chain takes away: a con
 - check: its name, as GitHub shows it on the pull request. step: the key of the step that has to be done first. This step comes after it.
 - why: why it cannot pass before, in a sentence for the owner.
 Until that step is done the screen says that the check waits for it, not that it failed, and the chain can be started. Once it is done, Backboard has GitHub run the check again, so do not do that yourself. A red check that no need names holds its step as ever, and so does one that is red again after that.
-A step can also be a wait: something the owner should hold off for before he merges the steps after it, and why. Declare one whenever a chain could merge today and should not yet, and say it there, not only in on_you or in chat. Do not put off declaring the chain instead. A wait has a key, which the steps after it name in after, and:
+A step can also be a wait: something the owner should hold off for before he merges the steps after it, and why. Declare one whenever a chain could merge today and should not yet, and say it there, not only in the plan or in chat. Do not put off declaring the chain instead. A wait has a key, which the steps after it name in after, and:
 - from: the earliest time, with its zone. chain: another row whose merge chain has to be done first. event: something that has to happen first and that no time or chain says. Give one of them, or more when all have to be so.
 - why: the reason, in a sentence or two for the owner.
 The screen tells him to wait until then, and stops when it is over. Backboard sees by itself when a time has come and when the other chain is done. The screen also draws every chain on one graph, with a line for each wait that names another row's chain, so when a chain goes after another row's, say it with chain and not in the words of an event. An event is over when you say so: declare the chain again with happened set to true on that wait. A wait holds nothing: the owner can start the chain past it, and a started chain does not stop at one. Where merging too early would break something, say that in why.
-Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that, so do not write a line for it in on_you. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and says so in on_you. While GitHub cannot be read, because its limit on requests is used up for one, a step says since when it may be behind and when it is read again. That happens by itself, so do not ask the owner to press Check again for it. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
+Backboard reads everything else about a pull request from GitHub, when you declare the chain and whenever GitHub reports; you do not write a pull request's state or what it does anywhere in Backboard. A pull request that is already merged shows as merged. The owner starts the chain from the screen. The screen says by itself which chains are ready for that. From the start on Backboard merges each step when the steps before it are done and its ready checks pass, and it stops at a step that fails, or whose deploy goes silent, and puts that on the owner by itself. While GitHub cannot be read, because its limit on requests is used up for one, a step says since when it may be behind and when it is read again. That happens by itself, so do not ask the owner to press Check again for it. Declare the whole chain again when the pull requests or their order change: that stops a running chain until the owner starts it again. Do not merge a pull request of a started chain yourself.
 
 The opening of a pull request's description
 Under each step the screen shows what the pull request does, and that is the first paragraph of its description on GitHub. The owner reads that paragraph instead of opening the pull request, so open every description with a blurb written for them:
@@ -115,10 +115,9 @@ Under each step the screen shows what the pull request does, and that is the fir
 - A heading above the paragraph is fine. When the pull request changes, change the paragraph: the screen follows the description.
 
 Where to write
-- Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent's doc.
+- Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent.
 - A rule or decision from the owner that reaches beyond your row goes in the doc of the highest row it applies to, so that every thread under that row reads it.
-- Use edit for a small change: it replaces one exact piece of text, or adds text at the end. Use write to replace a whole doc, and pass if_version so you never overwrite a change you have not read. Earlier versions are kept.
-- Nothing is deleted. Set archived to true on a row that should leave the list.`;
+- Use edit for a change of a few lines, and for a field: "status: In progress" becomes "status: In review". Use write for a new row, or to replace a whole file. Nothing is deleted, and earlier versions are kept.`;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -151,90 +150,33 @@ function chainFact(chain: Chain): string {
 
 function treeLine(row: TreeRow, baseDepth: number, chains?: Map<string, Chain>): string {
   const chain = chains?.get(row.id);
+  const onOwner = countOnYou(row, chain, Date.now());
   const facts = [
     row.status + (row.waitingOn ? ` (${row.waitingOn})` : ""),
     plan(row),
     chain ? chainFact(chain) : null,
-    row.onYou.length ? `${row.onYou.length} on the owner` : null,
-    markStands(row) ? `marked ${row.ownerMark!.status} by the owner` : null,
-    row.docVersion ? `doc v${row.docVersion}` : "no doc",
+    onOwner ? `${onOwner} on the owner` : null,
+    `v${row.version}`,
     row.archived ? "archived" : null,
   ].filter(Boolean);
   return `${"  ".repeat(row.depth - baseDepth)}- ${row.id}: ${row.title} [${facts.join("; ")}]`;
 }
 
-// How many ticked lines a read lists. The newest are the ones a thread is likely to send again.
-const TICKED_SHOWN = 20;
-
-/** The owner's mark on a row's status, as a thread reads it: what he did, and what it asks of the thread. */
-function markLine(row: Row): string | null {
-  const mark = row.ownerMark;
-  if (!mark) return null;
-  const did = `owner: ${mark.by} marked this row ${mark.status} on the screen at ${mark.at}. Before that the status was "${mark.was.status}".`;
-  if (markStands(row)) {
-    return `${did} His mark stands: leave the status as it is unless he has asked for more work on this row since, in a thread.`;
-  }
-  if (markWrittenOver(row) && mark.overridden) {
-    const { status, at, by } = mark.overridden;
-    return `${did} Since then ${by ? `"${by}"` : "a thread"} set the status to "${status}", at ${at}. If the owner did not ask for that in a thread, set the status back to ${mark.status}.`;
-  }
-  // Written over, and the row says his word again since: nothing is left for a thread to weigh.
-  return null;
+function fileBlock(row: string, doc: Doc): string {
+  return `<file row="${row}" version="${doc.version}" saved="${doc.writtenAt}"${doc.writtenBy ? ` by="${doc.writtenBy.replaceAll('"', "'")}"` : ""}>\n${doc.body.trimEnd()}\n</file>`;
 }
 
-function rowFacts(row: Row): string {
-  const lines = [`row: ${row.id}`, `title: ${row.title}`, `status: ${row.status}`];
-  const mark = markLine(row);
-  if (mark) lines.push(mark);
-  if (row.waitingOn) lines.push(`waiting_on: ${row.waitingOn}`);
-  if (row.onYou.length) {
-    lines.push("on_you:");
-    for (const line of row.onYou) lines.push(`  - ${line}`);
-  } else {
-    lines.push("on_you: nothing");
-  }
-  if (row.ticked.length) {
-    const shown = row.ticked.slice(-TICKED_SHOWN).reverse();
-    const earlier = row.ticked.length - shown.length;
-    lines.push("ticked off by the owner on the screen, newest first (these stay off on_you; when something new is on him, write a new line that says what is new):");
-    for (const entry of shown) lines.push(`  - ${entry.line} (${entry.at})`);
-    if (earlier > 0) lines.push(`  and ${earlier} earlier`);
-  }
-  lines.push(`thread_url: ${row.threadUrl ?? "none"}`);
-  lines.push(`parent: ${row.parentId ?? "none (top level)"}`);
-  if (row.archived) lines.push("archived: true");
-  lines.push(`updated: ${row.updatedAt}${row.updatedBy ? ` by ${row.updatedBy}` : ""}`);
-  return lines.join("\n");
-}
+// How many of the owner's saves a read shows. A thread that comes back to its row is behind by a few.
+const SAVES_SHOWN = 5;
+const MAX_DIFF_LINES = 60;
 
-/** What a thread's write ran into of the owner's: lines he had ticked off, and his mark on the status. */
-function ownerNotes({ leftOut, overrode }: Pick<SetRowResult, "leftOut" | "overrode">): string[] {
-  const notes: string[] = [];
-  for (const entry of leftOut) {
-    notes.push(
-      `Left out of on_you: "${entry.line}". The owner ticked it off on the screen at ${entry.at}, and it stays off. If something new is on him, write a new line that says what is new.`,
-    );
-  }
-  if (overrode?.overridden) {
-    notes.push(
-      `The owner marked this row ${overrode.status} on the screen at ${overrode.at}, and this call set the status to "${overrode.overridden.status}". His mark stands unless he has asked for more work on this row since, in a thread. If he has not, set the status back to ${overrode.status} and tell him in your thread what you think is left.`,
-    );
-  }
-  return notes;
-}
+type OwnerSave = Awaited<ReturnType<typeof ownerSaves>>[number];
 
-/** The lines a thread put on the owner without the word that says what each asks. They are kept as they are. */
-function unsortedNote(row: Row): string[] {
-  const unsorted = row.onYou.filter((line) => readAsk(line).kind === null);
-  if (unsorted.length === 0) return [];
-  return [
-    `Not sorted in the owner's list: ${unsorted.map((line) => `"${line}"`).join(", ")}. Send on_you again with each line starting with "Press: " (only the owner can do it, and work waits for it), "Decide: " (a question that needs an answer) or "Try: " (to look at or try, or an optional chore; no work waits for it).`,
-  ];
-}
-
-function docBlock(row: Row, doc: Doc | null): string {
-  if (!doc) return `<doc row="${row.id}" version="0">\n(no doc yet)\n</doc>`;
-  return `<doc row="${row.id}" version="${doc.version}" written="${doc.writtenAt}">\n${doc.body.replace(/\s+$/, "")}\n</doc>`;
+/** One save of the owner's, as what it changed in the file. */
+function saveBlock({ version, at, before, after, undo }: OwnerSave): string {
+  const lines = lineDiff(before.trimEnd(), after.trimEnd());
+  const more = lines.length - MAX_DIFF_LINES;
+  return [`Version ${version}, ${at}${undo ? ", taking back the save before it" : ""}:`, "```diff", ...lines.slice(0, MAX_DIFF_LINES), ...(more > 0 ? [`... and ${more} more lines`] : []), "```"].join("\n");
 }
 
 // A pull request that was read always has a title, so a step with a title and no summary is one
@@ -356,10 +298,41 @@ function foundReport(results: Result[], query: Query): string {
   ].join("\n");
 }
 
-async function saved(db: Db, doc: Doc): Promise<string> {
-  const bar = plan(doc);
-  const lines = [`The doc of "${doc.rowId}" is now version ${doc.version}${bar ? ` (${bar})` : ""}.`];
-  // The doc is saved whatever its diagrams and images do; this only tells the thread how they came out.
+/** What a thread should know about the file it just saved: what the owner did just before, and what in it does not fit together. */
+async function notesOn(db: Db, { row, doc, before }: Saved, unread: boolean): Promise<string[]> {
+  const notes: string[] = [];
+  if (row.onYou.length) notes.push(`On the owner now: ${row.onYou.map((step) => `"${step.text}"`).join(", ")}.`);
+  else if (saysOnYou(row.status)) notes.push(`The status says "${row.status}", and no open step of the plan is the owner's. Start what they have to do with "Press: ", "Decide: " or "Try: ", or set another status.`);
+  const ticked = new Set(planSteps(doc.body).flatMap((step) => (isHis(step) && step.done ? [step.ask.words] : [])));
+  for (const step of row.onYou) {
+    const { ask } = planSteps(doc.body).find((one) => one.key === step.key)!;
+    if (ticked.has(ask.words)) notes.push(`"${step.text}" is in the plan as an open step and as a ticked one. If the owner has ticked it, take the open one out. If something new is on them, say what is new.`);
+  }
+  if (!before) return notes;
+  const saves = await ownerSaves(db, row.id, SAVES_SHOWN, before.version);
+  // What they saved right before this change, which an edit may have been made without knowing of.
+  const missed = unread ? saves.filter((save, index) => save.version === before.version - index) : [];
+  if (missed.length) notes.push(`The owner saved this row on the screen since a thread last wrote it. If you have not read that yet, it is this:\n${missed.map(saveBlock).join("\n")}`);
+  const was = fieldsOf(before.body);
+  const last = saves.at(0);
+  if (was && last && isDone(was.status) && !isDone(row.status) && isDone(fieldsOf(last.after)?.status ?? "")) {
+    notes.push(`The row was Done by what the owner did on the screen at ${last.at}, and now says "${row.status}". If they have not asked for more in a thread since, set it back to Done and tell them in your thread what you think is left.`);
+  }
+  return notes;
+}
+
+/** \`unread\`: the thread may not have read the version it changed. */
+async function saved(db: Db, made: Saved, { unread = false } = {}): Promise<string> {
+  const { row, doc, before } = made;
+  const lines = [[before ? `"${row.id}" is now at version ${doc.version}` : `Made the row "${row.id}"`, `status "${row.status}"`, plan(doc)].filter(Boolean).join(", ") + "."];
+  // From here on the file is saved. Whatever fails now must not read as if it was not, or the thread would send it again.
+  try {
+    lines.push(...(await notesOn(db, made, unread)));
+  } catch (error) {
+    console.error("backboard connector: the notes on a saved row failed", error);
+    lines.push("It is saved. Whether the owner has saved something on this row since you read it could not be looked up, so read the row again.");
+  }
+  // This only tells the thread how the diagrams and images of the doc came out.
   for (const report of [() => diagramReport(doc.body), () => imageReport(db, doc.body)]) {
     try {
       const said = await report();
@@ -393,7 +366,7 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the eight calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
+/** Registers the seven calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
 export function registerTools(
   server: McpServer,
   getDb: () => Promise<Db>,
@@ -405,7 +378,7 @@ export function registerTools(
     {
       title: "List rows",
       description:
-        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, how far its merge chain is and where it stands, how many things are on the owner, and whether it has a doc. Start here to find your row.",
+        "List the rows, each parent followed by the rows under it: id, title, status, plan progress, how far its merge chain is and where it stands, and how many things are on the owner. Start here to find your row.",
       inputSchema: z.object({
         under: z.string().optional().describe("List only this row and the rows under it."),
         include_archived: z.boolean().optional().describe("Also list archived rows. Default false."),
@@ -425,7 +398,7 @@ export function registerTools(
           while (end < rows.length && rows[end].depth > baseDepth) end += 1;
           rows = rows.slice(start, end);
         }
-        if (rows.length === 0) return "There are no rows yet. Create the first one with set.";
+        if (rows.length === 0) return "There are no rows yet. Make the first one with write.";
         const chains = await readChains(db);
         return rows.map((row) => treeLine(row, baseDepth, chains)).join("\n");
       }),
@@ -436,7 +409,7 @@ export function registerTools(
     {
       title: "Search rows and docs",
       description:
-        "Find rows by the words in them: titles, docs, what is on the owner (lines ticked off too), what a row waits on, and the pull requests and waits of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
+        "Find rows by the words in them: titles, docs with their plans, what a row waits on, and the pull requests and waits of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
       inputSchema: z.object({
         query: z
           .string()
@@ -460,19 +433,19 @@ export function registerTools(
     {
       title: "Read a row",
       description:
-        "Read one row: its fields, its merge chain, its doc, the doc of every row above it (top first), and the rows right under it. Read your row before you work: the docs above it hold the plan and the rules you work under.",
+        "Read one row: its file (its fields, its plan and the rest of its doc), what the owner last saved in it on the screen, its merge chain, the file of every row above it (top first), and the rows right under it. Read your row before you work, and again when you come back to it: the rows above it hold the plan and the rules you work under, and nothing else tells you what the owner did.",
       inputSchema: z.object({
         row: z.string().describe("The row's id, as tree lists it."),
         above: z
           .boolean()
           .optional()
-          .describe("Include the docs of the rows above. Default true. Pass false when you have already read them in this session."),
+          .describe("Include the files of the rows above. Default true. Pass false when you have already read them in this session."),
         version: z
           .number()
           .int()
           .min(1)
           .optional()
-          .describe("Read this earlier version of the row's own doc instead of the newest."),
+          .describe("Read this earlier version of the row's own file instead of the newest."),
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -480,136 +453,68 @@ export function registerTools(
       answer("read", async () => {
         const db = await getDb();
         const found = await readRow(db, row);
-        const parts: string[] = [rowFacts(found.row), chainBlock(await readChain(db, row))];
-        if (above !== false && found.above.length) {
-          parts.push(
-            "The docs of the rows above this one, top first:",
-            ...found.above.map((entry: RowWithDoc) => `${entry.row.title}\n${docBlock(entry.row, entry.doc)}`),
-          );
-        }
-        let doc = found.doc;
-        if (version !== undefined) {
-          doc = await docAt(db, row, version);
-          if (!doc) {
-            throw new UserError(
-              `The doc of "${row}" has no version ${version}. Its newest version is ${found.doc?.version ?? 0}.`,
-            );
-          }
-        }
-        parts.push(
-          version !== undefined && doc && found.doc && doc.version !== found.doc.version
-            ? `This row's doc as it was at version ${doc.version} (the newest is ${found.doc.version}):`
-            : "This row's doc:",
-          docBlock(found.row, doc),
-        );
-        parts.push(
+        const newest = found.doc.version;
+        const doc = version === undefined ? found.doc : await docAt(db, row, version);
+        if (!doc) throw new UserError(`"${row}" has no version ${version}. Its newest version is ${newest}.`);
+        const saves = await ownerSaves(db, row, SAVES_SHOWN);
+        const parts = [
+          ...(above !== false && found.above.length
+            ? ["The rows above this one, top first:", ...found.above.map((entry) => fileBlock(entry.row.id, entry.doc))]
+            : []),
+          doc.version === newest ? "This row:" : `This row as it was at version ${doc.version} (the newest is ${newest}):`,
+          fileBlock(row, doc),
+          ...(saves.length ? ["What the owner saved in this row on the screen, newest first. It is all in the file.", ...saves.map(saveBlock)] : []),
+          chainBlock(await readChain(db, row)),
           found.children.length
             ? `The rows right under this one:\n${found.children.map((child) => treeLine(child, child.depth)).join("\n")}`
             : "No rows under this one.",
-        );
+        ];
         return parts.join("\n\n");
-      }),
-  );
-
-  server.registerTool(
-    "set",
-    {
-      title: "Create or change a row",
-      description:
-        "Create a row (leave row out and give a title), or change fields of an existing row (give row). Only the fields you pass change. Use it to set your status, what you are waiting on, and what is on the owner.",
-      inputSchema: z.object({
-        row: z.string().optional().describe("The id of the row to change. Leave out to create a row."),
-        id: z
-          .string()
-          .optional()
-          .describe("Only when creating: the id to give the row (lowercase letters, digits, hyphens). Left out, one is made from the title."),
-        title: z.string().optional().describe("The row's name, a few words. Required when creating."),
-        parent: z
-          .string()
-          .optional()
-          .describe('The id of the row this one sits under. An empty string puts it at the top level.'),
-        status: z
-          .string()
-          .optional()
-          .describe("A word or two: Not started, In progress, Waiting, In review, On you, Later, Done, or another that fits. Exactly Later or Done puts the row in a closed section of the screen."),
-        waiting_on: z
-          .string()
-          .optional()
-          .describe("While waiting: what for and until when, in one line. An empty string clears it."),
-        on_you: z
-          .array(z.string())
-          .optional()
-          .describe(
-            'Everything the owner owes on this row, one line each. Start each line with the word for its part of the owner\'s list. "Press: " is for what only the owner can do and work waits for. "Decide: " is for a question that needs an answer. "Try: " is for something to look at or try, or an optional chore, that no work waits for. Write no line for a merge chain that is ready to start: the screen shows it by itself. The whole list is replaced; an empty list clears it.',
-          ),
-        thread_url: z.string().optional().describe("The link to the row's thread. An empty string clears it."),
-        after: z.string().optional().describe("Place the row right after this sibling row."),
-        first: z.boolean().optional().describe("Place the row first among its siblings."),
-        archived: z.boolean().optional().describe("true takes the row, and every row under it, out of the list. false brings it back."),
-        by: BY,
-      }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    },
-    async (input) =>
-      answer("set", async () => {
-        const db = await getDb();
-        const { row, created, leftOut, overrode } = await setRow(db, {
-          row: input.row,
-          id: input.id,
-          title: input.title,
-          parent: input.parent === undefined ? undefined : input.parent.trim() === "" ? null : input.parent,
-          status: input.status,
-          waitingOn: input.waiting_on,
-          onYou: input.on_you,
-          threadUrl: input.thread_url,
-          after: input.after,
-          first: input.first,
-          archived: input.archived,
-          by: input.by,
-        });
-        const notes = [...ownerNotes({ leftOut, overrode }), ...(input.on_you ? unsortedNote(row) : [])];
-        return [`${created ? "Created" : "Changed"} the row "${row.id}".`, ...notes, "", rowFacts(row)].join("\n");
       }),
   );
 
   server.registerTool(
     "write",
     {
-      title: "Write a row's doc",
+      title: "Write a row",
       description:
-        "Replace a row's whole doc with new markdown, or give it its first doc. The old text is kept as an earlier version. For a small change, such as ticking a plan step, use edit instead.",
+        'Make a row, or replace the whole of one, by writing its file: its fields between two lines of ---, then its doc in markdown. The version it had is kept. For a small change, such as a status or a step of the plan, use edit instead. A new row needs only its title: "---\\ntitle: Fix the export button\\nparent: web-app\\n---".',
       inputSchema: z.object({
-        row: z.string().describe("The row's id."),
-        body: z.string().describe('The whole doc, in markdown. Keep "## Plan" in its fixed form.'),
+        row: z
+          .string()
+          .optional()
+          .describe("The row's id. For a new row, the id to give it (lowercase letters, digits, hyphens), or leave it out to have one made from the title."),
+        body: z.string().describe('The whole file. Its fields are title, status, waiting_on, thread, parent and archived, one to a line. One you leave out stays as it is, and one with nothing after it is cleared. Keep "## Plan" in its fixed form.'),
         if_version: z
           .number()
           .int()
           .min(0)
           .optional()
-          .describe("The doc version you read (0 when the row had no doc). The write is refused if the doc has changed since, so you never overwrite a change you have not seen."),
+          .describe("The version you read. Needed for a row that is there already: the write is refused when someone saved the row since, so you never write over what you have not seen."),
+        after: z.string().optional().describe("Only to place the row among the ones beside it: the id of the row to put it after, or an empty string to put it first."),
         by: BY,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ row, body, if_version, by }) =>
+    async ({ row, body, if_version, after, by }) =>
       answer("write", async () => {
         const db = await getDb();
-        return await saved(db, await writeDoc(db, { row, body, ifVersion: if_version, by }));
+        return await saved(db, await writeFile(db, { row, body, ifVersion: if_version, after, by }));
       }),
   );
 
   server.registerTool(
     "edit",
     {
-      title: "Edit a row's doc",
+      title: "Edit a row",
       description:
-        'Change one exact piece of a row\'s doc, or add text at its end. Use it to tick a plan step ("- [ ] step" to "- [x] step"), add a step, or add a note, on your own row or its parent.',
+        'Change one exact piece of a row\'s file, or add text at its end. Use it for everything small: set a field ("status: In progress" to "status: In review"), tick a step of the plan ("- [ ] step" to "- [x] step"), add a step, or add a note, on your own row or its parent. One edit can change several lines that stand together.',
       inputSchema: z.object({
         row: z.string().describe("The row's id."),
         old: z
           .string()
           .optional()
-          .describe("The exact text to replace. It has to be in the doc exactly once. Leave out to add new at the end of the doc."),
+          .describe("The exact text to replace. It has to be in the file exactly once. Leave out to add new at the end of the doc."),
         new: z.string().describe("The text to put in its place, or to add at the end. An empty string removes old."),
         by: BY,
       }),
@@ -618,7 +523,7 @@ export function registerTools(
     async ({ row, old, new: replacement, by }) =>
       answer("edit", async () => {
         const db = await getDb();
-        return await saved(db, await editDoc(db, { row, old, new: replacement, by }));
+        return await saved(db, await editFile(db, { row, old, new: replacement, by }), { unread: true });
       }),
   );
 
@@ -712,7 +617,7 @@ export function registerTools(
                 .string()
                 .max(MAX_PLAN)
                 .optional()
-                .describe('The plan step this pull request belongs to, in the words of that line of "## Plan" in the row\'s doc.'),
+                .describe('The plan step this pull request belongs to, in the words of that step of the row\'s plan.'),
             }),
           )
           .max(MAX_STEPS)
@@ -794,8 +699,19 @@ export function createConnector(
   getGitHub: () => GitHub | null = () => githubFromEnv(env),
 ): (request: Request) => Promise<Response> {
   const handler = createMcpHandler((server) => registerTools(server, getDb, getGitHub, env), {
-    serverInfo: { name: "backboard", version: "0.15.0" },
+    serverInfo: { name: "backboard", version: "1.0.0" },
     instructions: INSTRUCTIONS,
   });
-  return async (request) => refuse(request, env) ?? handler(request);
+  return async (request) => refuse(request, env) ?? (await retired(request.clone())) ?? handler(request);
+}
+
+/**
+ * Until December 2026 a row's fields and the lines on the owner were changed with a call of their
+ * own, `set`. A session from before that still calls it, and is told how it is done now.
+ */
+async function retired(request: Request): Promise<Response | null> {
+  const asked = request.method === "POST" ? await request.json().catch(() => null) : null;
+  if (asked?.method !== "tools/call" || asked.params?.name !== "set") return null;
+  const said = `Nothing was changed: there is no set any more. A row is one markdown file now, with its fields at its top, and it is changed with edit and write. Call read to see it. Then edit the line of the field, such as "status: In progress" to "status: In review". What is on the owner is the open steps of "## Plan" that start with "Press: ", "Decide: " or "Try: ", so add such a step there, and never send a list of them. When the owner ticks one on the screen it is ticked in the file. Once nothing of theirs is left, a status On you becomes "${ANSWERED}", or Done when the whole plan is done. To make a row, call write with its file.`;
+  return Response.json({ jsonrpc: "2.0", id: asked.id ?? null, result: failed(said) });
 }

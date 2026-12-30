@@ -5,7 +5,7 @@ import { advance, startChain, stopChain } from "@/lib/chain";
 import { getDb } from "@/lib/db";
 import { githubFromEnv, LIMIT_WORDS } from "@/lib/github";
 import { baseUrl } from "@/lib/github-oauth";
-import { UserError } from "@/lib/store";
+import { UserError } from "@/lib/user-error";
 import { viewFrom, viewParams } from "@/lib/view";
 
 // The screen's four buttons on a row's merge chain: start it, start it past the reviews, stop it, or read GitHub again.

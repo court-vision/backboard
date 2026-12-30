@@ -7,9 +7,10 @@ import type { Db } from "../db";
 import { reviewersOf } from "../facts";
 import { MIGRATIONS } from "../migrations";
 import { checkReviews, reviewVerdict, signedAs, unaskedVerdict, type ReviewAsk, type Seen } from "../reviews";
-import { setRow, UserError } from "../store";
+import { UserError } from "../user-error";
 import { FakeGitHub, openThreads, type FakePull } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow } from "./rows";
 
 const BOT = "reviewer-a[bot]";
 const SIGNER = "The second reader";
@@ -181,7 +182,7 @@ describe("a chain whose pull request needs a review", () => {
   beforeEach(async () => {
     db = await testDb();
     gh = new FakeGitHub();
-    await setRow(db, { id: "work", title: "Work" });
+    await makeRow(db, { id: "work", title: "Work" });
     pull = gh.add("acme/api#1");
   });
   afterEach(() => expect(gh.merges.length).toBeLessThan(2));
@@ -362,11 +363,11 @@ describe("a chain whose pull request needs a review", () => {
 
 test("a chain from before keeps the reviewers its checks named", async () => {
   const db = await testDb();
-  await setRow(db, { id: "work", title: "Work" });
+  await makeRow(db, { id: "work", title: "Work" });
   await declareChain(db, { row: "work", steps: [{ key: "api", pr: "acme/api#1" }, { key: "web", pr: "acme/web#2" }] });
   await db.query(`update chain_steps set ready = '["ci", "reviewed:maya", "threads", "reviewed:reviewer-a"]' where key = 'api'`);
   const move = MIGRATIONS.find((one) => one.name === "0010_chain_reviews")!;
-  await db.query(move.statements.at(-1)!);
+  await db.query(move.statements.at(-1) as string);
   expect((await readChain(db, "work"))!.steps).toMatchObject([
     { key: "api", ready: ["ci", "threads"], reviews: [{ anyOf: ["maya"], why: null }, { anyOf: ["reviewer-a"], why: null }] },
     { key: "web", ready: ["ci", "threads"], reviews: null },

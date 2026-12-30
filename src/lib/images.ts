@@ -6,7 +6,7 @@ import { visit } from "unist-util-visit";
 
 import type { Db } from "./db";
 import { docTree } from "./diagrams";
-import { UserError } from "./store";
+import { UserError } from "./user-error";
 
 /**
  * The images docs show. Each is kept in the database whole, as it was sent, and is served to the

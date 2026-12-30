@@ -1003,8 +1003,8 @@ a.row.sel:hover {
   overflow-wrap: anywhere;
 }
 /*
- * What is on you, across all rows (components/on-you.tsx): the row that asks, then its lines as a
- * to-do list. The row's link covers the whole block, and the boxes that tick a line off lie over it.
+ * What is on you, across all rows (components/on-you.tsx): the row that asks, then its steps as a
+ * to-do list. The row's link covers the whole block, and what can be pressed in a step lies over it.
  */
 .ask {
   position: relative;
@@ -1055,46 +1055,159 @@ a.row.sel:hover {
   padding: 0;
   list-style: none;
 }
-.ask-l {
+/*
+ * One of your steps (components/his-step.tsx, saving.tsx): its box, its words with what is written
+ * under them, and the way to a note. In the list of what is on you it is the small one.
+ */
+.his {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0 12px;
+  padding: 12px 14px;
+}
+.his.small {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   gap: 0 10px;
   margin-top: 6px;
+  padding: 0;
 }
-.ask-l p {
+.box .his + .his {
+  border-top: 1px solid var(--hair);
+}
+.his-c {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-/* A line reads on from its word ("Try: the new list"), which is the name of the part here. */
-.ask-l p::first-letter {
+/* The word for what it asks and the step's own words read as one line. */
+.his-w > .md,
+.his-w > .md > p:first-child {
+  display: inline;
+}
+.small .his-w > .md > p:first-child::first-letter {
   text-transform: uppercase;
 }
-.ask-m {
+.his-c > .md {
+  margin-top: 4px;
+  color: var(--mut);
+  font-size: 13px;
+}
+.his-m {
   color: var(--mut);
   text-align: center;
 }
-.tickbox {
+.his > input {
   position: relative;
   z-index: 1;
-  width: 16px;
-  height: 16px;
-  margin: 2.5px 0 0;
-  padding: 0;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0 0;
+  appearance: none;
   border: 1.5px solid var(--mut);
   border-radius: 3px;
-  background: var(--panel) center / 12px no-repeat;
+  background: var(--panel) center / 13px no-repeat;
   cursor: pointer;
 }
-/* The box is small, and what a finger or a pointer can hit around it is not. It ends before the next line's does. */
-.tickbox::after {
+.his.small > input {
+  width: 16px;
+  height: 16px;
+  margin-top: 2.5px;
+  background-size: 12px;
+}
+/* The box is small, and what a finger or a pointer can hit around it is not. It ends before the next one's does. */
+.his > input::after {
   position: absolute;
   inset: -5px -6px -5px -12px;
   content: "";
 }
-.tickbox:hover,
-.tickbox:active {
-  border-color: var(--mut);
-  background-color: var(--mut);
+.his > input:hover {
+  border-color: var(--ink);
+}
+.his > input:checked {
+  border-color: var(--pri);
+  background-color: var(--pri);
   background-image: var(--tick);
+}
+.his > input:checked ~ .his-c > .his-w {
+  color: var(--mut);
+}
+.his textarea {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  min-height: 34px;
+  max-height: 40vh;
+  margin-top: 8px;
+  padding: 6px 10px;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  field-sizing: content;
+}
+.his textarea::placeholder {
+  color: var(--mut);
+}
+.his a {
+  position: relative;
+  z-index: 1;
+}
+.his-n {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--r);
+  background: none;
+  color: var(--mut);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.his-n:hover {
+  background: var(--sel);
+  color: var(--ink);
+}
+.his-n svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+}
+/* What is not saved yet, at the foot of the screen, whatever is open. */
+.save {
+  flex: none;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 -2px 10px rgb(0 0 0 / 8%);
+}
+.save-s {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+}
+.save-s + .save-s {
+  border-top: 1px solid var(--hair);
+}
+.save-s p {
+  overflow-wrap: anywhere;
+}
+/* A note that comes back can be long. Its button stays on the screen, and so does what is above the bar. */
+.save-s > div.grow {
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.save-s p + p {
+  margin-top: 6px;
 }
 /* The merge chains that are not on you yet stand on a shade of their own, as rows under a row do. */
 .soon {
@@ -1125,21 +1238,6 @@ a.row.sel:hover {
 .ask.later .sm {
   margin-top: 2px;
   font-size: 12px;
-}
-/* What you just ticked off, with a way to put it back. */
-.undo {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 14px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  font-size: 13px;
-}
-.undo p {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 /*
  * Every merge chain as one graph (components/chain-map.tsx, which says where each box and line
@@ -1650,23 +1748,12 @@ a.row.sel:hover {
   background: var(--panel);
   list-style: none;
 }
-.line {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 12px 14px;
-}
-.line p {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-/* What a line asks, before the line. */
+/* What a step asks, before its words. */
 .kind {
   margin-right: 4px;
   color: var(--mut);
   font-weight: 600;
 }
-.line + .line,
 .step + .step {
   border-top: 1px solid var(--hair);
 }
@@ -1684,9 +1771,6 @@ a.row.sel:hover {
 }
 .ticked .box {
   margin-top: 8px;
-}
-.ticked s {
-  color: var(--mut);
 }
 
 /* a row's merge chain */
@@ -2371,14 +2455,26 @@ body:has(.page.narrow) {
   .ask {
     padding: 12px 16px 13px;
   }
-  .ask-l {
+  .his.small {
     margin-top: 14px;
   }
-  .tickbox::after {
+  .his > input::after {
     inset: -9px -12px -9px -16px;
   }
-  .soon,
-  .undo {
+  .his-n {
+    min-width: 40px;
+    min-height: 32px;
+    margin: -5px -8px -5px 0;
+    justify-content: center;
+  }
+  /* 16px: a phone zooms the page in on a smaller field. */
+  .his textarea {
+    font-size: 16px;
+  }
+  .save-s {
+    padding: 10px;
+  }
+  .soon {
     padding-right: 16px;
     padding-left: 16px;
   }
@@ -2404,9 +2500,5 @@ body:has(.page.narrow) {
     flex-basis: 100%;
     margin-left: 0;
     padding-left: 15px;
-  }
-  .line {
-    flex-direction: column;
-    gap: 10px;
   }
 }

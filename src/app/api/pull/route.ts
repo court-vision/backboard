@@ -3,7 +3,7 @@ import { parsePr, type PrName } from "@/lib/chain";
 import { getDb } from "@/lib/db";
 import { GitHubError, githubFromEnv } from "@/lib/github";
 import { pullCard } from "@/lib/pull-card";
-import { UserError } from "@/lib/store";
+import { UserError } from "@/lib/user-error";
 
 // What the card over a link to a pull request says, asked for when the pointer rests on one
 // (components/pull-tip.tsx): /api/pull?pr=owner/repo%23123. What goes wrong comes back in words

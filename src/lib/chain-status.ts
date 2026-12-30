@@ -40,7 +40,7 @@ const LABEL: Record<ChainState, string> = {
 };
 
 /** The states in which someone has to look at a step. */
-const HELD: StepState[] = ["blocked", "failed", "stuck"];
+export const HELD: StepState[] = ["blocked", "failed", "stuck"];
 
 /** What a step's checks say against merging it, apart from waiting for its turn. */
 const against = (step: Step, state: Verdict["state"]) => step.checks.filter((verdict) => verdict.state === state && verdict.check !== CHECK_AFTER && !verdict.turn);

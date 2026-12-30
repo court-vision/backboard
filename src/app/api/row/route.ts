@@ -3,22 +3,14 @@ import { NextResponse } from "next/server";
 import { currentUser, fromAnotherSite } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { baseUrl } from "@/lib/github-oauth";
-import { ownerMove, UserError, type OwnerMove } from "@/lib/store";
-import { tickedMark } from "@/lib/ticked";
+import { ownerMove } from "@/lib/store";
+import { UserError } from "@/lib/user-error";
 import { viewFrom, viewParams } from "@/lib/view";
 
-// The owner's moves on a row, from the screen: mark it Done or undo that, tick off a line that is
-// on him or put it back. What each does, and why these four and no others, is at ownerMove.
+// The owner's moves on a whole row, from the screen: mark it Done, or take back what he saved last.
+// What each does is at ownerMove. What he does with his steps is at /api/save.
 
 export const dynamic = "force-dynamic";
-
-function moveOf(action: string, line: string, seen: string): OwnerMove | null {
-  // A mark closes everything on the row, so it has to say which state of the row it was made on.
-  if (action === "done" && seen !== "") return { move: action, seen };
-  if (action === "not-done") return { move: action };
-  if ((action === "tick" || action === "untick") && line !== "") return { move: action, line };
-  return null;
-}
 
 export async function POST(request: Request) {
   const base = baseUrl(request);
@@ -28,26 +20,18 @@ export async function POST(request: Request) {
 
   const form = await request.formData();
   const row = String(form.get("row") ?? "");
+  const move = form.get("do");
+  const seen = Number(form.get("seen"));
   // The list stays as it was: narrowed or not, and with his search.
   const query = viewParams(viewFrom((name) => form.get(name)));
-  // A press on the open row leads back to it. One in the list of what is on him leaves open what was open beside the list.
-  const beside = form.get("beside");
-  const shown = typeof beside === "string" ? beside : row;
-  const back = () => NextResponse.redirect(`${base}/${shown ? `r/${encodeURIComponent(shown)}` : ""}${query.size ? `?${query}` : ""}`, 303);
-  if (!row) return back();
-
-  const move = moveOf(String(form.get("do") ?? ""), String(form.get("line") ?? ""), String(form.get("seen") ?? ""));
-  if (move) {
+  if (row && seen && (move === "done" || move === "undo")) {
     try {
-      const { stale, changed } = await ownerMove(await getDb(), { ...move, row, by: user.login });
-      // The row changed after his page was drawn, so nothing was marked. The page says so.
-      if (stale) query.set("row", "changed");
-      // The line is gone from the list, so the list says what was ticked, with a way to put it back.
-      if (changed && move.move === "tick" && beside !== null) query.set("ticked", tickedMark(row, move.line));
+      // The row changed after his page was drawn, so nothing was done. The page says so.
+      if (!(await ownerMove(await getDb(), { row, move, seen, by: user.login }))) query.set("row", "changed");
     } catch (error) {
       // The row is gone. The page says so when it is drawn again.
       if (!(error instanceof UserError)) throw error;
     }
   }
-  return back();
+  return NextResponse.redirect(`${base}/${row ? `r/${encodeURIComponent(row)}` : ""}${query.size ? `?${query}` : ""}`, 303);
 }

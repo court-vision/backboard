@@ -1,6 +1,6 @@
 import type { FailedRun } from "./checks";
 import type { CiCheck } from "./facts";
-import { UserError } from "./store";
+import { UserError } from "./user-error";
 import { MAX_WHY, reach } from "./waits";
 
 /**

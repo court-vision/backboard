@@ -4,9 +4,9 @@ import { advance, declareChain, prName, readChain, startChain, watchSteps, type 
 import { behind, chainStatus } from "../chain-status";
 import type { Db } from "../db";
 import { GitHubLimit } from "../github";
-import { readRow, setRow } from "../store";
 import { ABOUT, failedRun, FakeGitHub, red } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, onOwner } from "./rows";
 
 // GitHub cannot be read when a report comes in, and nobody presses anything afterwards.
 
@@ -22,7 +22,7 @@ let gh: FakeGitHub;
 beforeEach(async () => {
   db = await testDb();
   gh = new FakeGitHub();
-  await setRow(db, { id: "work", title: "Work" });
+  await makeRow(db, { id: "work", title: "Work" });
   gh.add(API);
   gh.add(WEB);
   await declareChain(db, { row: "work", steps: [{ key: "api", pr: API }, { key: "web", pr: WEB, after: ["api"], done: [] }] });
@@ -31,7 +31,7 @@ beforeEach(async () => {
 });
 
 const step = async (key: string) => (await readChain(db, "work"))!.steps.find((one) => one.key === key)!;
-const onYou = async () => (await readRow(db, "work")).row.onYou;
+const onYou = () => onOwner(db, "work");
 const api = new Set(["api"]);
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 /** As if GitHub was last asked in vain this long ago (`wait`), and is due to be asked again. */

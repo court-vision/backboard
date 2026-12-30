@@ -35,7 +35,7 @@ export type Query = {
 
 /** Where in a row something is written. The screen puts an id on that place, so a result opens the row right there. */
 export type Place = {
-  part: "waiting" | "on-you" | "ticked" | "step" | "wait" | "plan" | "doc";
+  part: "waiting" | "step" | "wait" | "plan" | "doc";
   /** In a part of the doc, the line it starts on, counted from 1. In a list, its place there, counted from 0. */
   at: number;
 };
@@ -48,7 +48,7 @@ export type Passage = {
   place: Place;
 };
 
-/** One piece of a row's text: a paragraph, a list item, a table row, a line on the owner. */
+/** One piece of a row's text: a paragraph, a list item, a table row, a step of its plan. */
 export type Piece = Passage & {
   /** What the search looks in besides the text, where the row holds more than it shows, such as where a link goes. */
   source?: string;
@@ -61,7 +61,7 @@ export type FoundRow = {
   id: string;
   title: string;
   status: string;
-  /** How many lines are on the owner. */
+  /** How many things are on the owner. */
   onYou: number;
   updatedAt: string;
 };

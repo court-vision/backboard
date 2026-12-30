@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { advance, declareChain, deployMinutes, prName, readChain, startChain, stepsFor, stopChain, watchSteps } from "../chain";
 import { chainStatus } from "../chain-status";
 import type { Db } from "../db";
-import { readRow, setRow } from "../store";
 import { ABOUT, FakeGitHub } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, onOwner } from "./rows";
 
 const PROD = "court-vision / production";
 const API = "court-vision/backend#226";
@@ -17,7 +17,7 @@ let gh: FakeGitHub;
 beforeEach(async () => {
   db = await testDb();
   gh = new FakeGitHub();
-  await setRow(db, { id: "work", title: "Work", onYou: ["Look at the design"] });
+  await makeRow(db, { id: "work", title: "Work", doc: "## Plan\n- [ ] Try: Look at the design" });
   gh.add(API);
   gh.add("court-vision/frontend#187");
   await declareChain(db, {
@@ -32,7 +32,7 @@ beforeEach(async () => {
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const chain = async () => (await readChain(db, "work"))!;
 const step = async (key: string) => (await chain()).steps.find((one) => one.key === key)!;
-const onYou = async () => (await readRow(db, "work")).row.onYou;
+const onYou = () => onOwner(db, "work");
 /** The merge, as GitHub tells of it, was this long ago. */
 const mergedAgo = (minutes: number) => {
   gh.pulls.get(API)!.about = { ...ABOUT, mergedAt: ago(minutes) };
@@ -87,7 +87,7 @@ describe("a deploy that goes silent", () => {
     expect((await step("web")).state).toBe("pending");
     expect(chainStatus(await chain(), prName)).toMatchObject({ state: "blocked", done: 0 });
     const lines = await onYou();
-    expect(lines[0]).toBe("Look at the design");
+    expect(lines[0]).toBe("Try: Look at the design");
     expect(lines[1]).toStartWith(LINE);
     expect(lines).toHaveLength(2);
 
@@ -97,7 +97,7 @@ describe("a deploy that goes silent", () => {
     for (const [row, keys] of rows) await advance(db, gh, row, keys);
     expect((await step("api")).state).toBe("done");
     expect((await step("web")).state).toBe("done");
-    expect(await onYou()).toEqual(["Look at the design"]);
+    expect(await onYou()).toEqual(["Try: Look at the design"]);
   });
 
   test("a merge no deployment was ever recorded for is stuck too", async () => {
@@ -163,7 +163,7 @@ describe("a deploy that goes silent", () => {
     mergedAgo(20);
     await advance(db, gh, "work");
     await stopChain(db, "work");
-    expect(await onYou()).toEqual(["Look at the design"]);
+    expect(await onYou()).toEqual(["Try: Look at the design"]);
     await startChain(db, "work", "jlkendrick");
     await advance(db, gh, "work");
     expect((await onYou())[1]).toStartWith(LINE);
@@ -178,7 +178,7 @@ describe("a deploy that goes silent", () => {
     await declareChain(db, { row: "work", steps: [{ key: "api", pr: API, done: [] }] });
     await advance(db, gh, "work");
     expect((await step("api")).state).toBe("done");
-    expect(await onYou()).toEqual(["Look at the design"]);
+    expect(await onYou()).toEqual(["Try: Look at the design"]);
   });
 
   test("the host can say how long a deploy may be silent", () => {

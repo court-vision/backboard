@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 
 import { readAsk } from "./asks";
 import { prName, readChains, type Step } from "./chain";
+import { HELD } from "./chain-status";
 import type { Sql } from "./db";
-import { docBlocks, splitDoc } from "./doc";
+import { docBlocks, splitDoc, TASK } from "./doc";
 import { countOnYou } from "./on-you";
 import { SearchIndex, SECTION, type Piece, type Place, type Query, type Result, type RowText } from "./search";
 import { docBodies, listRows, type TreeRow } from "./store";
@@ -11,8 +12,8 @@ import type { Wait } from "./waits";
 
 /**
  * The text a search looks in, read from the database: everything a row says. That is its title, what
- * it waits on, what is on the owner (the lines he ticked off too), the newest version of its doc, and
- * the pull requests and waits of its merge chain.
+ * it waits on, the newest version of its doc with its plan, and the pull requests and waits of its
+ * merge chain.
  *
  * The rows are read each time it is asked for, so it is never older than they are. The docs are most
  * of it, and a stored version of a doc never changes, so each is read and taken apart once.
@@ -50,10 +51,15 @@ function docPieces(body: string): Piece[] {
     return (text ? docBlocks(text) : []).map((block) => {
       const section = heading ?? block.section;
       const state = block.ticked === null ? "" : block.ticked ? ", done" : ", not done";
+      // A step that is the owner's is without the word that says what it asks, or a search for "press"
+      // or "try" would find every one of a kind. While it is open it is under the screen's name for it.
+      const his = part === "plan" && block.ticked !== null && readAsk(block.text).kind !== null;
+      const text = his ? readAsk(block.text).words : block.text;
+      const source = his ? readAsk(block.source.replace(TASK, "")).words : block.source;
       return {
-        label: block.heading ? SECTION : `${section ?? "Doc"}${state}`,
-        text: block.text,
-        ...(block.source === block.text ? {} : { source: block.source }),
+        label: block.heading ? SECTION : his && !block.ticked ? "On you" : `${section ?? "Doc"}${state}`,
+        text,
+        ...(source === text ? {} : { source }),
         under: section ?? "",
         place: { part, at: block.line },
       };
@@ -65,10 +71,7 @@ function rowPieces(row: TreeRow, steps: Step[], waits: Wait[]): Piece[] {
   const plain = (part: Place["part"], label: string, texts: string[]): Piece[] => texts.map((text, at) => ({ label, text, under: "", place: { part, at } }));
   return [
     ...plain("waiting", "Waiting on", row.waitingOn ? [row.waitingOn] : []),
-    // Without the word that sorts a line, or a search for "press" or "try" would find every line of a kind.
-    ...plain("on-you", "On you", row.onYou.map((line) => readAsk(line).words)),
-    ...plain("ticked", "Ticked off", row.ticked.map((entry) => readAsk(entry.line).words)),
-    ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary].filter(Boolean).join(" · "))),
+    ...plain("step", "Pull request", steps.map((step) => [prName(step), step.title, step.summary, HELD.includes(step.state) && step.note].filter(Boolean).join(" · "))),
     ...plain("wait", "Wait in the merge chain", waits.map((wait) => [wait.event, wait.chain?.title, wait.why].filter(Boolean).join(" · "))),
   ];
 }
@@ -81,11 +84,10 @@ export async function searchText(db: Sql): Promise<StampedText[]> {
   // missing ones have arrived: another reading may have put a newer or an older version there.
   const docs = new Map<string, Piece[]>();
   const missing: { rowId: string; version: number }[] = [];
-  for (const { id, docVersion } of rows) {
-    if (docVersion === null) continue;
+  for (const { id, version } of rows) {
     const doc = held.get(id);
-    if (doc?.version === docVersion) docs.set(id, doc.pieces);
-    else missing.push({ rowId: id, version: docVersion });
+    if (doc?.version === version) docs.set(id, doc.pieces);
+    else missing.push({ rowId: id, version });
   }
   for (const { rowId, version, body } of await docBodies(db, missing)) {
     const pieces = docPieces(body);
@@ -106,7 +108,7 @@ export async function searchText(db: Sql): Promise<StampedText[]> {
       pieces: rowPieces(row, chain?.steps ?? [], chain?.waits ?? []),
     };
     // The doc is in the stamp by its version, which is as good as its text and shorter.
-    const stamp = createHash("sha1").update(JSON.stringify([own, row.docVersion])).digest("base64url").slice(0, 12);
+    const stamp = createHash("sha1").update(JSON.stringify([own, row.version])).digest("base64url").slice(0, 12);
     out.push({ stamp, text: { ...own, pieces: [...own.pieces, ...(docs.get(row.id) ?? [])] } });
     path.push(row);
   }

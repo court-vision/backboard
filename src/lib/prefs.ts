@@ -1,4 +1,4 @@
-import { PARTS, type Part } from "./asks";
+import { PARTS, type AskKind } from "./asks";
 import { SECTION_ORDER, type SectionName } from "./sections";
 import { isSortName, type SortName } from "./sort";
 
@@ -46,7 +46,7 @@ export function parseSort(value: string | undefined): SortName {
 }
 
 /** What opens and closes in the list: the sections of all rows, and the parts of what is on him. */
-export type Fold = SectionName | Part;
+export type Fold = SectionName | AskKind;
 const FOLDS: Fold[] = [...SECTION_ORDER, ...PARTS];
 
 /** The sections the owner opened (true) or closed (false) himself. A section he never touched is not in it. */

@@ -5,10 +5,10 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { bodyWithin } from "../body";
 import { advance, declareChain, readChain, startChain } from "../chain";
 import type { Db } from "../db";
-import { setRow } from "../store";
 import { handleWebhook, reportOf, signedBy, webhookSecret } from "../webhook";
 import { FakeGitHub, openThreads } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow } from "./rows";
 
 const SECRET = "a-webhook-secret-long-enough";
 const sign = (body: string, secret = SECRET) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
@@ -122,7 +122,7 @@ describe("a report from GitHub", () => {
     gh = new FakeGitHub();
     gh.add("court-vision/backend#226");
     gh.add("court-vision/cron-runner#19");
-    await setRow(db, { id: "work", title: "Work" });
+    await makeRow(db, { id: "work", title: "Work" });
     await declareChain(db, {
       row: "work",
       steps: [
@@ -215,7 +215,7 @@ describe("a report from GitHub", () => {
 
     // A step that asks for no review has no use for it.
     gh.add("court-vision/backend#227");
-    await setRow(db, { id: "other", title: "Other" });
+    await makeRow(db, { id: "other", title: "Other" });
     await declareChain(db, { row: "other", steps: [{ key: "api", pr: "court-vision/backend#227", reviews: [] }] });
     await advance(db, gh, "other");
     expect(await send("check_run", { repository: backend, check_run: { head_sha: "c1", app: { slug: "reviewer-a" }, pull_requests: [{ number: 227 }] } })).toMatchObject({ body: { steps: 0 } });

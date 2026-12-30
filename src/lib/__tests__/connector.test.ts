@@ -1,13 +1,14 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { createConnector, INSTRUCTIONS } from "../connector";
 import { connectorTokens, refuse } from "../connector-auth";
 import type { Db } from "../db";
 import { readPass } from "../image-pass";
-import { ownerMove } from "../store";
+import { ANSWERED, ownerMove, readRow, saveSteps } from "../store";
 import { FakeGitHub, failedRun, red } from "./fake-github";
 import { testDb } from "./pglite";
+import { makeRow, setField } from "./rows";
 
 const TOKEN = "test-token-that-is-long-enough-0001";
 const URL_ = "http://backboard.test/api/mcp";
@@ -34,6 +35,10 @@ async function call(name: string, args: Record<string, unknown> = {}): Promise<{
   const content = result.content as { type: string; text?: string }[];
   return { text: content.map((part) => part.text ?? "").join("\n"), isError: result.isError === true };
 }
+
+const file = (fields: string, doc = "") => `---\n${fields}\n---\n${doc && `\n${doc}`}`;
+/** Takes a row that a test made off the list, so that the next one does not see it. */
+const putAway = (row: string) => setField(db, row, "archived", "true");
 
 beforeAll(async () => {
   db = await testDb();
@@ -79,25 +84,27 @@ describe("the token check", () => {
 });
 
 describe("the connector", () => {
-  test("hands Claude the instructions and exactly eight calls", async () => {
+  test("hands Claude the instructions and exactly seven calls", async () => {
     expect(client.getServerVersion()?.name).toBe("backboard");
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "image", "read", "search", "set", "tree", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "image", "read", "search", "tree", "write"]);
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.tree.annotations?.readOnlyHint).toBe(true);
     expect(byName.read.annotations?.readOnlyHint).toBe(true);
-    expect(byName.set.annotations?.readOnlyHint).toBe(false);
-    expect((byName.set.inputSchema.properties as Record<string, unknown>).on_you).toBeDefined();
+    expect(byName.write.annotations?.readOnlyHint).toBe(false);
+    expect(byName.write.inputSchema.required).toEqual(["body"]);
     expect(byName.read.inputSchema.required).toEqual(["row"]);
     expect(byName.search.annotations?.readOnlyHint).toBe(true);
     expect(byName.search.inputSchema.required).toEqual(["query"]);
-    // A session of Claude Code is handed only the first 4,096 characters of the text, so what sends a thread to search has to be in them.
-    expect(INSTRUCTIONS.slice(0, 4096)).toContain("Search before you ask the owner");
+    // A session of Claude Code is handed only the first 4,096 characters of the text, so all that every row needs has to be in them.
+    for (const word of ["Do that before you ask the owner", "one markdown file", "title: ", "status: ", "waiting_on:", "thread: ", "parent: ", '"## Plan" is a checklist', '"Press: "', '"Decide: "', '"Try: "', "What the owner does on the screen", "do not ask again for what they ticked", `it becomes ${ANSWERED}`, "Read your row when you come back to it"]) {
+      expect(INSTRUCTIONS.slice(0, 4096)).toContain(word);
+    }
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
     expect(byName.chain.inputSchema.required).toEqual(["row", "steps"]);
     // The text is all that keeps a chain's checks in shape, so it has to name each one.
-    for (const word of ['"ci"', '"threads"', "- reviews:", "- any_of:", "**Verdict:** fix first", '"deployed"', '"deployed:<environment>"', "Merge chain:", "- plan:", "A step can also be a wait", "A wait holds nothing", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "three sections", "Later and Done stay closed", "What the owner does on the screen", "stays off", "Leave the status as he marked it", "read your row before you write to it", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
+    for (const word of ['"ci"', '"threads"', "- reviews:", "- any_of:", "**Verdict:** fix first", '"deployed"', '"deployed:<environment>"', "- plan:", "A step can also be a wait", "A wait holds nothing", "first paragraph of its description", "why the owner should care", "plain prose", "No file paths", "marked d2", "leave colors, themes and fonts out", "write and edit say whether each diagram drew", "Call image and it says how"]) {
       expect(INSTRUCTIONS).toContain(word);
     }
   });
@@ -108,36 +115,32 @@ describe("the connector", () => {
     expect(out.text).toContain("no rows yet");
   });
 
-  test("a thread makes its rows, writes docs, and a child reads the docs above it", async () => {
-    const top = await call("set", { title: "One trigger runner", status: "In progress", by: "Coordinator" });
-    expect(top.isError).toBe(false);
-    expect(top.text).toContain('Created the row "one-trigger-runner"');
-
-    const child = await call("set", {
-      title: "Find and fix loops elsewhere",
-      parent: "one-trigger-runner",
-      status: "Waiting",
-      waiting_on: "the first night after the merge, until 9 AM",
-      on_you: ["Rule on the two flush loops in the backend: keep or move"],
-      thread_url: "https://claude.ai/thread/abc",
+  test("a thread makes its rows, and a child reads the files above it", async () => {
+    const top = await call("write", {
+      body: file(
+        "title: One trigger runner\nstatus: In progress",
+        "Rules the owner set go here.\n\n## Plan\n\n- [x] The bus\n- [ ] Timed events\n- [ ] Loops elsewhere\n\n## Rules\n\nNo no-op calls.",
+      ),
+      by: "Coordinator",
     });
-    expect(child.text).toContain("status: Waiting");
-    expect(child.text).toContain("  - Rule on the two flush loops in the backend: keep or move");
-    expect(child.text).toContain("parent: one-trigger-runner");
+    expect(top).toEqual({ isError: false, text: 'Made the row "one-trigger-runner", status "In progress", plan 1 of 3.' });
 
-    const wrote = await call("write", {
-      row: "one-trigger-runner",
-      if_version: 0,
-      body: "Rules the owner set go here.\n\n## Plan\n\n- [x] The bus\n- [ ] Timed events\n- [ ] Loops elsewhere\n\n## Rules\n\nNo no-op calls.",
+    const child = await call("write", {
+      body: file(
+        "title: Find and fix loops elsewhere\nparent: one-trigger-runner\nstatus: Waiting\nwaiting_on: the first night after the merge, until 9 AM\nthread: https://claude.ai/thread/abc",
+        "## Plan\n- [ ] Decide: the two flush loops in the backend, keep or move?\n  - Keeping them costs nothing.",
+      ),
     });
-    expect(wrote.text).toBe('The doc of "one-trigger-runner" is now version 1 (plan 1 of 3).');
+    expect(child.text).toBe(
+      'Made the row "find-and-fix-loops-elsewhere", status "Waiting", plan 0 of 1.\nOn the owner now: "Decide: the two flush loops in the backend, keep or move?".',
+    );
 
     const found = await call("search", { query: "no-op calls" });
     expect(found.isError).toBe(false);
     expect(found.text).toContain("1 row. Each shows");
     expect(found.text).toContain("- one-trigger-runner: One trigger runner [In progress]\n    Rules: No no-op calls.");
     expect((await call("search", { query: "flush loops" })).text).toContain(
-      "- find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting; under one-trigger-runner]\n    On you: Rule on the two flush loops",
+      "- find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting; under one-trigger-runner]\n    On you: the two flush loops",
     );
     const closest = await call("search", { query: "flush loops zebra" });
     expect(closest.text).toContain("No row has all of the words");
@@ -145,27 +148,25 @@ describe("the connector", () => {
     expect((await call("search", { query: "zebra" })).text).toContain("No row has any of these words: zebra.");
     expect((await call("search", { query: "x" })).isError).toBe(true);
 
-    await call("write", { row: "find-and-fix-loops-elsewhere", body: "## PR chain\n\n1. court-vision/backend#1 the thing (draft)" });
-
     const read = await call("read", { row: "find-and-fix-loops-elsewhere" });
     expect(read.isError).toBe(false);
-    // The parent's doc comes first, then the row's own.
-    const parentAt = read.text.indexOf('<doc row="one-trigger-runner" version="1"');
-    const ownAt = read.text.indexOf('<doc row="find-and-fix-loops-elsewhere" version="1"');
+    // The parent's file comes first, then the row's own.
+    const parentAt = read.text.indexOf('<file row="one-trigger-runner" version="1"');
+    const ownAt = read.text.indexOf('<file row="find-and-fix-loops-elsewhere" version="1"');
     expect(parentAt).toBeGreaterThan(-1);
     expect(ownAt).toBeGreaterThan(parentAt);
     expect(read.text).toContain("No no-op calls.");
-    expect(read.text).toContain("waiting_on: the first night after the merge, until 9 AM");
+    expect(read.text).toContain("status: Waiting\nwaiting_on: the first night after the merge, until 9 AM");
     expect(read.text).toContain("No rows under this one.");
     expect(read.text).toContain("merge chain: none");
 
     const own = await call("read", { row: "find-and-fix-loops-elsewhere", above: false });
-    expect(own.text).not.toContain('<doc row="one-trigger-runner"');
+    expect(own.text).not.toContain('<file row="one-trigger-runner"');
 
     const tree = await call("tree");
     expect(tree.text.split("\n")).toEqual([
-      "- one-trigger-runner: One trigger runner [In progress; plan 1 of 3; doc v1]",
-      "  - find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting (the first night after the merge, until 9 AM); 1 on the owner; doc v1]",
+      "- one-trigger-runner: One trigger runner [In progress; plan 1 of 3; v1]",
+      "  - find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting (the first night after the merge, until 9 AM); plan 0 of 1; 1 on the owner; v1]",
     ]);
     const under = await call("tree", { under: "find-and-fix-loops-elsewhere" });
     expect(under.text).toStartWith("- find-and-fix-loops-elsewhere:");
@@ -173,13 +174,13 @@ describe("the connector", () => {
 
   test("a child ticks a step in its parent's plan and adds one", async () => {
     const ticked = await call("edit", { row: "one-trigger-runner", old: "- [ ] Timed events", new: "- [x] Timed events" });
-    expect(ticked.text).toBe('The doc of "one-trigger-runner" is now version 2 (plan 2 of 3).');
+    expect(ticked.text).toBe('"one-trigger-runner" is now at version 2, status "In progress", plan 2 of 3.');
     const added = await call("edit", {
       row: "one-trigger-runner",
       old: "- [ ] Loops elsewhere",
       new: "- [ ] Loops elsewhere\n- [ ] Pre-game per team",
     });
-    expect(added.text).toContain("version 3 (plan 2 of 4)");
+    expect(added.text).toContain('version 3, status "In progress", plan 2 of 4.');
     const appended = await call("edit", { row: "one-trigger-runner", new: "## Lessons\n\nRead the column type." });
     expect(appended.text).toContain("version 4");
 
@@ -191,20 +192,18 @@ describe("the connector", () => {
   });
 
   test("a write or an edit says how the doc's diagrams came out, and saves the doc either way", async () => {
-    const made = await call("set", { title: "Draw it" });
-    expect(made.text).toContain('Created the row "draw-it"');
-    const wrote = await call("write", { row: "draw-it", body: "How it flows:\n\n```d2\ncron -> platform -> db\n```" });
+    const wrote = await call("write", { body: file("title: Draw it", "How it flows:\n\n```d2\ncron -> platform -> db\n```") });
     expect(wrote.isError).toBe(false);
-    expect(wrote.text).toBe('The doc of "draw-it" is now version 1.\nIts diagram drew.');
+    expect(wrote.text).toBe('Made the row "draw-it", status "Not started".\nIts diagram drew.');
 
     const broke = await call("edit", { row: "draw-it", old: "platform -> db", new: "platform -> " });
     expect(broke.isError).toBe(false);
     expect(broke.text).toBe(
-      'The doc of "draw-it" is now version 2.\nThe diagram that opens on line 3 did not draw, so the screen shows its source and the error instead: line 4: connection missing destination.',
+      '"draw-it" is now at version 2, status "Not started".\nThe diagram that opens on line 11 did not draw, so the screen shows its source and the error instead: line 12: connection missing destination.',
     );
     const read = await call("read", { row: "draw-it", above: false });
     expect(read.text).toContain("```d2\ncron -> platform -> \n```");
-    await call("set", { row: "draw-it", archived: true });
+    await putAway("draw-it");
   }, 30_000);
 
   test("a thread adds an image from its shell, and a write says whether the doc's images show", async () => {
@@ -219,25 +218,22 @@ describe("the connector", () => {
     // The pass opens the images and not the connector.
     expect(refuse(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env)?.status).toBe(401);
 
-    await call("set", { id: "with-image", title: "With an image" });
-    const wrote = await call("write", { row: "with-image", body: "![The mock he picked](/tmp/mock.png)" });
+    const wrote = await call("write", { row: "with-image", body: file("title: With an image", "![The mock he picked](/tmp/mock.png)") });
     expect(wrote.isError).toBe(false);
-    expect(wrote.text).toContain("is now version 1.\nThe image on line 1 does not show");
+    expect(wrote.text).toContain('status "Not started".\nThe image on line 9 does not show');
     expect((await call("search", { query: "mock picked" })).text).toContain("- with-image: With an image");
-    await call("set", { row: "with-image", archived: true });
+    await putAway("with-image");
   });
 
-  test("setting fields changes only what was passed, and empty values clear", async () => {
-    const out = await call("set", { row: "find-and-fix-loops-elsewhere", status: "Done", waiting_on: "", on_you: [] });
-    expect(out.text).toContain("status: Done");
-    expect(out.text).not.toContain("waiting_on:");
-    expect(out.text).toContain("on_you: nothing");
-    expect(out.text).toContain("thread_url: https://claude.ai/thread/abc");
-    expect(out.text).toContain("title: Find and fix loops elsewhere");
-
-    const moved = await call("set", { row: "find-and-fix-loops-elsewhere", parent: "" });
-    expect(moved.text).toContain("parent: none (top level)");
-    await call("set", { row: "find-and-fix-loops-elsewhere", parent: "one-trigger-runner" });
+  test("a field is changed with an edit, and one that a write leaves out stays", async () => {
+    const row = "find-and-fix-loops-elsewhere";
+    const done = await call("edit", { row, old: "status: Waiting\nwaiting_on: the first night after the merge, until 9 AM", new: "status: Done\nwaiting_on:" });
+    expect(done.text).toStartWith(`"${row}" is now at version 2, status "Done", plan 0 of 1.\nOn the owner now:`);
+    const moved = await call("write", { row, if_version: 2, body: file("parent:", "Nothing is left.") });
+    expect(moved.text).toBe(`"${row}" is now at version 3, status "Done".`);
+    const read = await call("read", { row, above: false });
+    expect(read.text).toContain("title: Find and fix loops elsewhere\nstatus: Done\nwaiting_on:\nthread: https://claude.ai/thread/abc\nparent:\n---\n\nNothing is left.");
+    await call("edit", { row, old: "parent:", new: "parent: one-trigger-runner" });
   });
 
   test("mistakes come back as errors the caller can act on, and change nothing", async () => {
@@ -252,15 +248,19 @@ describe("the connector", () => {
     const notFound = await call("edit", { row: "one-trigger-runner", old: "not in the doc", new: "y" });
     expect(notFound.isError).toBe(true);
 
-    const cycle = await call("set", { row: "one-trigger-runner", parent: "find-and-fix-loops-elsewhere" });
+    const cycle = await call("edit", { row: "one-trigger-runner", old: "parent:", new: "parent: find-and-fix-loops-elsewhere" });
     expect(cycle.isError).toBe(true);
 
-    const untitled = await call("set", { status: "Done" });
+    const untitled = await call("write", { body: file("status: Done") });
     expect(untitled.isError).toBe(true);
+
+    const field = await call("edit", { row: "one-trigger-runner", old: "status:", new: "state:" });
+    expect(field.isError).toBe(true);
+    expect(field.text).toContain("A row has no field state");
 
     const still = await call("read", { row: "one-trigger-runner", above: false });
     expect(still.text).toContain('version="4"');
-    expect(still.text).toContain("parent: none (top level)");
+    expect(still.text).toContain("parent:\n---");
   });
 
   test("a thread declares a merge chain, and read and tree show where it stands", async () => {
@@ -302,13 +302,12 @@ describe("the connector", () => {
     expect(read.text).toContain("merge chain: not started (0 of 3 done)");
     expect(read.text).toContain("  2. runner: court-vision/cron-runner#19, after backend-226 [pending]");
     expect((await call("tree", { under: "find-and-fix-loops-elsewhere" })).text).toContain("chain 0 of 3");
-    // The row's other fields are as they were, apart from who wrote last.
-    expect(read.text).toContain("status: Done");
-    expect(read.text).toContain("by Loops thread");
+    // A chain is no part of the file, so declaring one makes no version.
+    expect(read.text).toContain('<file row="find-and-fix-loops-elsewhere" version="4"');
   });
 
   test("declaring a chain reads GitHub at once, so what is already merged shows as merged, and merges nothing", async () => {
-    await call("set", { id: "tool", title: "The tool", parent: "one-trigger-runner" });
+    await makeRow(db, { id: "tool", title: "The tool", parentId: "one-trigger-runner" });
     github = new FakeGitHub();
     github.add("court-vision/backboard#1", {
       state: "closed",
@@ -363,8 +362,8 @@ describe("the connector", () => {
   });
 
   test("a thread declares a wait, and read and tree say until when, why, and that it is over", async () => {
-    await call("set", { id: "waiting", title: "Waiting work" });
-    await call("set", { id: "first", title: "Work that goes first" });
+    await makeRow(db, { id: "waiting", title: "Waiting work" });
+    await makeRow(db, { id: "first", title: "Work that goes first" });
     const steps = (wait: Record<string, unknown>) => [
       { key: "hold", wait: { why: "The merge restarts the api.", from: "2126-12-26T09:00:00-06:00", chain: "first", event: "the job has run one clean night", ...wait } },
       { pr: "court-vision/backend#226", key: "api", after: ["hold"], reviews: [] },
@@ -388,11 +387,11 @@ describe("the connector", () => {
     const said = await call("chain", { row: "waiting", steps: steps({ from: "2025-12-26T15:00:00Z", chain: undefined, happened: true }) });
     expect(said.text).toContain("  1. hold: a wait [over]\n     from: 2025-12-26T15:00:00.000Z (it has come)\n     event: the job has run one clean night (happened, said ");
     expect((await call("chain", { row: "waiting", steps: steps({ from: "tomorrow" }) })).text).toContain("is not a time with its zone");
-    for (const row of ["waiting", "first"]) await call("set", { row, archived: true });
+    for (const row of ["waiting", "first"]) await putAway(row);
   });
 
   test("a thread says which check needs another step, and read says it back", async () => {
-    await call("set", { id: "registered", title: "A new service" });
+    await makeRow(db, { id: "registered", title: "A new service" });
     github = new FakeGitHub();
     github.add("court-vision/registry#30");
     github.add("court-vision/service#5", { ci: red(failedRun("contract", 7, "2026-12-27T20:00:00Z")) });
@@ -417,12 +416,12 @@ describe("the connector", () => {
     } finally {
       github = null;
       await call("chain", { row: "registered", steps: [] });
-      await call("set", { row: "registered", archived: true });
+      await putAway("registered");
     }
   });
 
   test("a thread says which reviews a pull request needs, and reads which are missing", async () => {
-    await call("set", { id: "reviewed", title: "Reviewed work" });
+    await makeRow(db, { id: "reviewed", title: "Reviewed work" });
     github = new FakeGitHub();
     github.add("court-vision/api#5", { reviews: [{ login: "maya", state: "COMMENTED" }] });
     github.add("court-vision/docs#6", { state: "closed", merged: true, mergeSha: "4d83c21aaaa" });
@@ -441,7 +440,7 @@ describe("the connector", () => {
     } finally {
       github = null;
       await call("chain", { row: "reviewed", steps: [] });
-      await call("set", { row: "reviewed", archived: true });
+      await putAway("reviewed");
     }
   });
 
@@ -475,69 +474,87 @@ describe("the connector", () => {
     expect((await call("read", { row: "find-and-fix-loops-elsewhere", above: false })).text).toContain("(0 of 3 done)");
   });
 
-  test("on_you lines that Backboard writes about a chain are not a thread's to set", async () => {
-    const out = await call("set", {
-      row: "find-and-fix-loops-elsewhere",
-      on_you: ["Merge chain: court-vision/backend#226 is blocked. made up", "Look at the plan"],
-    });
-    expect(out.text).toContain("  - Look at the plan");
-    expect(out.text).not.toContain("made up");
-    await call("set", { row: "find-and-fix-loops-elsewhere", on_you: [] });
+  test("a thread is told what it has put on the owner, and when the status and the plan do not agree", async () => {
+    const made = await call("write", { row: "lines", body: file("title: Lines\nstatus: On you", "## Plan\n- [ ] Rule on the flush loops\n- [ ] Try: the new clock") });
+    expect(made.text).toBe('Made the row "lines", status "On you", plan 0 of 2.\nOn the owner now: "Try: the new clock".');
+    const none = await call("edit", { row: "lines", old: "- [ ] Try: the new clock", new: "- [x] Try: the new clock" });
+    expect(none.text).toContain('The status says "On you", and no open step of the plan is the owner\'s. Start what they have to do with "Press: "');
+    // The same thing again, beside the step that is ticked, is most likely an old picture of the plan.
+    const again = await call("edit", { row: "lines", new: "- [ ] Try: the new clock" });
+    expect(again.text).toContain('"Try: the new clock" is in the plan as an open step and as a ticked one. If the owner has ticked it, take the open one out.');
+    await putAway("lines");
   });
 
-  test("a thread is told which of its lines do not say what they ask for, and they are kept", async () => {
-    const row = "find-and-fix-loops-elsewhere";
-    const out = await call("set", { row, on_you: ["Try: the new clock on a quiet night", "Rule on the flush loops", "Press the button"] });
-    expect(out.isError).toBe(false);
-    expect(out.text).toContain('Not sorted in the owner\'s list: "Rule on the flush loops", "Press the button". Send on_you again');
-    expect(out.text).toContain("  - Try: the new clock on a quiet night\n  - Rule on the flush loops\n");
-    const sorted = await call("set", { row, on_you: ["Try: the new clock on a quiet night", "Decide: keep or move the flush loops"] });
-    expect(sorted.text).not.toContain("Not sorted");
-    // Only a call that sends the list is told.
-    await call("set", { row, on_you: ["Rule on the flush loops"] });
-    expect((await call("set", { row, status: "On you" })).text).not.toContain("Not sorted");
-    await call("set", { row, on_you: [] });
+  test("what the owner saved on the screen is shown to a thread as a diff, in a read and in the answer to an edit", async () => {
+    const row = "roster-lock";
+    await call("write", { row, by: "Build roster lock", body: file("title: Roster lock\nstatus: On you", "## Plan\n- [ ] Try: the lock on a test team\n- [ ] Decide: should the lock cover trades?\n- [ ] Ship it") });
+    const save = (...changes: [string, string][]) => saveSteps(db, { row, changes: changes.map(([key, note]) => ({ key, done: true, note })), by: "wemby", day: "2026-12-30" });
+    await save(["0 Try: the lock on a test team", ""], ["0 Decide: should the lock cover trades?", "Yes, both ways."]);
+
+    const DIFF = [
+      "```diff",
+      "- status: On you",
+      "+ status: Answered",
+      "- - [ ] Try: the lock on a test team",
+      "- - [ ] Decide: should the lock cover trades?",
+      "+ - [x] Try: the lock on a test team",
+      "+ - [x] Decide: should the lock cover trades?",
+      "+   - **wemby, 2026-12-30:** Yes, both ways.",
+      "```",
+    ].join("\n");
+    const read = await call("read", { row });
+    expect(read.text).toContain("status: Answered");
+    expect(read.text).toMatch(/What the owner saved in this row on the screen, newest first\. It is all in the file\.\n\nVersion 2, 20\S+:\n```diff/);
+    expect(read.text).toContain(DIFF);
+
+    // An edit does not need a read first, so the first one after his save hands the thread what he did.
+    const edited = await call("edit", { row, old: "- [ ] Ship it", new: "- [x] Ship it" });
+    expect(edited.text).toContain("The owner saved this row on the screen since a thread last wrote it. If you have not read that yet, it is this:\nVersion 2, 20");
+    expect(edited.text).toContain(DIFF);
+    expect((await call("edit", { row, old: "status: Answered", new: "status: In progress" })).text).toBe(`"${row}" is now at version 4, status "In progress", plan 3 of 3.`);
+    // A write names the version it read, so it is not told again.
+    await ownerMove(db, { row, move: "done", seen: 4, by: "wemby" });
+    expect((await call("write", { row, if_version: 5, body: file("status: Done", "## Plan\n- [x] Ship it") })).text).toBe(`"${row}" is now at version 6, status "Done", plan 1 of 1.`);
   });
 
-  test("what the owner did on the screen is shown to a thread, and outlasts a thread's old picture of the row", async () => {
-    await call("set", {
-      title: "Roster lock",
-      status: "On you",
-      on_you: ["Try the lock on a test team.", "Say whether the lock should cover trades."],
-      by: "Build roster lock",
-    });
-    await ownerMove(db, { row: "roster-lock", move: "tick", line: "Say whether the lock should cover trades.", by: "wemby" });
-
-    // A thread that still holds the old list sends it again: the ticked line stays off, and it is told why.
-    const stale = await call("set", {
-      row: "roster-lock",
-      on_you: ["Try the lock on a test team.", "Say whether the lock should cover trades."],
-    });
-    expect(stale.isError).toBe(false);
-    expect(stale.text).toContain('Left out of on_you: "Say whether the lock should cover trades."');
-    expect(stale.text).toContain("on_you:\n  - Try the lock on a test team.\nticked off by the owner on the screen");
-    expect(stale.text).toContain("  - Say whether the lock should cover trades. (20");
-
-    await ownerMove(db, { row: "roster-lock", move: "done", by: "wemby" });
-    const read = await call("read", { row: "roster-lock" });
-    expect(read.text).toContain("status: Done\nowner: wemby marked this row Done on the screen at 20");
-    expect(read.text).toContain('Before that the status was "On you". His mark stands');
-    expect(read.text).toContain("on_you: nothing");
-    expect((await call("tree", { under: "roster-lock" })).text).toContain("[Done; marked Done by the owner; no doc]");
-
-    // Another status is written, with a plain warning, and every later read still shows what he did.
-    const over = await call("set", { row: "roster-lock", status: "On you", on_you: ["Try the lock on a test team."], by: "Build roster lock" });
+  test("a thread that takes a row out of Done after the owner put it there is told so, and what it wrote is kept", async () => {
+    const row = "roster-lock";
+    expect((await call("tree", { under: row })).text).toBe(`- ${row}: Roster lock [Done; plan 1 of 1; v6]`);
+    const over = await call("edit", { row, old: "status: Done", new: "status: On you" });
     expect(over.isError).toBe(false);
-    expect(over.text).toContain('and this call set the status to "On you". His mark stands unless he has asked for more work');
-    expect(over.text).toContain("status: On you");
-    expect(over.text).toContain("on_you: nothing");
-    const after = await call("read", { row: "roster-lock" });
-    expect(after.text).toContain('Since then "Build roster lock" set the status to "On you"');
-    expect(after.text).toContain("set the status back to Done");
-    expect((await call("tree", { under: "roster-lock" })).text).not.toContain("marked Done by the owner");
-    // Once the row says Done again, nothing is left to weigh, and the read says no more about it.
-    expect((await call("set", { row: "roster-lock", status: "Done" })).text).not.toContain("owner:");
-    await call("set", { row: "roster-lock", archived: true });
+    expect(over.text).toMatch(/The row was Done by what the owner did on the screen at 20\S+, and now says "On you"\. If they have not asked for more in a thread since, set it back to Done/);
+    expect((await readRow(db, row)).row.status).toBe("On you");
+    expect((await call("edit", { row, old: "status: On you", new: "status: Done" })).text).toBe(`"${row}" is now at version 8, status "Done", plan 1 of 1.`);
+    // A row that is saved is said to be saved, whatever fails after that, or a thread would add its line twice.
+    const real = db.query;
+    const asks = spyOn(db, "query").mockImplementation((text, params) => {
+      if (text.includes("d.made in ('owner', 'undo')")) return Promise.reject(new Error("the database is away"));
+      return real(text, params);
+    });
+    const quiet = spyOn(console, "error").mockImplementation(() => undefined);
+    const kept = await call("edit", { row, new: "One line." });
+    asks.mockRestore();
+    quiet.mockRestore();
+    expect(kept.isError).toBe(false);
+    expect(kept.text).toContain(`"${row}" is now at version 9`);
+    expect(kept.text).toContain("could not be looked up, so read the row again.");
+    await putAway(row);
+  });
+
+  test("a session from before a row was a file is told how it is done now", async () => {
+    const out = await connector(
+      new Request(URL_, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "set", arguments: { row: "one-trigger-runner", status: "Done" } } }),
+      }),
+    );
+    const answer = (await out.json()) as { id: number; result: { isError: boolean; content: { text: string }[] } };
+    expect(answer).toMatchObject({ id: 7, result: { isError: true } });
+    expect(answer.result.content[0].text).toStartWith("Nothing was changed: there is no set any more.");
+    expect((await readRow(db, "one-trigger-runner")).row.status).toBe("In progress");
+    // Without the token it is turned away like any other call.
+    expect((await connector(new Request(URL_, { method: "POST", body: "{}" }))).status).toBe(401);
   });
 
   test("an empty list removes the chain", async () => {
@@ -548,10 +565,10 @@ describe("the connector", () => {
   });
 
   test("an archived row leaves the tree with the rows under it", async () => {
-    await call("set", { row: "one-trigger-runner", archived: true });
+    await putAway("one-trigger-runner");
     expect((await call("tree")).text).toContain("no rows yet");
     expect((await call("tree", { include_archived: true })).text).toContain("archived");
-    await call("set", { row: "one-trigger-runner", archived: false });
+    await call("edit", { row: "one-trigger-runner", old: "archived: true\n", new: "" });
     expect((await call("tree")).text).toContain("find-and-fix-loops-elsewhere");
   });
 

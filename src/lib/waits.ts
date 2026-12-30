@@ -1,6 +1,6 @@
 import type { Chain, Step } from "./chain";
 import type { Sql } from "./db";
-import { UserError } from "./store";
+import { UserError } from "./user-error";
 
 /**
  * A wait: a step of a merge chain that merges nothing. It tells the owner to

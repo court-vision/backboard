@@ -1,23 +1,22 @@
 import Link from "next/link";
 
-import { lineKey, PART_TITLE, readAsk } from "@/lib/asks";
+import { PART_TITLE } from "@/lib/asks";
 import { prName, type Chain } from "@/lib/chain";
 import { chainStatus } from "@/lib/chain-status";
 import type { Entry, OnYou } from "@/lib/on-you";
 import { sectionOpen, type SectionChoices } from "@/lib/prefs";
+import type { Repos } from "@/lib/pull-names";
 import { timeShown, type SortName } from "@/lib/sort";
 import type { TreeRow } from "@/lib/store";
-import type { JustTicked } from "@/lib/ticked";
 
-import { AskLine, Bullet } from "./ask-line";
 import { ChainLine } from "./chain-line";
+import { HisStep, Said } from "./his-step";
 import { Ago } from "./local-time";
-import { Move } from "./move";
 
 type Props = {
   list: OnYou;
-  /** The line he just ticked off here, if he did. */
-  ticked: JustTicked | null;
+  /** The repositories whose pull requests a step can name. */
+  repos: Repos;
   choices: SectionChoices;
   /** The id of the open row, if any. */
   selected?: string;
@@ -29,23 +28,15 @@ type Props = {
 /**
  * What is on the owner across all rows, as one list in parts: what to press now, what to decide,
  * and what to try when he likes. The rows of a part are in the order he picked for the list. A
- * click on one opens the row, and a line can be ticked off right here.
+ * click on one opens the row, and a step can be ticked right here, with a note or without.
  *
  * "Press now" is always shown, because an empty one says something too. Under it stand the merge
  * chains that will be his to start and are not yet, each with what it waits for.
  */
-export function OnYouList({ list, ticked, choices, selected, href, sort, now }: Props) {
+export function OnYouList({ list, repos, choices, selected, href, sort, now }: Props) {
   const heading = (row: TreeRow, under: TreeRow | null) => <Heading row={row} under={under} open={row.id === selected} href={href(row.id)} sort={sort} now={now} />;
   return (
     <>
-      {ticked && (
-        <div className="undo" role="status">
-          <p>
-            <span className="mu">Ticked off:</span> {readAsk(ticked.line).words}
-          </p>
-          <Move row={ticked.row} move="untick" line={ticked.line} beside={selected ?? ""} label="Put back" about={`Put back: ${ticked.line}`} />
-        </div>
-      )}
       {list.parts
         .filter((part) => part.name === "press" || part.count > 0)
         .map((part) => (
@@ -59,7 +50,7 @@ export function OnYouList({ list, ticked, choices, selected, href, sort, now }: 
               {part.entries.map((entry) => (
                 <div role="listitem" key={entry.row.id} className={`ask${entry.row.id === selected ? " sel" : ""}`}>
                   {heading(entry.row, entry.under)}
-                  <Lines entry={entry} beside={selected ?? ""} />
+                  <Asks entry={entry} repos={repos} />
                 </div>
               ))}
             </div>
@@ -104,17 +95,17 @@ function Heading({ row, under, open, href, sort, now }: { row: TreeRow; under: T
   );
 }
 
-function Lines({ entry: { row, chain, lines }, beside }: { entry: Entry; beside: string }) {
+function Asks({ entry: { row, chain, held, steps }, repos }: { entry: Entry; repos: Repos }) {
   return (
     <ul>
-      {chain && (
-        <li className="ask-l">
-          <Bullet />
-          <p>{startWords(chain)}</p>
-        </li>
-      )}
-      {lines.map((line, index) => (
-        <AskLine key={lineKey(lines, index)} row={row.id} line={line} beside={beside} />
+      {chain && <Said small>{startWords(chain)}</Said>}
+      {held.map((line) => (
+        <Said key={line} small>
+          {line}
+        </Said>
+      ))}
+      {steps.map((step) => (
+        <HisStep key={step.key} row={row.id} step={step} repos={repos} small />
       ))}
     </ul>
   );

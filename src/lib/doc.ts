@@ -1,10 +1,14 @@
+import { docOf } from "./front-matter";
+
 /**
- * A doc is free text that a thread writes however the work needs. One part of
- * it has a fixed shape so the screen can show it:
+ * A row's file opens with its fields (front-matter.ts). Under them is the doc, which is free text
+ * that a thread writes however the work needs. One part of it has a fixed shape so the screen can
+ * show it:
  *
  *   ## Plan       a checklist of `- [ ]` and `- [x]` lines
  *
- * Nothing here validates a doc. A doc with no Plan heading just has no plan.
+ * Nothing here validates a doc. A doc with no Plan heading just has no plan. What a step of the plan
+ * says, and how one is ticked, is in plan.ts.
  */
 
 export type DocParts = {
@@ -16,67 +20,55 @@ export type DocParts = {
   rest: string;
 };
 
-const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const TASK = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/;
-const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
-const TABLE_ROW = /^\s*\|/;
+export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
+/** A line that opens or closes a code block. Backticks with another one later on their line only set words apart. */
+export const FENCE = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/;
+export const TASK = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/;
+export const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
+export const TABLE_ROW = /^\s*\|/;
 
 function isPlan(headingText: string): boolean {
   return headingText.replace(/:$/, "").trim().toLowerCase() === "plan";
 }
 
-export function splitDoc(body: string): DocParts {
-  const lines = body.replace(/\r\n?/g, "\n").split("\n");
-  let plan: string[] | null = null;
-  const rest: string[] = [];
+/** The marker of the code block that is open after a line, or null, when `open` was open before it. */
+export function fenceAfter(line: string, open: string | null): string | null {
+  const [, marker, rest] = FENCE.exec(line) ?? [];
+  if (!marker) return open;
+  if (open === null) return marker;
+  return marker[0] === open[0] && marker.length >= open.length && rest.trim() === "" ? null : open;
+}
 
-  let fence: string | null = null; // the marker that opened the code block we are in
-  let planLevel: number | null = null; // the level of the Plan heading while we are under it
-  let planDone = 0;
-  let planTotal = 0;
+/** Where the plan is among a doc's lines, and which lines are code, where nothing is a heading or a step. */
+export function planLines(lines: string[]): { from: number; to: number; code: boolean[] } | null {
+  let fence: string | null = null;
+  const code = lines.map((line) => {
+    const before = fence;
+    fence = fenceAfter(line, before);
+    return before !== null || fence !== null;
+  });
+  const heading = (line: string, index: number) => (code[index] ? null : HEADING.exec(line));
+  // Only the first Plan counts.
+  const at = lines.findIndex((line, index) => isPlan(heading(line, index)?.[2] ?? ""));
+  if (at === -1) return null;
+  // A heading at the same level or above closes the plan.
+  const level = heading(lines[at], at)![1].length;
+  const next = lines.findIndex((line, index) => index > at && (heading(line, index)?.[1].length ?? 7) <= level);
+  return { from: at + 1, to: next === -1 ? lines.length : next, code };
+}
 
-  for (const line of lines) {
-    const fenceMatch = FENCE.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1];
-      if (fence === null) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-    }
-    const inCode = fence !== null || fenceMatch !== null;
-
-    const heading = inCode ? null : HEADING.exec(line);
-    if (heading) {
-      const level = heading[1].length;
-      // A heading at the same level or above closes the plan.
-      if (planLevel !== null && level <= planLevel) planLevel = null;
-      // Only the first Plan counts.
-      if (plan === null && isPlan(heading[2])) {
-        plan = [];
-        planLevel = level;
-        continue; // the heading itself is shown by the screen's own label
-      }
-    }
-
-    if (plan !== null && planLevel !== null) {
-      plan.push(line);
-      if (!inCode) {
-        const task = TASK.exec(line);
-        if (task) {
-          planTotal += 1;
-          if (task[1] !== " ") planDone += 1;
-        }
-      }
-    } else {
-      rest.push(line);
-    }
-  }
-
+export function splitDoc(file: string): DocParts {
+  const lines = docOf(file).split("\n");
+  const found = planLines(lines);
+  if (!found) return { plan: null, planDone: 0, planTotal: 0, rest: lines.join("\n").trim() };
+  const plan = lines.slice(found.from, found.to);
+  const tasks = plan.flatMap((line, index) => (found.code[found.from + index] ? [] : (TASK.exec(line)?.[1] ?? [])));
   return {
-    plan: plan === null ? null : plan.join("\n").trim(),
-    planDone,
-    planTotal,
-    rest: rest.join("\n").trim(),
+    plan: plan.join("\n").trim(),
+    planDone: tasks.filter((box) => box !== " ").length,
+    planTotal: tasks.length,
+    // The heading itself is shown by the screen's own label.
+    rest: [...lines.slice(0, found.from - 1), ...lines.slice(found.to)].join("\n").trim(),
   };
 }
 
@@ -117,14 +109,9 @@ export function docHeadings(text: string): DocHeading[] {
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .forEach((line, index) => {
-      const fenceMatch = FENCE.exec(line);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        if (fence === null) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-        return;
-      }
-      if (fence !== null) return;
+      const before = fence;
+      fence = fenceAfter(line, before);
+      if (before !== null || fence !== null) return;
       const heading = HEADING.exec(line);
       if (!heading) return;
       const words = plainWords(heading[2]);
@@ -187,18 +174,15 @@ export function docBlocks(text: string): DocBlock[] {
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .forEach((line, index) => {
-      const marker = FENCE.exec(line)?.[1];
-      if (fence !== null) {
+      const before = fence;
+      fence = fenceAfter(line, before);
+      if (before !== null) {
         add(line, index + 1);
-        if (marker && marker[0] === fence[0] && marker.length >= fence.length) {
-          fence = null;
-          close();
-        }
+        if (fence === null) close();
         return;
       }
-      if (marker) {
+      if (fence !== null) {
         close();
-        fence = marker;
         add(line, index + 1, true);
         return;
       }

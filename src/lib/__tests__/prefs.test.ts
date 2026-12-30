@@ -57,7 +57,7 @@ describe("the sections he opened and closed", () => {
   });
 
   test("the parts of what is on him are kept in the same cookie, and start open", () => {
-    expect(parseSections("done-1_try-0_unsorted-1")).toEqual({ done: true, try: false, unsorted: true });
+    expect(parseSections("done-1_try-0_unsorted-1")).toEqual({ done: true, try: false });
     expect(sectionsValue({ try: false, later: true, press: true })).toBe("later-1_press-1_try-0");
     expect(sectionOpen("press", {}, false)).toBe(true);
     expect(sectionOpen("try", { try: false }, false)).toBe(false);

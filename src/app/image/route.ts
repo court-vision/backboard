@@ -2,7 +2,7 @@ import { bytesWithin } from "@/lib/body";
 import { getDb } from "@/lib/db";
 import { readPass } from "@/lib/image-pass";
 import { addImage, imagePath, MAX_IMAGE_BYTES, tooLarge } from "@/lib/images";
-import { UserError } from "@/lib/store";
+import { UserError } from "@/lib/user-error";
 
 // Where a thread's shell sends an image, with the pass the connector's image call gave it. The
 // answer is the line that shows the image in a doc.
