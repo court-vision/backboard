@@ -35,7 +35,7 @@ export function HisStep({ row, step, done = false, repos, small = false, still =
   );
   if (still) return <Said small={small}>{drawn}</Said>;
   return (
-    <StepBox row={row} step={step.key} done={done} kind={kind} about={words} small={small}>
+    <StepBox row={row} step={step.key} done={done} under={step.under} kind={kind} about={words} small={small}>
       {drawn}
     </StepBox>
   );

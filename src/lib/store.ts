@@ -461,7 +461,7 @@ export const saysOnYou = (status: string) => status.trim().toLowerCase() === ON_
 
 /**
  * Saves what the owner did with his steps on a row: each ticked or not, with a note or without, all
- * as one version. A step that a thread has reworded or taken out since he saw it is left alone and
+ * as one version. A step that a thread has changed or taken out since he saw it is left alone and
  * comes back in `missed`, so that the screen can give him his note back.
  *
  * The row then says what follows from its own plan. Once he has ticked the last open step, whoever's

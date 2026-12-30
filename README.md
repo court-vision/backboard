@@ -551,8 +551,9 @@ note. Each row then gets one new version. What you have not saved stays in the t
 - **The last open step makes the row Done**, if its merge chain is done and so is every row under it.
 - When steps of the thread's are left and the status was `On you`, it becomes `Answered`: it is the
   thread's turn. Any other status stays as the thread set it. A tick you take back makes it `On you` again.
-- If a thread changed or removed a step while you had it open, your tick is not put on words you did not
-  read. The other steps are saved, and the bar says which one was not, with your note.
+- If a thread changed or removed a step while you had it open, or changed what is written under it, your
+  tick is not put on words you did not read. The other steps are saved, and the bar says which one was not,
+  with your note.
 
 **Mark done** ticks every step that is yours and sets the status to Done, whatever else is open. A thread
 that changes it after that is told that it was you, and to set it back unless you asked for more.

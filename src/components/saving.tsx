@@ -188,6 +188,8 @@ type StepProps = {
   step: string;
   /** Whether it is ticked in the row's file. */
   done: boolean;
+  /** What is written under it there. */
+  under: string;
   kind: AskKind;
   /** Its words as plain text, for a reader that does not see them beside the box. */
   about: string;
@@ -202,16 +204,17 @@ type StepProps = {
  * note under it. Nothing is saved until he presses Save. The same step can be on the screen twice,
  * in the list and in its row, and is then changed in both.
  */
-export function StepBox({ row, step, done, kind, about, small = false, children }: StepProps) {
+export function StepBox({ row, step, done, under, kind, about, small = false, children }: StepProps) {
   const { edits, change, save } = useSaving();
   const [opened, setOpened] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const edit = edits[row]?.[step] ?? { was: done, done, note: "" };
+  const set = (now: { done?: boolean; note?: string }) => change(row, step, { ...edit, ...now, seen: under });
   // To tick a question off without an answer is rarely what he means, so there the field is ready.
   const writes = opened || edit.note !== "" || (kind === "decide" && edit.done && !done);
   return (
     <li className={`his${small ? " small" : ""}`}>
-      <input type="checkbox" checked={edit.done} aria-label={about} onChange={(event) => change(row, step, { ...edit, done: event.target.checked })} />
+      <input type="checkbox" checked={edit.done} aria-label={about} onChange={(event) => set({ done: event.target.checked })} />
       <div className="his-c">
         {children}
         {writes && (
@@ -222,7 +225,7 @@ export function StepBox({ row, step, done, kind, about, small = false, children 
             value={edit.note}
             placeholder={kind === "decide" ? "Your answer" : "A note for the thread"}
             aria-label={`Your note on: ${about}`}
-            onChange={(event) => change(row, step, { ...edit, note: event.target.value })}
+            onChange={(event) => set({ note: event.target.value })}
             onKeyDown={(event) => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void save();
             }}

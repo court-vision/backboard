@@ -9,16 +9,18 @@ export type Edit = {
   was: boolean;
   done: boolean;
   note: string;
+  /** What stood under the step when he last changed something on it. */
+  seen: string;
 };
 
 /** By the row's id, then by the step's key (see plan.ts). A step he has not changed is not in it. */
 export type Edits = Record<string, Record<string, Edit>>;
 
-export type SaveAsked = { zone: string; rows: { row: string; steps: { key: string; done: boolean; note: string }[] }[] };
+export type SaveAsked = { zone: string; rows: { row: string; steps: { key: string; done: boolean; note: string; seen: string }[] }[] };
 
 /** What came of a Save. All that is in none of these was saved. */
 export type SaveAnswer = {
-  /** Changes to steps that a thread had reworded or taken out by then. Nothing was done with them. */
+  /** Changes to steps that a thread had changed or taken out by then. Nothing was done with them. */
   missed: { row: string; title: string; key: string; note: string }[];
   /** The titles of the rows that are done now, because nothing was left on them. */
   finished: string[];
@@ -48,8 +50,8 @@ export function without(edits: Edits, sent: Edits, failed: string[]): Edits {
     if (failed.includes(row)) continue;
     for (const [key, edit] of Object.entries(steps)) {
       // A step that is not in the edits any more is as it was before he touched it.
-      const now = left[row]?.[key] ?? { done: edit.was, note: "" };
-      left = withEdit(left, row, key, now === edit ? { was: edit.done, done: edit.done, note: "" } : { ...now, was: edit.done });
+      const now = left[row]?.[key] ?? { done: edit.was, note: "", seen: edit.seen };
+      left = withEdit(left, row, key, now === edit ? { ...edit, was: edit.done, note: "" } : { ...now, was: edit.done });
     }
   }
   return left;
@@ -63,7 +65,7 @@ export function maybeSaved(edits: Edits, sent: Edits): Edits {
   let left = edits;
   for (const [row, steps] of Object.entries(sent)) {
     for (const [key, edit] of Object.entries(steps)) {
-      if (!left[row]?.[key]) left = withEdit(left, row, key, { was: edit.done, done: edit.was, note: "" });
+      if (!left[row]?.[key]) left = withEdit(left, row, key, { was: edit.done, done: edit.was, note: "", seen: edit.seen });
     }
   }
   return left;
@@ -73,7 +75,7 @@ export const countEdits = (edits: Edits): number => Object.values(edits).reduce(
 
 export const asked = (edits: Edits, zone: string): SaveAsked => ({
   zone,
-  rows: Object.entries(edits).map(([row, steps]) => ({ row, steps: Object.entries(steps).map(([key, { done, note }]) => ({ key, done, note })) })),
+  rows: Object.entries(edits).map(([row, steps]) => ({ row, steps: Object.entries(steps).map(([key, { done, note, seen }]) => ({ key, done, note, seen })) })),
 });
 
 /** A step's words, from its key. */

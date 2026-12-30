@@ -78,26 +78,47 @@ export type HisStep = Pick<PlanStep, "key" | "text" | "under">;
 export const hisSteps = (file: string): HisStep[] => planSteps(file).flatMap((step) => (isHis(step) && !step.done ? [{ key: step.key, text: step.text, under: step.under }] : []));
 
 /** What the owner did with one of his steps on the screen. */
-export type StepChange = { key: string; done: boolean; note: string };
+export type StepChange = {
+  key: string;
+  done: boolean;
+  note: string;
+  /** What stood under the step when he changed it. Left out by who knows already that the row is as he saw it. */
+  seen?: string;
+};
+
+const noteOf = (signed: string, words = "") => `- **${signed}:** ${words}`;
+
+/** What a thread says under a step: its words, without the notes that are signed so and without which boxes in it are ticked. */
+const told = (under: string, signed: string) =>
+  under
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith(noteOf(signed)))
+    .map((line) => line.replace(TASK, ""))
+    .join("\n");
 
 /**
  * Makes the owner's changes in a doc. Each step is found by its words, in the doc as it is now. A
- * change to a step that is not there any more, or is no longer his, is not made and comes back in
- * `missed`. `signed` stands before each note, so that a reader knows whose words it is.
+ * change is not made and comes back in `missed` when the step is not there any more, is no longer
+ * his, or says something else under it than he saw. `signed` stands before each note, so that a
+ * reader knows whose words it is.
  */
 export function changeSteps(text: string, changes: StepChange[], signed: string): { text: string; missed: StepChange[]; ticked: boolean; unticked: boolean; changed: boolean } {
   const lines = text.split("\n");
   const steps = placed(lines).filter(isHis);
   const found = changes.flatMap((change) => {
     const step = steps.find((one) => one.key === change.key);
-    return step ? [{ step, change }] : [];
+    if (!step) return [];
+    // A note he has just saved is no news to him, also when the answer to that Save got lost.
+    const same = change.seen === undefined || told(change.seen, signed) === told(step.under, signed);
+    return same ? [{ step, change }] : [];
   });
   for (const { step, change } of found) lines[step.at] = lines[step.at].replace(/\[[ xX]\]/, change.done ? "[x]" : "[ ]");
   // From the last line to the first, so that a note does not move the place of one still to come. A step and one
   // inside it can end on the same line: then the inner one's note goes in last, and so stands first, right under it.
   for (const { step, change } of found.toSorted((a, b) => b.step.end - a.step.end || a.step.at - b.step.at)) {
     const words = change.note.replace(/\s+/g, " ").trim();
-    const note = `- **${signed}:** ${words}`;
+    const note = noteOf(signed, words);
     // A save that got no answer is sent again, and may have been made the first time.
     if (words && !step.under.split("\n").includes(note)) lines.splice(step.end + 1, 0, " ".repeat(step.indent) + note);
   }

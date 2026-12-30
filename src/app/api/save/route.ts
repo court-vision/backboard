@@ -14,7 +14,7 @@ import { UserError } from "@/lib/user-error";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 1_000_000;
-const Step = z.object({ key: z.string().min(1), done: z.boolean(), note: z.string().max(MAX_NOTE) });
+const Step = z.object({ key: z.string().min(1), done: z.boolean(), note: z.string().max(MAX_NOTE), seen: z.string() });
 const Asked = z.object({ zone: z.string(), rows: z.array(z.object({ row: z.string(), steps: z.array(Step).min(1).max(MAX_STEPS_SAVED) })).max(MAX_STEPS_SAVED) });
 
 /** The day it is now where he is, which his notes are signed with. */

@@ -106,6 +106,28 @@ describe("what the owner changes in a plan", () => {
     expect(changeSteps(DOC, changes, WHO)).toEqual({ text: DOC, missed: changes, ticked: false, unticked: false, changed: false });
   });
 
+  test("a step that says something else under it than he saw is left alone and comes back", () => {
+    const doc = "## Plan\n- [ ] Decide: the color\n  - A is red\n  - [ ] a thread's step\n- [ ] Try: it";
+    const seen = planSteps(doc)[0].under;
+    const pick = { ...change("0 Decide: the color", true, "A."), seen };
+    const phone = { ...change("0 Try: it", true), seen: "" };
+    const other = doc.replace("A is red", "A is blue");
+    const next = changeSteps(other, [pick, phone], WHO);
+    expect(next.missed).toEqual([pick]);
+    expect(next.text).toBe(other.replace("[ ] Try", "[x] Try"));
+    expect(changeSteps(`${doc}\n  It moved to the other page.`, [phone], WHO)).toMatchObject({ missed: [phone], changed: false });
+  });
+
+  test("a box that was ticked under a step, and the note he has just saved, do not stand in his way", () => {
+    const doc = "## Plan\n- [ ] Decide: the color\n    - A is red\n    - [ ] a thread's step";
+    const pick = { ...change("0 Decide: the color", true, "A."), seen: planSteps(doc)[0].under };
+    const once = changeSteps(doc.replace("[ ] a thread's", "[x] a thread's"), [pick], WHO);
+    expect(once).toMatchObject({ missed: [], ticked: true });
+    // The answer to that Save got lost and he presses it again, or he went on typing meanwhile.
+    expect(changeSteps(once.text, [pick], WHO)).toMatchObject({ missed: [], changed: false });
+    expect(changeSteps(once.text, [{ ...pick, note: "No, B." }], WHO)).toMatchObject({ missed: [], changed: true });
+  });
+
   test("when one of two steps with the same words is gone, a tick on either is not put on the other", () => {
     const changes = [change("0/2 Try: the list", true), change("1/2 Try: the list", true, "Fine.")];
     expect(changeSteps(DOC.replace("- [ ] Try: the list\n", ""), changes, WHO)).toMatchObject({ missed: changes, changed: false });
