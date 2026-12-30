@@ -98,7 +98,7 @@ describe("the connector", () => {
     expect(byName.search.annotations?.readOnlyHint).toBe(true);
     expect(byName.search.inputSchema.required).toEqual(["query"]);
     // A session of Claude Code is handed only the first 4,096 characters of the text, so all that every row needs has to be in them.
-    for (const word of ["Do that before you ask the owner", "one markdown file", "title: ", "status: ", "waiting_on:", "thread: ", "parent: ", '"## Plan" is a checklist', '"Press: "', '"Decide: "', '"Try: "', "What the owner does on the screen", "do not ask again for what they ticked", `it becomes ${ANSWERED}`, "Read your row when you come back to it"]) {
+    for (const word of ["Do that before you ask the owner", "one markdown file", "title: ", "status: ", "waiting_on:", "thread: ", "parent: ", '"## Plan" is a checklist', '"Press: "', '"Decide: "', '"Try: "', "What the owner does on the screen", "do not ask again for what they ticked", "Work of yours that hangs on an answer", `it becomes ${ANSWERED}`, "Read your row when you come back to it"]) {
       expect(INSTRUCTIONS.slice(0, 4096)).toContain(word);
     }
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
