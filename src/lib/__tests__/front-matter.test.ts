@@ -20,6 +20,20 @@ describe("a row's file", () => {
     expect(fields).toMatchObject({ title: "Search: the 'old' one", status: "In review # soon", waitingOn: '5 PM: the "last" game' });
   });
 
+  test("quotes that are a part of a value are still there after it is written and read", () => {
+    for (const title of ['"Any word"', "'One'", '""', '""Two""', '"a" and "b"', "'it's'", '"', "'\"x\"'"]) {
+      expect(fieldsOf(fileOf({ ...NOW, title, status: title }, ""))).toEqual({ ...NOW, title, status: title });
+    }
+  });
+
+  test("what is empty before the first line of dashes is nothing", () => {
+    for (const before of ["\n", "\uFEFF", "\uFEFF \r\n\n", "  \n\t\n"]) {
+      expect(readFile(`${before}---\nstatus: Done\n---\n\nText.`, NOW)).toEqual({ fields: { ...NOW, status: "Done" }, text: "Text." });
+      expect(() => readFile(`${before}---\nstatus: Done\nand more\n---\n`, NOW)).toThrow("The fields at the top could not be read");
+    }
+    expect(readFile("\n\nText.", NOW).text).toBe("Text.");
+  });
+
   test("a field that is left out stays, and one with nothing after it is cleared", () => {
     expect(readFile("---\nstatus: In progress\nwaiting_on:\n---\nText.", NOW)).toEqual({ fields: { ...NOW, status: "In progress", waitingOn: null }, text: "Text." });
     // After an edit, a field that is not there was taken out.

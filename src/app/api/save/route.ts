@@ -5,7 +5,7 @@ import { bodyWithin } from "@/lib/body";
 import { getDb } from "@/lib/db";
 import { baseUrl } from "@/lib/github-oauth";
 import { MAX_NOTE, MAX_STEPS_SAVED, type SaveAnswer } from "@/lib/saving";
-import { readRow, saveSteps } from "@/lib/store";
+import { innerFirst, readRow, saveSteps } from "@/lib/store";
 import { UserError } from "@/lib/user-error";
 
 // The owner's Save: what he ticked and wrote on his steps, on one row or on several. Each row it
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   const db = await getDb();
   const day = dayIn(asked.data.zone);
   const answer: SaveAnswer = { missed: [], finished: [], failed: [] };
-  for (const { row, steps } of asked.data.rows) {
+  for (const { row, steps } of await innerFirst(db, asked.data.rows)) {
     try {
       const saved = await saveSteps(db, { row, changes: steps, by: user.login, day });
       answer.missed.push(...saved.missed.map(({ key, note }) => ({ row, title: saved.row.title, key, note })));

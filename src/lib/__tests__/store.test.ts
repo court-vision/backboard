@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import type { Db } from "../db";
 import { migrate } from "../db";
-import { docAt, editFile, listRows, ownerMove, ownerSaves, readRow, saveSteps, writeFile } from "../store";
+import { docAt, editFile, innerFirst, listRows, ownerMove, ownerSaves, readRow, saveSteps, writeFile } from "../store";
 import { UserError } from "../user-error";
 import { testDb } from "./pglite";
 import { makeRow, setField, writeDoc } from "./rows";
@@ -297,6 +297,18 @@ describe("what the owner saves from the screen", () => {
     await move("undo");
     await db.query(`update chain_steps set state = 'done'`);
     expect((await save(...both)).finished).toBe(true);
+  });
+
+  test("ticks on a row and on one under it, saved together, finish both, whichever he ticked first", async () => {
+    await desk("## Plan\n- [ ] Try: it");
+    await makeRow(db, { id: "under", title: "Under it", parentId: "desk", doc: "## Plan\n- [ ] Try: it" });
+    await makeRow(db, { id: "other", title: "Another" });
+    const rows = [{ row: "desk" }, { row: "gone" }, { row: "under" }, { row: "other" }];
+    expect((await innerFirst(db, rows)).map(({ row }) => row)).toEqual(["other", "under", "desk", "gone"]);
+    for (const { row: id } of await innerFirst(db, rows.filter(({ row }) => ["desk", "under"].includes(row)))) {
+      await saveSteps(db, { row: id, changes: [{ key: "0 Try: it", done: true, note: "" }], by: "wemby", day: "2026-12-30" });
+    }
+    expect([(await row("desk")).status, (await row("under")).status]).toEqual(["Done", "Done"]);
   });
 
   test("a note alone never finishes a row", async () => {

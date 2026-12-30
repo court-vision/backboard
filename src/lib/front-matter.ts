@@ -15,7 +15,7 @@ import { UserError } from "./user-error";
  *
  * The rest of the file is the doc (doc.ts, and plan.ts for its plan). SCHEMA below is what may stand
  * between the dashes. A field's value is the rest of its line as it is written, so it needs no
- * quotes, and nothing in it has to be escaped.
+ * quotes, and nothing in it has to be escaped. Quotes around all of it are not a part of it.
  */
 
 export type Fields = {
@@ -49,15 +49,19 @@ const NAMES = Object.keys(SCHEMA.shape);
 const DASHES = /^---[ \t]*$/;
 const FIELD = /^([A-Za-z_][\w-]*):(?:[ \t]+(.*?))?[ \t]*$/;
 
-const unquoted = (value: string) => /^"[^"]*"$|^'[^']*'$/.test(value) ? value.slice(1, -1).trim() : value;
+/** A value without the quotes around it, one on each side. */
+const unquoted = (value: string) => (/^("+)[^"]*\1$|^('+)[^']*\2$/.test(value) ? value.slice(1, -1).trim() : value);
+/** A value as its line says it: quotes of its own around all of it need another pair, or reading would take them off. */
+const asWritten = (value: string) => (unquoted(value) === value ? value : `${value[0]}${value}${value[0]}`);
 
 /**
- * The two parts of a file: its fields as they are written, and the doc under them. `raw` is null when
- * the file does not open with fields, and then all of it is doc: a line of dashes can also just be a line.
+ * The two parts of a file: its fields as they are written, and the doc under them. Empty lines before
+ * the fields are nothing. `raw` is null when the file does not open with fields, and then all of it is
+ * doc: a line of dashes can also just be a line.
  */
 function split(file: string): { raw: [string, string][] | null; text: string } {
-  const body = file.replace(/\r\n?/g, "\n");
-  const lines = body.split("\n");
+  const body = file.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const lines = body.replace(/^(?:[ \t]*\n)+/, "").split("\n");
   const end = DASHES.test(lines[0]) ? lines.findIndex((line, index) => index > 0 && DASHES.test(line)) : -1;
   const fields = lines.slice(1, Math.max(end, 1)).filter((line) => line.trim() !== "").map((line) => FIELD.exec(line));
   if (fields.length === 0 || fields.some((field) => field === null)) return { raw: null, text: body };
@@ -78,7 +82,7 @@ export const docOf = (file: string): string => split(file).text.replace(/^\n+/, 
  */
 export function readFile(file: string, now: Fields | null, { whole = false } = {}): { fields: Fields; text: string } {
   const { raw } = split(file);
-  if (raw === null && /^---[ \t]*\r?\n[ \t]*[A-Za-z_][\w-]*:/.test(file)) {
+  if (raw === null && /^\s*---[ \t]*\r?\n[ \t]*[A-Za-z_][\w-]*:/.test(file)) {
     throw new UserError("The fields at the top could not be read. They stand between two lines of ---, one to a line, each as its name, a colon, a space and its value, all on that line.");
   }
   if (raw === null && now === null) {
@@ -122,6 +126,6 @@ const written = (fields: Fields): Raw => ({
 
 /** The file of a row. An empty field keeps its line, so that it is there to be filled in, but for `archived`. */
 export function fileOf(fields: Fields, text: string): string {
-  const lines = Object.entries(written(fields)).flatMap(([name, value]) => (value ? [`${name}: ${value}`] : name === "archived" ? [] : [`${name}:`]));
+  const lines = Object.entries(written(fields)).flatMap(([name, value]) => (value ? [`${name}: ${asWritten(value)}`] : name === "archived" ? [] : [`${name}:`]));
   return `---\n${lines.join("\n")}\n---\n${text.trim() ? `\n${text.replace(/^\n+/, "")}` : ""}`;
 }

@@ -492,6 +492,13 @@ export async function saveSteps(
   return { row: made.row, missed: made.missed, finished: made.finished };
 }
 
+/** The same rows, each after the ones under it: saved in this order, a row that waits only for those is done as well. */
+export async function innerFirst<T extends { row: string }>(db: Sql, rows: T[]): Promise<T[]> {
+  if (rows.length < 2) return rows;
+  const place = new Map((await listRows(db, { includeArchived: true })).map((row, at) => [row.id, at]));
+  return rows.toSorted((a, b) => (place.get(b.row) ?? -1) - (place.get(a.row) ?? -1));
+}
+
 /** Whether a row whose plan is done has work left all the same: in its merge chain, or in a row under it. */
 async function somethingLeft(sql: Sql, id: string): Promise<boolean> {
   const left = await sql.query(

@@ -44,6 +44,22 @@ describe("the steps of a plan", () => {
     expect(planSteps("No plan here.\n- [ ] Try: it")).toEqual([]);
   });
 
+  test("what is indented with tabs is under its step as well", () => {
+    const doc = "## Plan\n- [ ] Decide: A or B?\n\t- A is quick.\n\t\t- And cheap.\n\t- [ ] Try: both";
+    const [step, inner] = planSteps(`${doc}\n- [ ] Ship it`);
+    expect(step.under).toBe("- A is quick.\n    - And cheap.\n- [ ] Try: both");
+    expect(inner).toMatchObject({ text: "Try: both", under: "" });
+    expect(changeSteps(`${doc}\n- [ ] Ship it`, [{ key: "0 Decide: A or B?", done: false, note: "A." }, { key: "0 Try: both", done: false, note: "Fine." }], "wemby").text).toBe(
+      `${doc}\n      - **wemby:** Fine.\n  - **wemby:** A.\n- [ ] Ship it`,
+    );
+  });
+
+  test("a command between three backticks on one line does not hide the steps after it", () => {
+    expect(planSteps("```bun run dev```\n\n## Plan\n- [ ] Try: it").map((step) => step.text)).toEqual(["Try: it"]);
+    // And a line that names a language opens a block, and never closes one.
+    expect(planSteps("## Plan\n```\na\n```sh\n- [ ] Try: not a step\n```\n- [ ] Try: it").map((step) => step.text)).toEqual(["Try: it"]);
+  });
+
   test("what is on the owner is the open ones that are his, and two with the same words are two", () => {
     expect(hisSteps(DOC).map((step) => step.key)).toEqual([
       "0 **Decide:** which one, A or B?",
@@ -74,6 +90,15 @@ describe("what the owner changes in a plan", () => {
     expect(lines[lines.indexOf("  - **wemby, 2026-12-30:** B, it lasts.") + 1]).toBe("- [ ] Ship it");
     expect(planSteps(next.text).filter((step) => step.done).map((step) => step.key)).toEqual(["0 Build it", "0 **Decide:** which one, A or B?", "1 Try: the list", "0 Press: the old switch"]);
     expect(planSteps(next.text)[3].under).toBe("- **wemby, 2026-12-30:** Where is it?");
+  });
+
+  test("notes on a step and on one inside it each stand under their own", () => {
+    const doc = "## Plan\n- [ ] Decide: the color\n  - [ ] Decide: and in the dark?\n- [ ] Try: it";
+    const next = changeSteps(doc, [change("0 Decide: the color", true, "Blue."), change("0 Decide: and in the dark?", true, "Gray."), change("0 Try: it", true, "Fine.")], WHO).text;
+    expect(next).toBe(
+      `## Plan\n- [x] Decide: the color\n  - [x] Decide: and in the dark?\n    - **${WHO}:** Gray.\n  - **${WHO}:** Blue.\n- [x] Try: it\n  - **${WHO}:** Fine.`,
+    );
+    expect(planSteps(next)[1].under).toBe(`- **${WHO}:** Gray.`);
   });
 
   test("a step that is gone, was reworded, or is not his is left alone and comes back", () => {

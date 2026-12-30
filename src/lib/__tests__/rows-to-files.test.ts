@@ -2,6 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, test } from "bun:test";
 
 import type { Sql } from "../db";
+import { docOf, fieldsOf } from "../front-matter";
 import { MIGRATIONS } from "../migrations";
 import { withSteps } from "../rows-to-files";
 
@@ -49,6 +50,53 @@ describe("moving the rows into their files", () => {
     expect(desk.asks.map((step) => step.text)).toEqual(["Try: the list in the dark", "Press: set the token", "Decide: Pick a color"]);
     expect([desk.updated_at.toISOString(), desk.updated_by]).toEqual(["2026-12-01T00:00:00.000Z", "Build the desk"]);
     expect(desk.old_owner_ticked).toHaveLength(2);
+  });
+
+  test("a step that the plan had already, in a line's own words, is open or ticked as the line was", async () => {
+    const { sql, run } = await before();
+    const ticked = ["Press: the switch", "Try: the list", "Ship it"].map((line) => ({ line, at: "2026-12-01T00:00:00Z", by: "wemby" }));
+    await sql.query(`insert into rows (id, title, on_you, owner_ticked) values ('desk', 'The desk', $1::jsonb, $2::jsonb)`, [
+      JSON.stringify(["Decide: the color", "Try: it twice", "Pick a name"]),
+      JSON.stringify(ticked),
+    ]);
+    await sql.query(`insert into docs (row_id, version, body) values ('desk', 1, $1)`, [
+      "## Plan\r\n- [ ] Press: the switch\r\n- [x] Try: the list\r\n- [x] Decide: the color\r\n- [x] Try: it twice\r\n- [ ] Try: it twice\r\n- [ ] Pick a name\r\n- [ ] Ship it",
+    ]);
+    await run();
+    const [{ body }] = await sql.query<{ body: string }>(`select body from docs where version = 2`);
+    // His word is on his own steps only, so what a thread calls "Ship it" is still to do.
+    expect(body.split("---\n\n")[1]).toBe(
+      "## Plan\n- [x] Press: the switch\n- [x] Try: the list\n- [ ] Decide: the color\n- [x] Try: it twice\n- [ ] Try: it twice\n- [ ] Pick a name\n- [ ] Ship it\n- [ ] Decide: Pick a name",
+    );
+    const [{ asks }] = await sql.query<{ asks: { text: string }[] }>(`select asks from rows`);
+    expect(asks.map((step) => step.text)).toEqual(["Decide: the color", "Try: it twice", "Decide: Pick a name"]);
+  });
+
+  test("a line on the owner is on him after it, whatever its doc looks like, and every field reads back", async () => {
+    const docs = [
+      "Words.\n```sh\nbun run dev\n\n## Plan\n- [ ] Build it",
+      "Words.\n\n```bun run dev```\n\n## Plan\n- [ ] Build it\n",
+      "## Plan\n- [ ] Build it\n  ```\n  never closed\n",
+      "## Rules\n~~~~\nnever closed",
+      "",
+    ];
+    const { sql, run } = await before();
+    for (const [at, doc] of docs.entries()) {
+      await sql.query(`insert into rows (id, title, status, on_you) values ($1, '"Any word"', $2, $3::jsonb)`, [`row-${at}`, "'Later'", JSON.stringify(["Press:  set the\ttoken"])]);
+      await sql.query(`insert into docs (row_id, version, body) values ($1, 1, $2)`, [`row-${at}`, doc]);
+    }
+    await run();
+    const rows = await sql.query<{ asks: { text: string }[]; body: string }>(`select asks, body from rows join docs on row_id = id and version = 2 order by id`);
+    expect(rows.map(({ asks }) => asks.map((step) => step.text))).toEqual(docs.map(() => ["Press: set the token"]));
+    for (const { body } of rows) expect(fieldsOf(body)).toMatchObject({ title: '"Any word"', status: "'Later'" });
+    expect(docOf(rows[0].body)).toBe(`${docs[0]}\n\`\`\`\n\n## Plan\n- [ ] Press: set the token`);
+    expect(docOf(rows[2].body)).toBe("## Plan\n- [ ] Build it\n  ```\n  never closed\n  ```\n- [ ] Press: set the token\n");
+  });
+
+  test("a row that would not come out of its file as it went in stops it", async () => {
+    const { sql, run } = await before();
+    await sql.query(`insert into rows (id, title, thread_url) values ('desk', 'The desk', 'javascript:alert(1)')`);
+    await expect(run()).rejects.toThrow("thread");
   });
 
   test("a server from before it cannot write a row or a doc beside it", async () => {

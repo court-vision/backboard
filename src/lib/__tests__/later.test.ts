@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
 import { later } from "../later";
+import { testDb } from "./pglite";
 
 const nap = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,5 +37,13 @@ test("a time further off than a timer can hold does not go off at once", async (
   let went = false;
   later("a#3", async () => void (went = true), 2 ** 40);
   await nap(30);
+  expect(went).toBe(false);
+});
+
+test("a test that takes a new database is not disturbed by a look an earlier one left", async () => {
+  let went = false;
+  later("a#5", async () => void (went = true), 50);
+  await testDb();
+  await nap(100);
   expect(went).toBe(false);
 });

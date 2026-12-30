@@ -25,7 +25,12 @@ export type PlanStep = {
 /** A step, and where it is: from its line to the last line under it, counted from 0. */
 type Placed = PlanStep & { at: number; end: number; indent: number };
 
-const indentOf = (line: string) => line.length - line.trimStart().length;
+/** How far in a text ends that starts at the edge. A tab goes on to the next fourth column, as in markdown. */
+const width = (text: string) => [...text].reduce((at, char) => at + (char === "\t" ? 4 - (at % 4) : 1), 0);
+const spaceOf = (line: string) => /^\s*/.exec(line)![0];
+const indentOf = (line: string) => width(spaceOf(line));
+/** A line moved out by so many columns. */
+const movedOut = (line: string, by: number) => (line.trim() === "" ? "" : " ".repeat(indentOf(line) - by) + line.trimStart());
 
 function placed(lines: string[]): Placed[] {
   const plan = planLines(lines);
@@ -34,7 +39,7 @@ function placed(lines: string[]): Placed[] {
   for (let at = plan.from; at < plan.to; at += 1) {
     const task = plan.code[at] ? null : TASK.exec(lines[at]);
     if (!task) continue;
-    const marker = ITEM.exec(lines[at])![0].length; // how far in the lines under the step stand
+    const marker = width(ITEM.exec(lines[at])![0]); // how far in the lines under the step stand
     const more = (index: number) => {
       const line = lines[index];
       return !plan.code[index] && line.trim() !== "" && ![ITEM, HEADING, FENCE, TABLE_ROW].some((other) => other.test(line));
@@ -48,7 +53,9 @@ function placed(lines: string[]): Placed[] {
       end = index + 1;
     }
     const text = [lines[at].slice(task[0].length), ...lines.slice(at + 1, words)].map((line) => line.trim()).join(" ").trim();
-    const under = lines.slice(words, end).map((line) => line.slice(Math.min(marker, indentOf(line)))).join("\n").trim();
+    const details = lines.slice(words, end);
+    const edge = Math.min(...details.filter((line) => line.trim() !== "").map(indentOf));
+    const under = details.map((line) => movedOut(line, edge)).join("\n").replace(/^\n+/, "").trimEnd();
     steps.push({ done: task[1] !== " ", text, ask: readAsk(text), under, at, end: end - 1, indent: marker });
   }
   return steps.map((step, index) => ({ ...step, key: `${steps.slice(0, index).filter((other) => other.text === step.text).length} ${step.text}` }));
@@ -79,13 +86,14 @@ export function changeSteps(text: string, changes: StepChange[], signed: string)
     const step = steps.find((one) => one.key === change.key);
     return step ? [{ step, change }] : [];
   });
-  // From the last to the first, so that a note does not move the steps still to be changed.
-  for (const { step, change } of found.toSorted((a, b) => b.step.at - a.step.at)) {
+  for (const { step, change } of found) lines[step.at] = lines[step.at].replace(/\[[ xX]\]/, change.done ? "[x]" : "[ ]");
+  // From the last line to the first, so that a note does not move the place of one still to come. A step and one
+  // inside it can end on the same line: then the inner one's note goes in last, and so stands first, right under it.
+  for (const { step, change } of found.toSorted((a, b) => b.step.end - a.step.end || a.step.at - b.step.at)) {
     const words = change.note.replace(/\s+/g, " ").trim();
     const note = `- **${signed}:** ${words}`;
     // A save that got no answer is sent again, and may have been made the first time.
     if (words && !step.under.split("\n").includes(note)) lines.splice(step.end + 1, 0, " ".repeat(step.indent) + note);
-    lines[step.at] = lines[step.at].replace(/\[[ xX]\]/, change.done ? "[x]" : "[ ]");
   }
   const next = lines.join("\n");
   return {

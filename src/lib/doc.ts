@@ -21,7 +21,8 @@ export type DocParts = {
 };
 
 export const HEADING = /^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
-export const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** A line that opens or closes a code block. Backticks with another one later on their line only set words apart. */
+export const FENCE = /^ {0,3}(`{3,}(?!.*`)|~{3,})(.*)$/;
 export const TASK = /^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s|$)/;
 export const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/;
 export const TABLE_ROW = /^\s*\|/;
@@ -30,15 +31,21 @@ function isPlan(headingText: string): boolean {
   return headingText.replace(/:$/, "").trim().toLowerCase() === "plan";
 }
 
+/** The marker of the code block that is open after a line, or null, when `open` was open before it. */
+export function fenceAfter(line: string, open: string | null): string | null {
+  const [, marker, rest] = FENCE.exec(line) ?? [];
+  if (!marker) return open;
+  if (open === null) return marker;
+  return marker[0] === open[0] && marker.length >= open.length && rest.trim() === "" ? null : open;
+}
+
 /** Where the plan is among a doc's lines, and which lines are code, where nothing is a heading or a step. */
 export function planLines(lines: string[]): { from: number; to: number; code: boolean[] } | null {
-  let fence: string | null = null; // the marker that opened the code block we are in
+  let fence: string | null = null;
   const code = lines.map((line) => {
-    const marker = FENCE.exec(line)?.[1];
-    if (!marker) return fence !== null;
-    if (fence === null) fence = marker;
-    else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-    return true;
+    const before = fence;
+    fence = fenceAfter(line, before);
+    return before !== null || fence !== null;
   });
   const heading = (line: string, index: number) => (code[index] ? null : HEADING.exec(line));
   // Only the first Plan counts.
@@ -102,14 +109,9 @@ export function docHeadings(text: string): DocHeading[] {
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .forEach((line, index) => {
-      const fenceMatch = FENCE.exec(line);
-      if (fenceMatch) {
-        const marker = fenceMatch[1];
-        if (fence === null) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-        return;
-      }
-      if (fence !== null) return;
+      const before = fence;
+      fence = fenceAfter(line, before);
+      if (before !== null || fence !== null) return;
       const heading = HEADING.exec(line);
       if (!heading) return;
       const words = plainWords(heading[2]);
@@ -172,18 +174,15 @@ export function docBlocks(text: string): DocBlock[] {
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .forEach((line, index) => {
-      const marker = FENCE.exec(line)?.[1];
-      if (fence !== null) {
+      const before = fence;
+      fence = fenceAfter(line, before);
+      if (before !== null) {
         add(line, index + 1);
-        if (marker && marker[0] === fence[0] && marker.length >= fence.length) {
-          fence = null;
-          close();
-        }
+        if (fence === null) close();
         return;
       }
-      if (marker) {
+      if (fence !== null) {
         close();
-        fence = marker;
         add(line, index + 1, true);
         return;
       }
