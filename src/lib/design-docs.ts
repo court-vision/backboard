@@ -116,7 +116,7 @@ export async function designDocBodies(db: Sql, wanted: { id: string; version: nu
 export function shownText(file: string, title: string): string {
   const text = docOf(file).trim();
   const [first] = text.split("\n", 1);
-  return /^#[ \t]/.test(first) && first.replace(/^#[ \t]+|[ \t]*#*[ \t]*$/g, "") === title ? text.slice(first.length).trim() : text;
+  return /^#[ \t]/.test(first) && first.replace(/^#[ \t]+|([ \t]+#+)?[ \t]*$/g, "") === title ? text.slice(first.length).trim() : text;
 }
 
 /**
@@ -194,7 +194,7 @@ export async function sendDesignDoc(db: Db, file: string, by: string | null): Pr
     }
     if (version === undefined) throw new UserError(`The doc "${now.id}" is there already, at version ${now.version}. Fetch it and change that file, so that you do not write over what another thread saved.`);
     if (Number(version) !== now.version) {
-      throw new UserError(`The doc "${now.id}" is at version ${now.version}, and your file is a change of version ${version}. Fetch it again and redo your change on what is there now.`);
+      throw new UserError(`The doc "${now.id}" is at version ${now.version}, and your file is a change of version ${version}. Fetch it again, to a file with a new name, and redo your change on what is there now.`);
     }
     return save(sql, now.id, now, { fields: fieldsIn(raw, now), text }, nameOf(by));
   });

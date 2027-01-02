@@ -145,9 +145,9 @@ describe("the connector", () => {
       "- find-and-fix-loops-elsewhere: Find and fix loops elsewhere [Waiting; under one-trigger-runner]\n    On you: the two flush loops",
     );
     const closest = await call("search", { query: "flush loops zebra" });
-    expect(closest.text).toContain("No row has all of the words");
+    expect(closest.text).toContain("None has all of the words");
     expect(closest.text).toContain("    does not have: zebra");
-    expect((await call("search", { query: "zebra" })).text).toContain("No row has any of these words: zebra.");
+    expect((await call("search", { query: "zebra" })).text).toContain("No row or doc has any of these words: zebra.");
     expect((await call("search", { query: "x" })).isError).toBe(true);
 
     const read = await call("read", { row: "find-and-fix-loops-elsewhere" });
@@ -232,7 +232,7 @@ describe("the connector", () => {
     expect(help.isError).toBe(false);
     const [send, fetchIt] = help.text.split("\n").filter((line) => line.startsWith("curl "));
     expect(send).toEndWith("--data-binary @design.md http://backboard.test/doc");
-    expect(fetchIt).toEndWith("-o design.md http://backboard.test/doc/<id>");
+    expect(fetchIt).toEndWith("-o <new-name>.md http://backboard.test/doc/<id>");
     const pass = readPass("doc", new Request("http://backboard.test/doc", { headers: { authorization: `Bearer ${/Bearer ([^"]+)/.exec(send)![1]}` } }), { BACKBOARD_CONNECTOR_TOKEN: TOKEN });
     expect(pass?.by).toBe("A thread");
 
@@ -264,6 +264,7 @@ describe("the connector", () => {
       expect(await call("edit", { ...args, new: "x" })).toMatchObject({ isError: true, text: expect.stringContaining("one of the two") });
     }
     expect(await call("read", { doc: "no-such-doc" })).toMatchObject({ isError: true, text: expect.stringContaining('There is no doc "no-such-doc"') });
+    expect(await call("read", { row: "how-a-walrus-swims" })).toMatchObject({ isError: true, text: expect.stringContaining("is a design doc, not a row. Give its id as doc") });
     await putAway("walrus");
   });
 

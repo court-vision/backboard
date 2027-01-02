@@ -106,6 +106,8 @@ test("an older version has the title and the line it had then", async () => {
 test("the screen leaves out the fields, and a first heading that only says the title again", () => {
   expect(shownText(file("The design"), "The design")).toBe(TEXT.slice(TEXT.indexOf("\n")).trim());
   expect(shownText(file("The design", "# The design ##\nText"), "The design")).toBe("Text");
+  expect(shownText(file("Why C#", "# Why C#\nText"), "Why C#")).toBe("Text");
+  expect(shownText(file("Why C", "# Why C#\nText"), "Why C")).toBe("# Why C#\nText");
   expect(shownText(file("Another title"), "Another title")).toBe(TEXT.trim());
   expect(shownText(file("The design", "## The design\n\nText"), "The design")).toBe("## The design\n\nText");
 });

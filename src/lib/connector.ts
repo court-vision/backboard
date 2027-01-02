@@ -319,14 +319,14 @@ function foundBlock({ row, doc, above, archived, passages, missing }: Result, qu
 
 function foundReport(results: Result[], query: Query): string {
   if (results.length === 0) {
-    return `No row has any of these words: ${query.terms.map((term) => term.words).join(", ")}. Search reads words, not meaning, so try others the text may use, or call tree to go by the titles.`;
+    return `No row or doc has any of these words: ${query.terms.map((term) => term.words).join(", ")}. Search reads words, not meaning, so try others the text may use, or call tree to go by the titles.`;
   }
   const docs = results.some((result) => result.doc);
   const shown = results.slice(0, FOUND_SHOWN);
   const more = results.slice(FOUND_SHOWN);
   const every = results.some((result) => result.missing.length === 0);
   return [
-    `${countFound(results)}${results.length === 1 ? "" : ", best first"}${every ? "" : ". No row has all of the words"}. Each shows the places that fit best, cut short: read the ${docs ? "row or the doc" : "row"} for the whole of it.`,
+    `${countFound(results)}${results.length === 1 ? "" : ", best first"}${every ? "" : ". None has all of the words"}. Each shows the places that fit best, cut short: read the ${docs ? "row or the doc" : "row"} for the whole of it.`,
     ...shown.map((result) => foundBlock(result, query)),
     ...(more.length ? [`And ${more.length} more: ${more.map((result) => result.row.id).join(", ")}. Add a word to narrow it.`] : []),
   ].join("\n");
@@ -389,9 +389,11 @@ ${curlWith(pass)} --data-binary @design.md ${base}/doc
 
 The answer has the doc's id, and its address for a link in a row's file or in another doc: [How an export goes out](${docPath("<id>")})
 
-To change one, fetch it, change that file and send it the same way. It opens with two lines more, doc and version, which say what your file is a change of. Leave them as they are. After you have sent it, fetch it again before the next change:
+To pick the id yourself, add a line doc: <id> to its fields. Do that where a send may be tried again, as in a script: the second one is then refused, and does not become a second doc.
 
-${curlWith(pass)} -o design.md ${base}/doc/<id>
+To change one, fetch it, change that file and send it the same way. It opens with two lines more, doc and version, which say what your file is a change of. Leave them as they are. After you have sent it, fetch it again before the next change. Fetch it again too when a send is refused because another thread has changed the doc. Give the file a new name each time, so that no change of yours is written over:
+
+${curlWith(pass)} -o <new-name>.md ${base}/doc/<id>
 
 For a change of a few lines, edit with doc is enough. To move a doc to another row, change its row. To take it off the list, give it archived: true. Every version is kept.
 
@@ -511,7 +513,11 @@ export function registerTools(
         const { row, design } = target(asked);
         const db = await getDb();
         if (design !== undefined) return await designDocRead(db, design, version);
-        const found = await readRow(db, row);
+        const found = await readRow(db, row).catch(async (error) => {
+          // A thread whose tools are older than the docs knows only rows, and tries a doc's id as one.
+          if (!(await listDesignDocs(db)).some((doc) => doc.id === row)) throw error;
+          throw new UserError(`"${row}" is a design doc, not a row. Give its id as doc in place of row. If your tool does not show that field, your session read the tool before it had one: send it all the same.`);
+        });
         const newest = found.doc.version;
         const doc = version === undefined ? found.doc : await docAt(db, row, version);
         if (!doc) throw new UserError(`"${row}" has no version ${version}. Its newest version is ${newest}.`);
