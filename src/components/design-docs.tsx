@@ -97,9 +97,9 @@ type Props = DesignDocRead & {
 /** An open doc, in the place of the row it belongs to. It is read here and written by threads. */
 export function DesignDocDetail({ doc, shown, rowTitle, versions, images, repos, found, listHidden, now }: Props) {
   const old = shown.version !== doc.version;
-  const text = shownText(shown.body, doc.title);
+  const text = shownText(shown.body, shown.title);
   return (
-    <article className="sheet" aria-label={doc.title}>
+    <article className="sheet" aria-label={shown.title}>
       <RowMarks drawn={now} />
       <header className="hd">
         <ViewLink className="btn only-m" path="/">
@@ -109,7 +109,7 @@ export function DesignDocDetail({ doc, shown, rowTitle, versions, images, repos,
         <ViewLink className="btn up" path={rowPath(doc.rowId)} title={`Back to the row: ${rowTitle}`}>
           ‹ <span>{rowTitle}</span>
         </ViewLink>
-        <h2 className="ttl">{doc.title}</h2>
+        <h2 className="ttl">{shown.title}</h2>
         {doc.archived && <span className="chip t-idle">Archived</span>}
       </header>
       <div className="scroll">
@@ -121,7 +121,7 @@ export function DesignDocDetail({ doc, shown, rowTitle, versions, images, repos,
           </span>
         </p>
         <p className="waiting" id={found?.part === "about" ? FOUND_ID : undefined}>
-          <span className="h">About</span> <span data-words>{doc.about}</span>
+          <span className="h">About</span> <span data-words>{shown.about}</span>
         </p>
         {text && (
           <DocText images={images} repos={repos} found={found?.part === "doc" ? found.at : undefined}>

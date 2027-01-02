@@ -36,7 +36,12 @@ export type DesignDoc = Fields & {
 };
 /** One version of a doc's file. */
 export type DesignDocVersion = { version: number; writtenAt: string; writtenBy: string | null };
-export type DesignDocRead = { doc: DesignDoc; /** The version that was asked for, or the newest. */ shown: DesignDocVersion & { body: string } };
+/** A version with its file, and what that file says of itself: an older one may have had another title. */
+export type ShownVersion = DesignDocVersion & { body: string; title: string; about: string };
+export type DesignDocRead = { doc: DesignDoc; /** The version that was asked for, or the newest. */ shown: ShownVersion };
+
+/** The largest file a shell may send: a doc of the largest size, with the lines that fetchedFile adds. */
+export const MAX_SENT_BYTES = MAX_DOC_BYTES + 1_000;
 
 type DocRecord = {
   id: string;
@@ -64,6 +69,10 @@ const toDoc = (r: DocRecord): DesignDoc => ({
   updatedBy: r.updated_by,
 });
 const toVersion = (r: Omit<VersionRecord, "body">): DesignDocVersion => ({ version: r.version, writtenAt: iso(r.written_at), writtenBy: r.written_by });
+const toShown = (r: VersionRecord): ShownVersion => {
+  const { title, about } = fieldsIn(openFile(r.body).raw, null);
+  return { ...toVersion(r), body: r.body, title, about };
+};
 
 /** Every doc, without its text, the one that changed last first. */
 export async function listDesignDocs(db: Sql, { includeArchived = false } = {}): Promise<DesignDoc[]> {
@@ -81,9 +90,9 @@ export function docsByRow(docs: DesignDoc[]): Map<string, DesignDoc[]> {
 export async function readDesignDoc(db: Sql, id: string, version?: number): Promise<DesignDocRead> {
   const [record] = await db.query<DocRecord>(`select * from design_docs where id = $1`, [id]);
   if (!record) throw new UserError(`There is no doc "${id}". Call read on a row to see its docs, or search.`);
-  const [body] = await db.query<VersionRecord>(`select * from design_doc_versions where doc_id = $1 and version = $2`, [id, version ?? record.version]);
-  if (!body) throw new UserError(`The doc "${id}" has no version ${version}. Its newest version is ${record.version}.`);
-  return { doc: toDoc(record), shown: { ...toVersion(body), body: body.body } };
+  const [found] = await db.query<VersionRecord>(`select * from design_doc_versions where doc_id = $1 and version = $2`, [id, version ?? record.version]);
+  if (!found) throw new UserError(`The doc "${id}" has no version ${version}. Its newest version is ${record.version}.`);
+  return { doc: toDoc(record), shown: toShown(found) };
 }
 
 /** Every version of a doc, newest first, without the text. */
@@ -140,7 +149,7 @@ async function save(sql: Sql, id: string, now: DesignDoc | null, { fields, text 
     `insert into design_doc_versions (doc_id, version, body, written_by) values ($1, $2, $3, $4) returning *`,
     [id, record.version, body, by],
   );
-  return { doc: toDoc(record), shown: { ...toVersion(version), body }, made: now === null };
+  return { doc: toDoc(record), shown: toShown(version), made: now === null };
 }
 
 /** Runs one change of a doc, alone, and tells the open screens of it once it can be read. */

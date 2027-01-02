@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
 import type { Db } from "../db";
-import { designDocVersions, docsByRow, editDesignDoc, fetchedFile, listDesignDocs, readDesignDoc, sendDesignDoc, shownText } from "../design-docs";
+import { designDocVersions, docsByRow, editDesignDoc, fetchedFile, listDesignDocs, MAX_SENT_BYTES, readDesignDoc, sendDesignDoc, shownText } from "../design-docs";
 import { MAX_DOC_BYTES } from "../store";
 import { testDb } from "./pglite";
 import { makeRow } from "./rows";
@@ -47,6 +47,15 @@ describe("a doc sent from a shell", () => {
     expect((await readDesignDoc(db, doc.id)).shown.body).toContain("Theirs");
   });
 
+  test("of the largest size can be fetched, changed and sent back", async () => {
+    const { doc, shown } = await send(file("Large", "x"));
+    await editDesignDoc(db, { doc: doc.id, new: "x".repeat(MAX_DOC_BYTES - Buffer.byteLength(shown.body) - 2) });
+    const back = await fetched(doc.id);
+    expect(Buffer.byteLength(back)).toBeGreaterThan(MAX_DOC_BYTES);
+    expect(Buffer.byteLength(back)).toBeLessThan(MAX_SENT_BYTES);
+    expect((await send(back.replace("xxx", "yyy"))).doc.version).toBe(3);
+  });
+
   test("can name its own id", async () => {
     expect((await send(file("A long title that says all of it", TEXT, "doc: short\n"))).doc.id).toBe("short");
     await expect(send(file("Title", TEXT, "doc: Not An Id\n"))).rejects.toThrow("lowercase");
@@ -83,6 +92,15 @@ test("an edit changes its text or a field, moves it to another row, and takes it
   await editDesignDoc(db, { doc: doc.id, old: "row: imports", new: "row: imports\narchived: true" });
   expect((await list()).has("imports")).toBe(false);
   expect((await readDesignDoc(db, doc.id)).doc).toMatchObject({ archived: true, version: 4 });
+});
+
+test("an older version has the title and the line it had then", async () => {
+  const { doc } = await send(file("Proposed"));
+  await editDesignDoc(db, { doc: doc.id, old: "title: Proposed\nabout: How it is meant to work", new: 'title: "Turned down: too slow"\nabout: Replaced by another one' });
+  expect((await readDesignDoc(db, doc.id, 1)).shown).toMatchObject({ title: "Proposed", about: "How it is meant to work" });
+  const { doc: newest, shown } = await readDesignDoc(db, doc.id);
+  expect(shown).toMatchObject({ title: "Turned down: too slow", about: "Replaced by another one" });
+  expect(newest).toMatchObject({ title: shown.title, about: shown.about });
 });
 
 test("the screen leaves out the fields, and a first heading that only says the title again", () => {

@@ -1,6 +1,6 @@
 import { bytesWithin } from "@/lib/body";
 import { getDb } from "@/lib/db";
-import { sendDesignDoc } from "@/lib/design-docs";
+import { MAX_SENT_BYTES, sendDesignDoc } from "@/lib/design-docs";
 import { readPass } from "@/lib/pass";
 import { shownReports } from "@/lib/reports";
 import { MAX_DOC_BYTES } from "@/lib/store";
@@ -17,7 +17,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 export async function POST(request: Request) {
   const pass = readPass("doc", request);
   if (!pass) return json({ error: "The pass is missing or has ended. Call doc on the Backboard connector for a new one." }, 401);
-  const data = await bytesWithin(request, MAX_DOC_BYTES);
+  const data = await bytesWithin(request, MAX_SENT_BYTES);
   if (data === null) return json({ error: `That is over the ${MAX_DOC_BYTES / 1000} KB a doc may be. Make two of it.` }, 413);
   try {
     const db = await getDb();
