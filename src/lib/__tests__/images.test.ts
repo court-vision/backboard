@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { Markdown } from "@/components/markdown";
 import type { Db } from "../db";
-import { newPass, PASS_MINUTES, readPass } from "../image-pass";
+import { newPass, PASS_MINUTES, readPass } from "../pass";
 import { addImage, imageId, imageIds, imagePath, imageReport, imageSizes, MAX_IMAGE_BYTES, readImage } from "../images";
 import { newSession, signSession } from "../session";
 import { UserError } from "../user-error";
@@ -170,25 +170,31 @@ describe("a pass", () => {
 
   test("opens the images until it ends, and says who asked for it", () => {
     const now = Date.now();
-    const pass = newPass("A thread", ENV, now)!;
-    expect(readPass(show(pass), ENV, now + PASS_MINUTES * 60_000 - 1)?.by).toBe("A thread");
-    expect(readPass(show(pass), ENV, now + PASS_MINUTES * 60_000)).toBeNull();
-    expect(readPass(new Request("https://backboard.example.com/image"), ENV)).toBeNull();
+    const pass = newPass("image", "A thread", ENV, now)!;
+    expect(readPass("image", show(pass), ENV, now + PASS_MINUTES * 60_000 - 1)?.by).toBe("A thread");
+    expect(readPass("image", show(pass), ENV, now + PASS_MINUTES * 60_000)).toBeNull();
+    expect(readPass("image", new Request("https://backboard.example.com/image"), ENV)).toBeNull();
   });
 
   test("ends with the connector's token, and there is none without one", () => {
-    const pass = newPass(null, ENV)!;
-    expect(readPass(show(pass), { BACKBOARD_CONNECTOR_TOKEN: "another-token-that-is-long-enough" })).toBeNull();
-    expect(readPass(show(pass), { BACKBOARD_CONNECTOR_TOKEN: `another-token-that-is-long-enough, ${TOKEN}` })).not.toBeNull();
-    expect(newPass(null, {})).toBeNull();
-    expect(readPass(show(pass), {})).toBeNull();
+    const pass = newPass("image", null, ENV)!;
+    expect(readPass("image", show(pass), { BACKBOARD_CONNECTOR_TOKEN: "another-token-that-is-long-enough" })).toBeNull();
+    expect(readPass("image", show(pass), { BACKBOARD_CONNECTOR_TOKEN: `another-token-that-is-long-enough, ${TOKEN}` })).not.toBeNull();
+    expect(newPass("image", null, {})).toBeNull();
+    expect(readPass("image", show(pass), {})).toBeNull();
+  });
+
+  test("opens what it was given for and nothing else", () => {
+    expect(readPass("doc", show(newPass("image", null, ENV)!), ENV)).toBeNull();
+    expect(readPass("image", show(newPass("doc", null, ENV)!), ENV)).toBeNull();
+    expect(readPass("doc", show(newPass("doc", "A thread", ENV)!), ENV)?.by).toBe("A thread");
   });
 
   test("nothing else opens the images: not an altered pass, the connector's own token, or a sign-in signed with it", () => {
-    const [payload, signature] = newPass(null, ENV)!.split(".");
+    const [payload, signature] = newPass("image", null, ENV)!.split(".");
     const longer = Buffer.from(JSON.stringify({ by: null, expires: Date.now() * 2 })).toString("base64url");
     for (const token of [`${longer}.${signature}`, `${payload}.`, payload, TOKEN, signSession(newSession("someone"), TOKEN)]) {
-      expect(readPass(show(token), ENV)).toBeNull();
+      expect(readPass("image", show(token), ENV)).toBeNull();
     }
   });
 });

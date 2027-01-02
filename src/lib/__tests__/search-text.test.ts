@@ -1,9 +1,10 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
 import type { Db } from "../db";
+import { editDesignDoc, sendDesignDoc } from "../design-docs";
 import { follow, textMark } from "../live";
 import { parseQuery } from "../search";
-import { search, searchText, textUpdates } from "../search-text";
+import { keyOf, search, searchText, textUpdates } from "../search-text";
 import { editFile, ownerMove, saveSteps } from "../store";
 import { testDb } from "./pglite";
 import { makeRow, setField, writeDoc } from "./rows";
@@ -64,6 +65,25 @@ describe("the text of the rows", () => {
   });
 });
 
+test("a design doc is text of its own, after its row, until it is taken off the list", async () => {
+  const docs = await testDb();
+  await makeRow(docs, { id: "first", title: "First row" });
+  await makeRow(docs, { id: "second", title: "Second row" });
+  const before = Object.fromEntries((await searchText(docs)).map(({ stamp, text }) => [keyOf(text), stamp]));
+  await sendDesignDoc(docs, "---\ndoc: second\ntitle: The design\nabout: Built on Monday\nrow: first\n---\n\n# The design\n\n## The way out\n\nA heron stands by it.", null);
+
+  const text = await searchText(docs);
+  // A doc may have the id of a row, and is never taken for it.
+  expect(text.map((each) => keyOf(each.text))).toEqual(["first", "doc/second", "second"]);
+  expect(textUpdates(text, before).flatMap(({ id, text }) => (text ? [id] : []))).toEqual(["doc/second"]);
+  const [found] = await search(docs, parseQuery("heron")!);
+  expect(found).toMatchObject({ doc: true, archived: false, row: { id: "second", title: "The design" }, above: [{ id: "first", title: "First row" }], passages: [{ label: "The way out", text: "A heron stands by it." }] });
+  expect((await search(docs, parseQuery("monday")!))[0].passages).toMatchObject([{ text: "Built on Monday", place: { part: "about" } }]);
+
+  await editDesignDoc(docs, { doc: "second", old: "row: first", new: "row: first\narchived: true" });
+  expect(await search(docs, parseQuery("heron")!)).toMatchObject([{ archived: true }]);
+});
+
 test("a text is of the version its stamp says, also when a slower reading ends in the middle of it", async () => {
   const real = await testDb();
   for (const id of ["a", "b"]) {
@@ -114,12 +134,17 @@ describe("telling the screens that the text changed", () => {
     expect(heard).toEqual(Array(5).fill("text new"));
     expect(textMark()).not.toBe(before);
 
+    await sendDesignDoc(db, "---\ntitle: Beside it\nabout: A doc of the new row\nrow: new\n---\n\nText", null);
+    await editDesignDoc(db, { doc: "beside-it", new: "More text" });
+    expect(heard).toEqual(Array(7).fill("text new"));
+
     const after = textMark();
     await saveSteps(db, tick);
     await ownerMove(db, { row: "new", move: "done", seen: 5, by: "sam" });
     await expect(editFile(db, { row: "new", old: "not there", new: "x" })).rejects.toThrow();
+    await expect(editDesignDoc(db, { doc: "beside-it", old: "not there", new: "x" })).rejects.toThrow();
     stop();
-    expect(heard).toHaveLength(5);
+    expect(heard).toHaveLength(7);
     expect(textMark()).toBe(after);
   });
 });

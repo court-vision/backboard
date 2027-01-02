@@ -1,8 +1,17 @@
-/** What the left side of the screen shows: every row, what is on the owner, or every merge chain as one graph. */
-export type Listed = "all" | "you" | "chains";
+/** What the left side of the screen shows: every row, what is on the owner, every merge chain as one graph, or the docs of every row. */
+export type Listed = "all" | "you" | "chains" | "docs";
+const LISTED: unknown[] = ["you", "chains", "docs"] satisfies Listed[];
+
+/** Where a row is on the screen. */
+export const rowPath = (id: string) => `/r/${encodeURIComponent(id)}`;
+/** Where a design doc is. This is also its address in a doc's text. */
+export const docPath = (id: string) => `/d/${id}`;
+
+/** Where what a search found is: a row, or a design doc. */
+export const resultPath = ({ doc, row }: { doc?: true; row: { id: string } }) => (doc ? docPath : rowPath)(row.id);
 
 /**
- * What the address says about the screen besides which row is open: which of the three the left side
+ * What the address says about the screen besides which row is open: which of the four the left side
  * shows, and what he is searching for. Every link and every form of the screen
  * carries it along, so opening a row or pressing a button leaves the list as it was.
  */
@@ -28,8 +37,11 @@ export function viewQuery(view: View): string {
 /** The view an address or a posted form gives. `get` reads one of its fields. */
 export function viewFrom(get: (name: "on" | "q") => unknown): View {
   const [on, q] = [get("on"), get("q")];
-  return { list: on === "you" || on === "chains" ? on : "all", q: typeof q === "string" ? q.trim() : "" };
+  return { list: LISTED.includes(on) ? (on as Listed) : "all", q: typeof q === "string" ? q.trim() : "" };
 }
+
+/** The version an address asks for, or undefined when it asks for none. */
+export const versionFrom = (v: unknown): number | undefined => (typeof v === "string" && /^\d{1,9}$/.test(v) ? Number(v) : undefined);
 
 /** The id of the place in the open row that answers a search best. A result links to it. */
 export const FOUND_ID = "found";

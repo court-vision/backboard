@@ -16,6 +16,8 @@ import { UserError } from "./user-error";
  * The rest of the file is the doc (doc.ts, and plan.ts for its plan). SCHEMA below is what may stand
  * between the dashes. A field's value is the rest of its line as it is written, so it needs no
  * quotes, and nothing in it has to be escaped. Quotes around all of it are not a part of it.
+ *
+ * A design doc is a file of the same form with fields of its own (design-docs.ts).
  */
 
 export type Fields = {
@@ -31,8 +33,10 @@ export type Fields = {
 };
 
 const MAX_LINE = 2_000;
-const oneLine = z.string().max(MAX_LINE, "is too long. Keep it to a line and put detail in the doc");
+export const oneLine = z.string().max(MAX_LINE, "is too long. Keep it to a line and put detail in the doc");
 const orNothing = oneLine.transform((value) => value || null);
+
+export const yesOrNo = z.enum(["", "true", "false"], "is true or false").transform((value) => value === "true");
 
 const SCHEMA = z.strictObject({
   title: oneLine.min(1, "is empty, and a row needs one"),
@@ -40,11 +44,10 @@ const SCHEMA = z.strictObject({
   waiting_on: orNothing,
   thread: orNothing.refine((value) => value === null || /^https?:\/\//i.test(value), "has to be an http or https URL"),
   parent: orNothing,
-  archived: z.enum(["", "true", "false"], "is true or false").transform((value) => value === "true"),
+  archived: yesOrNo,
 });
 type Raw = z.input<typeof SCHEMA>;
 const EMPTY: Raw = { title: "", status: "", waiting_on: "", thread: "", parent: "", archived: "" };
-const NAMES = Object.keys(SCHEMA.shape);
 
 const DASHES = /^---[ \t]*$/;
 const FIELD = /^([A-Za-z_][\w-]*):(?:[ \t]+(.*?))?[ \t]*$/;
@@ -74,6 +77,31 @@ function split(file: string): { raw: [string, string][] | null; text: string } {
 /** The doc of a file: everything under its fields. */
 export const docOf = (file: string): string => split(file).text.replace(/^\n+/, "");
 
+/** The fields a file opens with, each as its line has it, and the text under them. `raw` is null when it opens with none. */
+export function openFile(file: string): { raw: Map<string, string> | null; text: string } {
+  const { raw } = split(file);
+  if (raw === null && /^\s*---[ \t]*\r?\n[ \t]*[A-Za-z_][\w-]*:/.test(file)) {
+    throw new UserError("The fields at the top could not be read. They stand between two lines of ---, one to a line, each as its name, a colon, a space and its value, all on that line.");
+  }
+  const given = new Map<string, string>();
+  for (const [name, value] of raw ?? []) {
+    if (given.has(name)) throw new UserError(`The field ${name} is there twice.`);
+    given.set(name, value);
+  }
+  return { raw: raw && given, text: docOf(file) };
+}
+
+/** The fields by their schema, or what is wrong with them in plain words. `what` is the thing that has them: "row". */
+export function checkFields<S extends z.ZodObject>(schema: S, what: string, given: Record<string, string>): z.output<S> {
+  const read = schema.safeParse(given);
+  if (read.success) return read.data;
+  // A misspelled name also leaves the field it was meant for out, so the name is what to say first.
+  const unknown = read.error.issues.find((one) => one.code === "unrecognized_keys");
+  if (unknown) throw new UserError(`A ${what} has no field ${unknown.keys.join(", ")}. Its fields are ${Object.keys(schema.shape).join(", ")}. Everything else goes in the doc under them.`);
+  const [issue] = read.error.issues;
+  throw new UserError(`The field ${issue.path.join(".")} ${issue.message}.`);
+}
+
 /**
  * Reads a file as a thread wrote it. A field with nothing after its name is cleared. One that is left
  * out keeps the value it has in `now`: a thread that forgot it did not mean to clear it. With `whole`
@@ -81,29 +109,13 @@ export const docOf = (file: string): string => split(file).text.replace(/^\n+/, 
  * Without `now` the row is new, and only its title has to be said.
  */
 export function readFile(file: string, now: Fields | null, { whole = false } = {}): { fields: Fields; text: string } {
-  const { raw } = split(file);
-  if (raw === null && /^\s*---[ \t]*\r?\n[ \t]*[A-Za-z_][\w-]*:/.test(file)) {
-    throw new UserError("The fields at the top could not be read. They stand between two lines of ---, one to a line, each as its name, a colon, a space and its value, all on that line.");
-  }
+  const { raw, text } = openFile(file);
   if (raw === null && now === null) {
     throw new UserError("A new row needs a title. Open its doc with its fields: a line of ---, then title: and the title, then another line of ---.");
   }
-  const given = new Map<string, string>();
-  for (const [name, value] of raw ?? []) {
-    if (given.has(name)) throw new UserError(`The field ${name} is there twice.`);
-    given.set(name, value);
-  }
   const kept = now && !(whole && raw) ? written(now) : { ...EMPTY, status: now ? "" : "Not started" };
-  const read = SCHEMA.safeParse({ ...kept, ...Object.fromEntries(given) });
-  if (!read.success) {
-    // A misspelled name also leaves the field it was meant for out, so the name is what to say first.
-    const unknown = read.error.issues.find((one) => one.code === "unrecognized_keys");
-    if (unknown) throw new UserError(`A row has no field ${unknown.keys.join(", ")}. Its fields are ${NAMES.join(", ")}. Everything else goes in the doc under them.`);
-    const [issue] = read.error.issues;
-    throw new UserError(`The field ${issue.path.join(".")} ${issue.message}.`);
-  }
-  const { title, status, waiting_on, thread, parent, archived } = read.data;
-  return { fields: { title, status, waitingOn: waiting_on, threadUrl: thread, parentId: parent, archived }, text: docOf(file) };
+  const { title, status, waiting_on, thread, parent, archived } = checkFields(SCHEMA, "row", { ...kept, ...Object.fromEntries(raw ?? []) });
+  return { fields: { title, status, waitingOn: waiting_on, threadUrl: thread, parentId: parent, archived }, text };
 }
 
 /** The fields of a version of a file, or null for a version from before a row's fields were in it. */
@@ -124,8 +136,11 @@ const written = (fields: Fields): Raw => ({
   archived: fields.archived ? "true" : "",
 });
 
-/** The file of a row. An empty field keeps its line, so that it is there to be filled in, but for `archived`. */
-export function fileOf(fields: Fields, text: string): string {
-  const lines = Object.entries(written(fields)).flatMap(([name, value]) => (value ? [`${name}: ${asWritten(value)}`] : name === "archived" ? [] : [`${name}:`]));
+/** A file: its fields, one to a line, and the text under them. An empty field keeps its line, so that it is there to be filled in, but for `archived`. */
+export function fileWith(fields: Record<string, string>, text: string): string {
+  const lines = Object.entries(fields).flatMap(([name, value]) => (value ? [`${name}: ${asWritten(value)}`] : name === "archived" ? [] : [`${name}:`]));
   return `---\n${lines.join("\n")}\n---\n${text.trim() ? `\n${text.replace(/^\n+/, "")}` : ""}`;
 }
+
+/** The file of a row. */
+export const fileOf = (fields: Fields, text: string): string => fileWith(written(fields), text);

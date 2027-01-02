@@ -1,6 +1,6 @@
 import { bytesWithin } from "@/lib/body";
 import { getDb } from "@/lib/db";
-import { readPass } from "@/lib/image-pass";
+import { readPass } from "@/lib/pass";
 import { addImage, imagePath, MAX_IMAGE_BYTES, tooLarge } from "@/lib/images";
 import { UserError } from "@/lib/user-error";
 
@@ -14,7 +14,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status, head
 
 export async function POST(request: Request) {
   // Before the body is read, so nobody without a pass can make this hold an image.
-  const pass = readPass(request);
+  const pass = readPass("image", request);
   if (!pass) return json({ error: "The pass is missing or has ended. Call image on the Backboard connector for a new one." }, 401);
   const data = await bytesWithin(request, MAX_IMAGE_BYTES);
   if (data === null) return json({ error: tooLarge }, 413);

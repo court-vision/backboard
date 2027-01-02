@@ -38,7 +38,10 @@ async function leadsTo(db: Sql, name: PrName): Promise<boolean> {
   if (chained.some(({ repo, pr }) => repo.toLowerCase() === name.repo.toLowerCase() && Number(pr) === name.pr)) return true;
   const address = `github\\.com/${name.repo.replaceAll(".", "\\.")}/pull/${name.pr}(?![0-9])`;
   const named = namePattern(name, repoNames(chained.map((step) => step.repo)));
-  const [{ found }] = await db.query<{ found: boolean }>(`select exists (select 1 from docs where body ~* $1) as found`, [named ? `${address}|${named}` : address]);
+  const [{ found }] = await db.query<{ found: boolean }>(
+    `select exists (select 1 from docs where body ~* $1) or exists (select 1 from design_doc_versions where body ~* $1) as found`,
+    [named ? `${address}|${named}` : address],
+  );
   return found;
 }
 

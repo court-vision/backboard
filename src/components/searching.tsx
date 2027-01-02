@@ -138,7 +138,13 @@ export function Views({ path, onYou }: { path: string; onYou: number }) {
   };
   return (
     <nav className="seg" aria-label="What the list shows">
-      {tab("all", path, "All rows")}
+      {tab(
+        "all",
+        path,
+        <span>
+          All<span className="hide-m"> rows</span>
+        </span>,
+      )}
       {tab(
         "you",
         path,
@@ -149,6 +155,7 @@ export function Views({ path, onYou }: { path: string; onYou: number }) {
         "Everything on you, across all rows",
       )}
       {tab("chains", "/", "Chains", "Every merge chain, and which waits for which")}
+      {tab("docs", path, "Docs", "The docs of every row: designs, specs, reports")}
     </nav>
   );
 }

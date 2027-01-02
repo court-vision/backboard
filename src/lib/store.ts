@@ -73,7 +73,7 @@ const TREE_LOCK = 727274002;
  * same moment can each look fine against the tree as it was and together tie
  * rows into a loop. The lock lasts until the transaction ends.
  */
-async function lockTree(sql: Sql): Promise<void> {
+export async function lockTree(sql: Sql): Promise<void> {
   await sql.query("select pg_advisory_xact_lock($1)", [TREE_LOCK]);
 }
 
@@ -256,7 +256,7 @@ function slug(title: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48)
     .replace(/-+$/g, "");
-  return base || "row";
+  return base || "untitled";
 }
 
 /** Reads a row and holds it until the transaction ends, so two writers land one after the other. */
@@ -330,7 +330,7 @@ async function save(
 ): Promise<Saved> {
   const body = fileOf(file.fields, file.text);
   if (Buffer.byteLength(body, "utf8") > MAX_DOC_BYTES) {
-    throw new UserError(`The doc would be over ${MAX_DOC_BYTES / 1000} KB. Move detail into the doc of a row under this one.`);
+    throw new UserError(`The file would be over ${MAX_DOC_BYTES / 1000} KB. Move detail into a doc of this row: call doc.`);
   }
   const { parentId } = file.fields;
   const moved = now === null || now.row.parentId !== parentId;
@@ -371,7 +371,7 @@ async function change<T extends { row: Row } | null>(db: Db, make: (sql: Sql) =>
   return made;
 }
 
-const nameOf = (by: string | null | undefined) => by?.trim() || null;
+export const nameOf = (by: string | null | undefined) => by?.trim() || null;
 
 /**
  * Writes the whole of a row's file. A row that is not there yet is made. For one that is, the version
@@ -388,9 +388,9 @@ export async function writeFile(
     const exists = id !== undefined && (await sql.query(`select 1 from rows where id = $1`, [id])).length > 0;
     if (!exists) {
       if (input.ifVersion) throw new UserError(`The row "${id}" does not exist, so there is no version ${input.ifVersion} of it. Call tree to see the rows.`);
-      if (id !== undefined && !ID_SHAPE.test(id)) throw new UserError("A row id is lowercase letters, digits and hyphens, at most 63 characters.");
+      if (id !== undefined) checkId(id);
       const file = readFile(input.body, null);
-      return save(sql, id ?? (await freeId(sql, file.fields.title)), null, file, how);
+      return save(sql, id ?? (await freeId(sql, "rows", file.fields.title)), null, file, how);
     }
     const now = await lockRow(sql, id);
     if (input.ifVersion === undefined) {
@@ -403,11 +403,15 @@ export async function writeFile(
   });
 }
 
-/** An id for a new row, from its title. */
-async function freeId(sql: Sql, title: string): Promise<string> {
+export function checkId(id: string): void {
+  if (!ID_SHAPE.test(id)) throw new UserError("An id is lowercase letters, digits and hyphens, at most 63 characters.");
+}
+
+/** An id for a new row, or a new design doc, from its title. */
+export async function freeId(sql: Sql, table: "rows" | "design_docs", title: string): Promise<string> {
   const base = slug(title);
   let id = base;
-  for (let n = 2; (await sql.query(`select 1 from rows where id = $1`, [id])).length; n += 1) id = `${base}-${n}`;
+  for (let n = 2; (await sql.query(`select 1 from ${table} where id = $1`, [id])).length; n += 1) id = `${base}-${n}`;
   return id;
 }
 
@@ -418,6 +422,27 @@ function countOf(haystack: string, needle: string): number {
 }
 
 /**
+ * A file with one exact piece of it replaced, or with text added at its end when `old` is left out.
+ * `name` is the file's, for a caller who got it wrong.
+ */
+export function changed(body: string, { old, new: to }: { old?: string; new: string }, name: string): string {
+  if (old === undefined || old === "") {
+    if (to.trim() === "") throw new UserError("There is nothing to add: new is empty.");
+    return `${body.trimEnd()}\n\n${to}`;
+  }
+  const found = countOf(body, old);
+  if (found === 0) {
+    throw new UserError(`The text in old was not found in "${name}". It has to match exactly, spaces and line breaks included. Read it again and copy the text from there.`);
+  }
+  if (found > 1) {
+    throw new UserError(`The text in old is in "${name}" ${found} times. Include more of the text around it so it matches one place only.`);
+  }
+  const next = body.replace(old, () => to);
+  if (next === body) throw new UserError("old and new are the same, so nothing would change.");
+  return next;
+}
+
+/**
  * Changes one exact piece of a row's file, or adds text at its end when `old`
  * is left out. This is how a thread sets a status, ticks a step or adds one to
  * its parent's plan without writing the whole file.
@@ -425,27 +450,7 @@ function countOf(haystack: string, needle: string): number {
 export async function editFile(db: Db, input: { row: string; old?: string; new: string; by?: string | null }): Promise<Saved> {
   return change(db, async (sql) => {
     const now = await lockRow(sql, input.row);
-    const { body } = now.doc;
-    let next: string;
-    if (input.old === undefined || input.old === "") {
-      if (input.new.trim() === "") throw new UserError("There is nothing to add: new is empty.");
-      next = `${body.trimEnd()}\n\n${input.new}`;
-    } else {
-      const found = countOf(body, input.old);
-      if (found === 0) {
-        throw new UserError(
-          `The text in old was not found in "${input.row}". It has to match exactly, spaces and line breaks included. Read the row again and copy the text from there.`,
-        );
-      }
-      if (found > 1) {
-        throw new UserError(
-          `The text in old is in "${input.row}" ${found} times. Include more of the text around it so it matches one place only.`,
-        );
-      }
-      next = body.replace(input.old, () => input.new);
-      if (next === body) throw new UserError("old and new are the same, so nothing would change.");
-    }
-    return save(sql, input.row, now, readFile(next, now.row, { whole: true }), { by: nameOf(input.by), made: "thread" });
+    return save(sql, input.row, now, readFile(changed(now.doc.body, input, input.row), now.row, { whole: true }), { by: nameOf(input.by), made: "thread" });
   });
 }
 
