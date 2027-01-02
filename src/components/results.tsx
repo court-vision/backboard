@@ -2,8 +2,8 @@
 
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
-import { excerpt, parseQuery, stretches, type Query, type Result, type Term } from "@/lib/search";
-import { FOUND_ID } from "@/lib/view";
+import { countFound, excerpt, parseQuery, stretches, type Query, type Result, type Term } from "@/lib/search";
+import { FOUND_ID, resultPath } from "@/lib/view";
 
 import { SearchBox } from "./search-box";
 import { useSearching, ViewLink } from "./searching";
@@ -21,12 +21,12 @@ function Marked({ text, terms }: { text: string; terms: Term[] }) {
 }
 
 function heading(results: Result[], query: Query): string {
-  if (results.length === 0) return `No row has “${query.text}”.`;
-  if (results.every((result) => result.missing.length > 0)) return "No row has all of these words. The closest:";
-  return results.length === 1 ? "1 row" : `${results.length} rows, best match first`;
+  if (results.length === 0) return `No row or doc has “${query.text}”.`;
+  if (results.every((result) => result.missing.length > 0)) return "Nothing has all of these words. The closest:";
+  return `${countFound(results)}${results.length === 1 ? "" : ", best match first"}`;
 }
 
-/** What a search found: each row with the places in it that have the words. */
+/** What a search found: each row or doc with the places in it that have the words. `selected` is where the open one is. */
 function Results({ results, query, selected }: { results: Result[]; query: Query; selected?: string }) {
   const { terms } = query;
   return (
@@ -34,17 +34,18 @@ function Results({ results, query, selected }: { results: Result[]; query: Query
       <p className="sech plain" role="status">
         {heading(results, query)}
       </p>
-      <div role="list" aria-label="Rows found">
+      <div role="list" aria-label="Rows and docs found">
         {results.slice(0, SHOWN).map((result) => {
           const { row, above, archived, passages, missing } = result;
+          const path = resultPath(result);
           return (
-            <div role="listitem" key={row.id}>
+            <div role="listitem" key={path}>
               {/* The row opens at the place that answers the search, when it has one. */}
               <ViewLink
-                path={`/r/${encodeURIComponent(row.id)}`}
+                path={path}
                 place={passages.length > 0 ? FOUND_ID : undefined}
-                className={`row${row.id === selected ? " sel" : ""}`}
-                aria-current={row.id === selected ? "true" : undefined}
+                className={`row${result.doc ? " of-doc" : ""}${path === selected ? " sel" : ""}`}
+                aria-current={path === selected ? "true" : undefined}
               >
                 <span className="row-t">
                   <Marked text={row.title} terms={terms} />
@@ -79,7 +80,7 @@ function Results({ results, query, selected }: { results: Result[]; query: Query
           );
         })}
       </div>
-      {results.length > SHOWN && <p className="mu empty">And {results.length - SHOWN} more rows. Add a word to narrow it.</p>}
+      {results.length > SHOWN && <p className="mu empty">And {results.length - SHOWN} more. Add a word to narrow it.</p>}
     </section>
   );
 }
@@ -87,6 +88,7 @@ function Results({ results, query, selected }: { results: Result[]; query: Query
 type ListProps = {
   /** The search the server drew this page for, and what it found. */
   drawn: { q: string; results: Result[] };
+  /** Where the open row or doc is. */
   selected?: string;
   /** What picks the order of the list. */
   order: React.ReactNode;

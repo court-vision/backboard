@@ -6,27 +6,28 @@ import { advance, checkSteps, declareChain, MAX_PLAN, MAX_STEPS, prName, readCha
 import { chainStatus } from "./chain-status";
 import { refuse } from "./connector-auth";
 import { ConfigError, type Db } from "./db";
-import { diagramReport } from "./diagrams";
+import { docsByRow, editDesignDoc, listDesignDocs, readDesignDoc, type DesignDoc, type DesignDocRead } from "./design-docs";
 import { lineDiff } from "./diff";
 import { fieldsOf } from "./front-matter";
 import { githubFromEnv, type GitHub } from "./github";
 import { baseUrl } from "./github-oauth";
-import { newPass, PASS_MINUTES } from "./image-pass";
-import { IMAGE_KINDS, imagePath, imageReport, MAX_IMAGE_MB } from "./images";
+import { IMAGE_KINDS, imagePath, MAX_IMAGE_MB } from "./images";
 import { MAX_NEEDS, sameCheck } from "./needs";
 import { countOnYou } from "./on-you";
+import { newPass, PASS_MINUTES } from "./pass";
 import { isHis, planSteps } from "./plan";
+import { shownReports } from "./reports";
 import { MAX_REVIEWERS, MAX_REVIEWS, reviewCheck, reviewLabel } from "./reviews";
-import { excerpt, parseQuery, type Query, type Result } from "./search";
+import { countFound, excerpt, parseQuery, type Query, type Result } from "./search";
 import { search } from "./search-text";
 import { isDone } from "./sections";
 import { ANSWERED, docAt, editFile, listRows, ownerSaves, readRow, saysOnYou, writeFile, type Doc, type Saved, type TreeRow } from "./store";
 import { UserError } from "./user-error";
-import { MAX_QUERY } from "./view";
+import { docPath, MAX_QUERY } from "./view";
 import { everyStep, isWait, MAX_EVENT, MAX_WHY, untilWords, waitState, type Wait } from "./waits";
 
 /**
- * What Claude gets: seven calls and the text below. Backboard checks nothing a
+ * What Claude gets: eight calls and the text below. Backboard checks nothing a
  * thread writes but the fields of a row, so this text is the only thing that
  * keeps the rows in shape. Change it with care: every thread that has the
  * connector reads it when its session starts, and it reads no more than about
@@ -70,6 +71,9 @@ Nothing tells you when they save. Read your row when you come back to it, and go
 
 The rest of the doc
 Under the plan the doc is free text: rules the owner set (with their own words and the date), lessons, design notes, open questions. Write what the next thread needs in order to work without asking again, not a log of status updates.
+
+Design docs
+What is long and read only when needed goes in a design doc beside the row's file, from the start: a design, a spec, a report, review notes. read names a row's docs, each with what it is. Read those your work needs (read with doc), and call doc to make, change or fetch one as a file. Nothing in it is on the owner: what you ask of them stays in the row's plan.
 
 Diagrams
 A fenced code block marked d2 is drawn on the screen as a diagram, from the D2 language (https://d2lang.com). Draw one where a picture says it faster than prose: how services connect, the steps of a flow, what waits on what, how a design changes what runs now.
@@ -117,6 +121,7 @@ Under each step the screen shows what the pull request does, and that is the fir
 Where to write
 - Write to your own row and to its parent. When your work changes the parent's plan (a step done, a new step needed), edit the parent.
 - A rule or decision from the owner that reaches beyond your row goes in the doc of the highest row it applies to, so that every thread under that row reads it.
+- Put a design doc on the row whose work it is for, and name it in the row's file where a thread should read it: [the design](${docPath("<id>")}). When something newer replaces it, say so in its about line, or take it off the list with archived: true.
 - Use edit for a change of a few lines, and for a field: "status: In progress" becomes "status: In review". Use write for a new row, or to replace a whole file. Nothing is deleted, and earlier versions are kept.`;
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -163,7 +168,35 @@ function treeLine(row: TreeRow, baseDepth: number, chains?: Map<string, Chain>):
 }
 
 function fileBlock(row: string, doc: Doc): string {
-  return `<file row="${row}" version="${doc.version}" saved="${doc.writtenAt}"${doc.writtenBy ? ` by="${doc.writtenBy.replaceAll('"', "'")}"` : ""}>\n${doc.body.trimEnd()}\n</file>`;
+  return `<file row="${row}" version="${doc.version}" saved="${doc.writtenAt}"${savedBy(doc.writtenBy)}>\n${doc.body.trimEnd()}\n</file>`;
+}
+
+const savedBy = (by: string | null) => (by ? ` by="${by.replaceAll('"', "'")}"` : "");
+
+function designDocBlock({ doc, shown }: DesignDocRead): string {
+  return `<doc id="${doc.id}" version="${shown.version}" saved="${shown.writtenAt}"${savedBy(shown.writtenBy)}>\n${shown.body.trimEnd()}\n</doc>`;
+}
+
+/** What a call is about: a row, or a design doc. */
+function target({ row, doc }: { row?: string; doc?: string }): { row: string; design: undefined } | { row: undefined; design: string } {
+  if (row !== undefined && doc === undefined) return { row, design: undefined };
+  if (doc !== undefined && row === undefined) return { row: undefined, design: doc };
+  throw new UserError("Say what it is about, with one of the two: row, the id of a row, or doc, the id of a design doc.");
+}
+
+async function designDocRead(db: Db, id: string, version?: number): Promise<string> {
+  const read = await readDesignDoc(db, id, version);
+  const { doc, shown } = read;
+  return [
+    shown.version === doc.version ? `A design doc of the row "${doc.rowId}":` : `This doc as it was at version ${shown.version} (the newest is ${doc.version}):`,
+    designDocBlock(read),
+    `To change it, use edit with doc for a few lines, or call doc for the file.${doc.archived ? " It is archived: no list shows it." : ""}`,
+  ].join("\n\n");
+}
+
+/** The design docs of a row, named and not read. */
+function docList(docs: DesignDoc[]): string {
+  return docs.map((doc) => `- ${doc.id}: ${doc.title} [v${doc.version}, ${doc.updatedAt.slice(0, 10)}] ${doc.about}`).join("\n");
 }
 
 // How many of the owner's saves a read shows. A thread that comes back to its row is behind by a few.
@@ -274,9 +307,9 @@ function waitLines(wait: Wait, place: number, chain: Chain): string[] {
 const FOUND_SHOWN = 10;
 const PASSAGE_CHARS = 320;
 
-/** One row a search found: what it is, then the places in it that have the words. */
-function foundBlock({ row, above, archived, passages, missing }: Result, query: Query): string {
-  const facts = [row.status, above.length ? `under ${above.map((other) => other.id).join(" > ")}` : null, archived ? "archived" : null].filter(Boolean);
+/** One row or design doc a search found: what it is, then the places in it that have the words. */
+function foundBlock({ row, doc, above, archived, passages, missing }: Result, query: Query): string {
+  const facts = [doc ? "a doc: read it with doc" : row.status, above.length ? `under ${above.map((other) => other.id).join(" > ")}` : null, archived ? "archived" : null].filter(Boolean);
   return [
     `- ${row.id}: ${row.title} [${facts.join("; ")}]`,
     ...(missing.length ? [`    does not have: ${missing.join(", ")}`] : []),
@@ -288,11 +321,12 @@ function foundReport(results: Result[], query: Query): string {
   if (results.length === 0) {
     return `No row has any of these words: ${query.terms.map((term) => term.words).join(", ")}. Search reads words, not meaning, so try others the text may use, or call tree to go by the titles.`;
   }
+  const docs = results.some((result) => result.doc);
   const shown = results.slice(0, FOUND_SHOWN);
   const more = results.slice(FOUND_SHOWN);
   const every = results.some((result) => result.missing.length === 0);
   return [
-    `${results.length === 1 ? "1 row" : `${results.length} rows, best first`}${every ? "" : ". No row has all of the words"}. Each shows the places that fit best, cut short: read the row for the whole of it.`,
+    `${countFound(results)}${results.length === 1 ? "" : ", best first"}${every ? "" : ". No row has all of the words"}. Each shows the places that fit best, cut short: read the ${docs ? "row or the doc" : "row"} for the whole of it.`,
     ...shown.map((result) => foundBlock(result, query)),
     ...(more.length ? [`And ${more.length} more: ${more.map((result) => result.row.id).join(", ")}. Add a word to narrow it.`] : []),
   ].join("\n");
@@ -332,21 +366,41 @@ async function saved(db: Db, made: Saved, { unread = false } = {}): Promise<stri
     console.error("backboard connector: the notes on a saved row failed", error);
     lines.push("It is saved. Whether the owner has saved something on this row since you read it could not be looked up, so read the row again.");
   }
-  // This only tells the thread how the diagrams and images of the doc came out.
-  for (const report of [() => diagramReport(doc.body), () => imageReport(db, doc.body)]) {
-    try {
-      const said = await report();
-      if (said) lines.push(said);
-    } catch (error) {
-      console.error("backboard connector: a report on a saved doc failed", error);
-    }
-  }
-  return lines.join("\n");
+  return [...lines, ...(await shownReports(db, doc.body))].join("\n");
+}
+
+const curlWith = (pass: string) => `curl -sS --fail-with-body -H "Authorization: Bearer ${pass}"`;
+
+/** What a thread needs to send design docs from its shell, and to fetch them. */
+function docHelp(base: string, pass: string): string {
+  return `A design doc is a markdown file in your shell. It opens with its fields, and its text is under them:
+
+---
+title: How an export goes out
+about: The design of the export, agreed with the owner on Dec 30. Built, and still how it works
+row: export-button
+---
+
+about is one line on what the doc is and whether it still holds. It stands beside the title wherever the doc is listed, and a thread decides by it whether to read the doc. row is the id of the row it belongs to. Write the text as you would a row's doc: d2 blocks and images show there too.
+
+To add one, send the file:
+
+${curlWith(pass)} --data-binary @design.md ${base}/doc
+
+The answer has the doc's id, and its address for a link in a row's file or in another doc: [How an export goes out](${docPath("<id>")})
+
+To change one, fetch it, change that file and send it the same way. It opens with two lines more, doc and version, which say what your file is a change of. Leave them as they are. After you have sent it, fetch it again before the next change:
+
+${curlWith(pass)} -o design.md ${base}/doc/<id>
+
+For a change of a few lines, edit with doc is enough. To move a doc to another row, change its row. To take it off the list, give it archived: true. Every version is kept.
+
+This works for ${PASS_MINUTES} minutes, for as many docs as you like. Then call doc again. Keep the pass out of files and messages.`;
 }
 
 /** What a thread needs to send images from its shell, and to fetch them. */
 function imageHelp(base: string, pass: string): string {
-  const curl = `curl -sS --fail-with-body -H "Authorization: Bearer ${pass}"`;
+  const curl = curlWith(pass);
   return `To add an image to a doc, send the file from your shell (${IMAGE_KINDS}, ${MAX_IMAGE_MB} MB at most):
 
 ${curl} --data-binary @shot.png ${base}/image
@@ -366,13 +420,15 @@ const BY = z
   .optional()
   .describe("Who is writing: your thread's title. The screen shows it beside the time of the last change.");
 
-/** Registers the seven calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
+/** Registers the eight calls on an MCP server. `getGitHub` gives the client a declared chain is read with, or null when no token is set. */
 export function registerTools(
   server: McpServer,
   getDb: () => Promise<Db>,
   getGitHub: () => GitHub | null = () => githubFromEnv(),
   env: Record<string, string | undefined> = process.env,
 ): void {
+  const baseOf = (request: Request | undefined) => (request ? baseUrl(request, env) : (env.BACKBOARD_URL ?? ""));
+
   server.registerTool(
     "tree",
     {
@@ -409,7 +465,7 @@ export function registerTools(
     {
       title: "Search rows and docs",
       description:
-        "Find rows by the words in them: titles, docs with their plans, what a row waits on, and the pull requests and waits of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns the rows best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
+        "Find rows and design docs by the words in them: titles, docs with their plans, what a row waits on, and the pull requests and waits of merge chains. Use it to find where something was decided, a rule, a name or a pull request, when no title says it. Returns what it found best first, each with the places that match. It looks in the newest version of each doc, and in archived rows too.",
       inputSchema: z.object({
         query: z
           .string()
@@ -431,11 +487,12 @@ export function registerTools(
   server.registerTool(
     "read",
     {
-      title: "Read a row",
+      title: "Read a row or a design doc",
       description:
-        "Read one row: its file (its fields, its plan and the rest of its doc), what the owner last saved in it on the screen, its merge chain, the file of every row above it (top first), and the rows right under it. Read your row before you work, and again when you come back to it: the rows above it hold the plan and the rules you work under, and nothing else tells you what the owner did.",
+        "Read one row: its file (its fields, its plan and the rest of its doc), what the owner last saved in it on the screen, its merge chain, the file of every row above it (top first), the rows right under it, and the names of the design docs of all of these. Or read one design doc, with doc in place of row. Read your row before you work, and again when you come back to it: the rows above it hold the plan and the rules you work under, and nothing else tells you what the owner did.",
       inputSchema: z.object({
-        row: z.string().describe("The row's id, as tree lists it."),
+        row: z.string().optional().describe("The row's id, as tree lists it. Give this or doc."),
+        doc: z.string().optional().describe("The id of a design doc, as a read of its row lists it, to read that instead of a row."),
         above: z
           .boolean()
           .optional()
@@ -445,18 +502,22 @@ export function registerTools(
           .int()
           .min(1)
           .optional()
-          .describe("Read this earlier version of the row's own file instead of the newest."),
+          .describe("Read this earlier version of the row's own file, or of the design doc, instead of the newest."),
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ row, above, version }) =>
+    async ({ above, version, ...asked }) =>
       answer("read", async () => {
+        const { row, design } = target(asked);
         const db = await getDb();
+        if (design !== undefined) return await designDocRead(db, design, version);
         const found = await readRow(db, row);
         const newest = found.doc.version;
         const doc = version === undefined ? found.doc : await docAt(db, row, version);
         if (!doc) throw new UserError(`"${row}" has no version ${version}. Its newest version is ${newest}.`);
         const saves = await ownerSaves(db, row, SAVES_SHOWN);
+        const beside = docsByRow(await listDesignDocs(db));
+        const docsOf = (id: string, whose: string) => (beside.has(id) ? [`The design docs of ${whose}, by id, the last changed first. Read one with doc:\n${docList(beside.get(id)!)}`] : []);
         const parts = [
           ...(above !== false && found.above.length
             ? ["The rows above this one, top first:", ...found.above.map((entry) => fileBlock(entry.row.id, entry.doc))]
@@ -468,6 +529,8 @@ export function registerTools(
           found.children.length
             ? `The rows right under this one:\n${found.children.map((child) => treeLine(child, child.depth)).join("\n")}`
             : "No rows under this one.",
+          ...docsOf(found.row.id, "this row"),
+          ...(above === false ? [] : found.above.flatMap((entry) => docsOf(entry.row.id, `the row above, "${entry.row.id}"`))),
         ];
         return parts.join("\n\n");
       }),
@@ -506,11 +569,12 @@ export function registerTools(
   server.registerTool(
     "edit",
     {
-      title: "Edit a row",
+      title: "Edit a row or a design doc",
       description:
-        'Change one exact piece of a row\'s file, or add text at its end. Use it for everything small: set a field ("status: In progress" to "status: In review"), tick a step of the plan ("- [ ] step" to "- [x] step"), add a step, or add a note, on your own row or its parent. One edit can change several lines that stand together.',
+        'Change one exact piece of a row\'s file, or add text at its end. Use it for everything small: set a field ("status: In progress" to "status: In review"), tick a step of the plan ("- [ ] step" to "- [x] step"), add a step, or add a note, on your own row or its parent. One edit can change several lines that stand together. With doc in place of row it changes a design doc the same way.',
       inputSchema: z.object({
-        row: z.string().describe("The row's id."),
+        row: z.string().optional().describe("The row's id. Give this or doc."),
+        doc: z.string().optional().describe("The id of a design doc, to change that instead of a row."),
         old: z
           .string()
           .optional()
@@ -520,9 +584,14 @@ export function registerTools(
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async ({ row, old, new: replacement, by }) =>
+    async ({ old, new: replacement, by, ...asked }) =>
       answer("edit", async () => {
+        const { row, design } = target(asked);
         const db = await getDb();
+        if (design !== undefined) {
+          const { doc, shown } = await editDesignDoc(db, { doc: design, old, new: replacement, by });
+          return [`The doc "${doc.id}" is now at version ${doc.version}.`, ...(await shownReports(db, shown.body))].join("\n");
+        }
         return await saved(db, await editFile(db, { row, old, new: replacement, by }), { unread: true });
       }),
   );
@@ -537,10 +606,25 @@ export function registerTools(
     },
     async ({ by }, context) =>
       answer("image", async () => {
-        const pass = newPass(by?.trim() || null, env);
+        const pass = newPass("image", by?.trim() || null, env);
         if (!pass) throw new ConfigError("BACKBOARD_CONNECTOR_TOKEN is not set.");
-        const request = context.http?.req;
-        return imageHelp(request ? baseUrl(request, env) : (env.BACKBOARD_URL ?? ""), pass);
+        return imageHelp(baseOf(context.http?.req), pass);
+      }),
+  );
+
+  server.registerTool(
+    "doc",
+    {
+      title: "Add, change or fetch design docs",
+      description: `Put a design doc on a row (a design, a spec, a report, review notes: what is long and read only when it is needed), change one, or fetch one as a file. The text does not go through this call: it gives you a short-lived pass, the form of the file, and the two commands to run in your shell, one that sends the file, one that fetches a doc. To only read one, call read with doc.`,
+      inputSchema: z.object({ by: BY }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ by }, context) =>
+      answer("doc", async () => {
+        const pass = newPass("doc", by?.trim() || null, env);
+        if (!pass) throw new ConfigError("BACKBOARD_CONNECTOR_TOKEN is not set.");
+        return docHelp(baseOf(context.http?.req), pass);
       }),
   );
 

@@ -241,4 +241,33 @@ export const MIGRATIONS: Migration[] = [
       `alter table rows alter column asks set not null`,
     ],
   },
+  {
+    name: "0013_design_docs",
+    statements: [
+      // The docs a row has beside its file. The newest file says what these
+      // columns say, and they are kept for the lists to be read without the
+      // files. A doc's id never changes, whichever row it belongs to.
+      `create table design_docs (
+         id          text primary key,
+         row_id      text not null references rows (id) on delete cascade,
+         title       text not null,
+         about       text not null,
+         archived    boolean not null,
+         version     integer not null,
+         created_at  timestamptz not null default now(),
+         updated_at  timestamptz not null default now(),
+         updated_by  text
+       )`,
+      `create index design_docs_row on design_docs (row_id)`,
+      // Kept whole at every version, like a row's file.
+      `create table design_doc_versions (
+         doc_id      text not null references design_docs (id) on delete cascade,
+         version     integer not null,
+         body        text not null,
+         written_at  timestamptz not null default now(),
+         written_by  text,
+         primary key (doc_id, version)
+       )`,
+    ],
+  },
 ];

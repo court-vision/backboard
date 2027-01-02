@@ -5,7 +5,8 @@ import { Logo } from "@/components/logo";
 import { readChain, readChains, type Chain } from "@/lib/chain";
 import { chainMap, nextToGo } from "@/lib/chain-map";
 import { ConfigError, getDb } from "@/lib/db";
-import { docHeadings, splitDoc } from "@/lib/doc";
+import { designDocVersions, docsByRow, listDesignDocs, readDesignDoc, type DesignDoc, type DesignDocRead } from "@/lib/design-docs";
+import { splitDoc } from "@/lib/doc";
 import { githubToken } from "@/lib/github";
 import { imageIds, imageSizes, type Size } from "@/lib/images";
 import { fieldsOf } from "@/lib/front-matter";
@@ -21,13 +22,15 @@ import { kin, ties } from "@/lib/nesting";
 import { sortRows, timeShown, type SortName } from "@/lib/sort";
 import { docAt, docVersions, listRows, readRow, type Doc, type RowRead, type TreeRow } from "@/lib/store";
 import { UserError } from "@/lib/user-error";
-import { FOUND_ID, viewQuery, type Listed, type View } from "@/lib/view";
+import { docPath, FOUND_ID, resultPath, rowPath, viewQuery, type Listed, type View } from "@/lib/view";
 import { nextTime } from "@/lib/waits";
 import { webhookSecret } from "@/lib/webhook";
 
 import { ChainSection } from "./chain";
 import { ChainLine } from "./chain-line";
 import { ChainMapView } from "./chain-map";
+import { DesignDocDetail, DocsList, RowDocs } from "./design-docs";
+import { DocText, OldNote, VersionsLine } from "./doc-text";
 import { HisStep, Said } from "./his-step";
 import { Live } from "./live";
 import { Ago, LocalTime } from "./local-time";
@@ -45,11 +48,13 @@ import { Wake } from "./wake";
 
 type Props = {
   user: string;
-  /** The id of the row whose doc is open, if any. */
+  /** The id of the open row, if any. */
   selected?: string;
+  /** The id of the open design doc, if any. It takes the row's place on the screen. */
+  openDoc?: string;
   /** What the list shows, and what he is searching for. */
   view: View;
-  /** An earlier version of the open row to show instead of the newest. */
+  /** An earlier version of the open row or doc to show instead of the newest. */
   version?: number;
   /** What went wrong with the last press of a merge chain button, if anything. */
   chainProblem?: string;
@@ -76,20 +81,23 @@ type Versions = Awaited<ReturnType<typeof docVersions>>;
  *
  * In the view of what is on him, the list is not of rows but of what they ask (./on-you). In the
  * view of the merge chains it is one graph of them all (./chain-map), which has the whole screen
- * until a row is opened from it.
+ * until a row is opened from it. In the view of the docs it is every row that has any, with its docs
+ * (./design-docs). A doc opens in the place of the row it belongs to.
  *
  * A search takes the list's place with what it found, over every row whatever the list was narrowed
  * to, and its words are marked in the open row. It runs in the browser on each key (./searching).
  * The server searches too, for a page whose address has a search: to show what it finds until the
  * browser can, and to know the place in the open row that answers it.
  */
-export async function Board({ user, selected, view, version, chainProblem, rowChanged }: Props) {
+export async function Board({ user, selected, openDoc, view, version, chainProblem, rowChanged }: Props) {
   const query = parseQuery(view.q);
   let rows: TreeRow[];
   let open: (RowRead & { shown: Doc }) | null = null;
   let chain: Chain | null = null;
   let chains: Map<string, Chain>;
   let versions: Versions = [];
+  let design: (DesignDocRead & { rowTitle: string; versions: Awaited<ReturnType<typeof designDocVersions>> }) | null = null;
+  let docs: Map<string, DesignDoc[]>;
   let images: ReadonlyMap<string, Size> = new Map();
   let results: Result[] = [];
   let missing = false;
@@ -99,16 +107,22 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     const db = await getDb();
     rows = await listRows(db);
     chains = await readChains(db);
+    docs = docsByRow(await listDesignDocs(db));
     if (query) results = await search(db, query);
-    if (selected !== undefined) {
-      try {
+    try {
+      if (selected !== undefined) {
         const read = await readRow(db, selected);
         const older = version === undefined ? null : await docAt(db, read.row.id, version);
         open = { ...read, shown: older ?? read.doc };
-      } catch (error) {
-        if (!(error instanceof UserError)) throw error;
-        missing = true;
+      } else if (openDoc !== undefined) {
+        const read = await readDesignDoc(db, openDoc, version);
+        const { row } = await readRow(db, read.doc.rowId);
+        design = { ...read, rowTitle: row.title, versions: await designDocVersions(db, openDoc) };
+        images = await imageSizes(db, imageIds(read.shown.body));
       }
+    } catch (error) {
+      if (!(error instanceof UserError)) throw error;
+      missing = true;
     }
     if (open) {
       chain = await readChain(db, open.row.id);
@@ -144,8 +158,12 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
   const mine = onYouList(sorted, chains, now);
   // The list is what he sees when he is not searching, so its links have no search to keep.
   const href = (id: string) => `${rowPath(id)}${viewQuery({ list: view.list, q: "" })}`;
-  // The place in the open row that answers the search best. It is a place in the newest doc.
-  const found = open?.shown.version === open?.doc.version ? results.find((result) => result.row.id === open?.row.id)?.passages[0]?.place : undefined;
+  // What is open: a row, or a doc, which the list shows by its row.
+  const at = open?.row.id ?? design?.doc.rowId;
+  const here = open ? rowPath(open.row.id) : design ? docPath(design.doc.id) : undefined;
+  // The place in it that answers the search best. It is a place in the newest version.
+  const newest = (open ?? design)?.shown.version === (open?.doc ?? design?.doc)?.version;
+  const found = newest ? results.find((result) => resultPath(result) === here)?.passages[0]?.place : undefined;
 
   const repos = repoNames([...chains.values()].flatMap((each) => each.steps.map((step) => step.repo)));
 
@@ -153,17 +171,19 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     total === 0 ? (
       <p className="mu empty">No rows yet. A thread creates the first one through the connector.</p>
     ) : view.list === "chains" ? (
-      <ChainMapView map={chainMap(sorted, chains, now)} selected={open?.row.id} canRun={githubToken() !== null} now={now} />
+      <ChainMapView map={chainMap(sorted, chains, now)} selected={at} canRun={githubToken() !== null} now={now} />
     ) : view.list === "you" ? (
-      <OnYouList list={mine} repos={repos} choices={choices} selected={open?.row.id} href={href} sort={sort} now={now} />
+      <OnYouList list={mine} repos={repos} choices={choices} selected={at} href={href} sort={sort} now={now} />
+    ) : view.list === "docs" ? (
+      <DocsList rows={sorted} docs={docs} selected={design?.doc.id} now={now} />
     ) : (
       sectionRows(sorted, countOf).map((section) => (
         <SectionList
           key={section.name}
           section={section}
-          startsOpen={sectionOpen(section.name, choices, section.rows.some((row) => row.id === open?.row.id))}
+          startsOpen={sectionOpen(section.name, choices, section.rows.some((row) => row.id === at))}
           collapsed={collapsed}
-          selected={open?.row.id}
+          selected={at}
           countOf={countOf}
           href={href}
           chains={chains}
@@ -173,22 +193,24 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
       ))
     );
   return (
-    <Shell user={user} list={view.list} selected={open?.row.id} onYou={mine.count} hasOpen={open !== null || missing}>
+    <Shell user={user} list={view.list} path={here} onYou={mine.count} hasOpen={here !== undefined || missing}>
       <Live mark={mark} />
       {wake !== null && <Wake drawn={now} ms={wake - now} />}
       <Split
         width={listWidth}
         hidden={listHidden}
         view={view.list}
-        solo={view.list === "chains" && !open && !missing}
+        solo={view.list === "chains" && here === undefined && !missing}
         list={
-          <Finder drawn={{ q: view.q, results }} selected={open?.row.id} order={view.list !== "chains" && <SortPicker sort={sort} />}>
+          <Finder drawn={{ q: view.q, results }} selected={here} order={view.list !== "chains" && <SortPicker sort={sort} />}>
             {list}
           </Finder>
         }
       >
-        {open ? (
-          <Detail open={open} chain={chain} chainProblem={chainProblem} versions={versions} images={images} repos={repos} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
+        {design ? (
+          <DesignDocDetail {...design} images={images} repos={repos} found={found} listHidden={listHidden} now={now} />
+        ) : open ? (
+          <Detail open={open} docs={docs.get(open.row.id) ?? []} chain={chain} chainProblem={chainProblem} versions={versions} images={images} repos={repos} found={found} rowChanged={rowChanged === true} listHidden={listHidden} now={now} />
         ) : (
           <div className="sheet">
             <header className="hd">
@@ -198,10 +220,10 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
                 </ViewLink>
               )}
               <ListToggle hidden={listHidden} />
-              {missing ? <h2 className="ttl">No such row</h2> : <span className="mu">No row is open</span>}
+              {missing ? <h2 className="ttl">No such {openDoc === undefined ? "row" : "doc"}</h2> : <span className="mu">No row is open</span>}
             </header>
             <div className="scroll">
-              {missing ? <p role="alert">There is no row with the id “{selected}”.</p> : total > 0 && <p className="mu">Pick a row in the list to read it here.</p>}
+              {missing ? <p role="alert">{openDoc === undefined ? `There is no row with the id “${selected}”.` : `There is no doc with the id “${openDoc}”${version === undefined ? "" : `, or it has no version ${version}`}.`}</p> : total > 0 && <p className="mu">Pick a row in the list to read it here.</p>}
             </div>
           </div>
         )}
@@ -210,8 +232,6 @@ export async function Board({ user, selected, view, version, chainProblem, rowCh
     </Shell>
   );
 }
-
-const rowPath = (id: string) => `/r/${encodeURIComponent(id)}`;
 
 /** The time this page is drawn at. Every page is drawn per request, so each has its own. */
 const clock = () => Date.now();
@@ -339,17 +359,18 @@ function OnYouCount({ count, className, title = "On you" }: { count: number; cla
 function Shell({
   user,
   list,
-  selected,
+  path = "/",
   onYou = 0,
   hasOpen = false,
   children,
 }: {
   user: string;
   list: Listed;
-  selected?: string;
+  /** Where the open row or doc is. */
+  path?: string;
   /** How many things are on the owner across every row. */
   onYou?: number;
-  /** Whether the right side holds a row. A phone shows one side at a time: the row when there is one, the list when not. */
+  /** Whether the right side holds a row or a doc. A phone shows one side at a time: the row when there is one, the list when not. */
   hasOpen?: boolean;
   children: React.ReactNode;
 }) {
@@ -361,7 +382,7 @@ function Shell({
             <Logo mark={24} />
           </EndLink>
         </h1>
-        <Views path={selected === undefined ? "/" : rowPath(selected)} onYou={onYou} />
+        <Views path={path} onYou={onYou} />
         <span className="grow" />
         <form className="who" method="post" action="/api/auth/sign-out">
           <span className="mu sm hide-m">{user}</span>
@@ -375,6 +396,7 @@ function Shell({
 
 function Detail({
   open,
+  docs,
   chain,
   chainProblem,
   versions,
@@ -387,6 +409,8 @@ function Detail({
 }: {
   /** The row, and the version of its file to show. */
   open: RowRead & { shown: Doc };
+  /** The docs beside its file. */
+  docs: DesignDoc[];
   chain: Chain | null;
   chainProblem?: string;
   versions: Versions;
@@ -413,11 +437,6 @@ function Detail({
   const toStart = !still && chain !== null && chainAsks(row, chain, now) === "now";
   const held = still || !chain ? [] : heldUp(chain);
   const onYou = asks.length + held.length + (toStart ? 1 : 0);
-  // The doc's sections, for the line of links above it. A doc with one section has nowhere to jump to.
-  const headings = parts.rest ? docHeadings(parts.rest) : [];
-  const top = Math.min(...headings.map((heading) => heading.level));
-  const contents = headings.filter((heading) => heading.level === top);
-  const anchors = new Map(headings.map((heading) => [heading.line, heading.id]));
   const path = rowPath(row.id);
 
   return (
@@ -443,12 +462,7 @@ function Detail({
             Nothing was done: this row changed after the page you pressed on was drawn. This is the row as it is now. Press again if that still fits.
           </p>
         )}
-        {old && (
-          <p className="note" role="status">
-            This is the row as it was at version {shown.version}, saved <LocalTime iso={shown.writtenAt} />
-            {shown.writtenBy && <> by {shown.writtenBy}</>}. <ViewLink path={path}>Read the newest, version {doc.version}</ViewLink>.
-          </p>
-        )}
+        {old && <OldNote what="row" path={path} shown={shown} newest={doc.version} />}
         <p className="meta sm">
           <span className="mu">
             Updated <LocalTime iso={row.updatedAt} />
@@ -457,7 +471,7 @@ function Detail({
           {threadUrl ? <a href={threadUrl} rel="noreferrer noopener">Open the thread</a> : <span className="mu">No thread linked</span>}
           {above.length > 0 && (
             <span className="mu">
-              Reads its own doc and the {above.length === 1 ? "doc" : "docs"} of{" "}
+              Reads its own file and the {above.length === 1 ? "file" : "files"} of{" "}
               {above.map((entry, index) => (
                 <span key={entry.row.id}>
                   {index > 0 && ", "}
@@ -532,47 +546,16 @@ function Detail({
           </section>
         )}
 
+        {docs.length > 0 && <RowDocs docs={docs} now={now} />}
+
         {/* A doc that is only a plan has nothing left to show here. */}
         {parts.rest && (
-          <section className="doc" aria-label="Doc">
-            {contents.length > 1 && (
-              <nav className="toc sm" aria-label="In this doc">
-                <span className="mu">In this doc</span>
-                {contents.map((heading) => (
-                  <a key={heading.id} href={`#${heading.id}`}>
-                    {heading.text}
-                  </a>
-                ))}
-              </nav>
-            )}
-            <Markdown images={images} anchors={anchors} repos={repos} found={foundAt("doc")}>
-              {parts.rest}
-            </Markdown>
-          </section>
+          <DocText images={images} repos={repos} found={foundAt("doc")}>
+            {parts.rest}
+          </DocText>
         )}
 
-        <div className="mu sm versions">
-          <p>
-            Version {shown.version}, saved <LocalTime iso={shown.writtenAt} />
-            {shown.writtenBy && <> by {shown.writtenBy}</>}.
-          </p>
-          {versions.length > 1 && (
-            <details open={old}>
-              <summary>All {versions.length} versions</summary>
-              <p>
-                {versions.map((entry) =>
-                  entry.version === shown.version ? (
-                    <b key={entry.version}>{entry.version}</b>
-                  ) : (
-                    <ViewLink key={entry.version} path={path} version={entry.version}>
-                      {entry.version}
-                    </ViewLink>
-                  ),
-                )}
-              </p>
-            </details>
-          )}
-        </div>
+        <VersionsLine path={path} shown={shown} versions={versions} old={old} />
       </div>
     </article>
   );

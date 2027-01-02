@@ -149,6 +149,7 @@ export function Views({ path, onYou }: { path: string; onYou: number }) {
         "Everything on you, across all rows",
       )}
       {tab("chains", "/", "Chains", "Every merge chain, and which waits for which")}
+      {tab("docs", path, "Docs", "The docs of every row: designs, specs, reports")}
     </nav>
   );
 }

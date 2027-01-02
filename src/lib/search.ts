@@ -35,7 +35,7 @@ export type Query = {
 
 /** Where in a row something is written. The screen puts an id on that place, so a result opens the row right there. */
 export type Place = {
-  part: "waiting" | "step" | "wait" | "plan" | "doc";
+  part: "waiting" | "step" | "wait" | "plan" | "doc" | "about";
   /** In a part of the doc, the line it starts on, counted from 1. In a list, its place there, counted from 0. */
   at: number;
 };
@@ -66,9 +66,11 @@ export type FoundRow = {
   updatedAt: string;
 };
 
-/** Everything one row says, ready to be searched. */
+/** Everything one row says, or one of the design docs beside it, ready to be searched. */
 export type RowText = {
   row: FoundRow;
+  /** It is a design doc, and the last of the rows above it is the one it belongs to. */
+  doc?: true;
   /** The rows above it, top first. */
   above: { id: string; title: string }[];
   /** Off the list, itself or with a row above it. */
@@ -196,7 +198,7 @@ type Scored = Omit<Result, "missing"> & {
 };
 
 /** `title` is what the row's title and id have, `hit` the pieces that have something, and `under` says which terms a heading has. */
-function score({ row, above, archived }: RowText, title: Omit<Hit, "piece">, hit: Hit[], under: (heading: string) => number, { terms, together: phrase }: Query): Scored {
+function score({ row, doc, above, archived }: RowText, title: Omit<Hit, "piece">, hit: Hit[], under: (heading: string) => number, { terms, together: phrase }: Query): Scored {
   const every = (1 << terms.length) - 1;
   const beside = (text: string, own: number) => (phrase && own === every && text.search(phrase) !== -1 ? 1 : 0);
   let has = title.own;
@@ -228,6 +230,7 @@ function score({ row, above, archived }: RowText, title: Omit<Hit, "piece">, hit
   const together = best ? best.together : count(title.own);
   return {
     row,
+    ...(doc && { doc }),
     above,
     archived,
     has,
@@ -356,14 +359,23 @@ export class SearchIndex {
     return scored
       .filter((each) => count(each.has) === most || (together > 1 && each.together === together))
       .sort(byRank)
-      .map(({ row, above, archived, passages, has }) => ({
+      .map(({ row, doc, above, archived, passages, has }) => ({
         row,
+        ...(doc && { doc }),
         above,
         archived,
         passages,
         missing: terms.filter((_, index) => (has & (1 << index)) === 0).map((each) => each.words),
       }));
   }
+}
+
+/** How many rows and docs a search found, in words: "3 rows and 1 doc". */
+export function countFound(results: Result[]): string {
+  const docs = results.filter((result) => result.doc).length;
+  const rows = results.length - docs;
+  const said = [rows > 0 && `${rows} ${rows === 1 ? "row" : "rows"}`, docs > 0 && `${docs} ${docs === 1 ? "doc" : "docs"}`];
+  return said.filter(Boolean).join(" and ");
 }
 
 /** A stretch of a text, and whether it is one of the words of the search. */

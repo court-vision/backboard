@@ -4,7 +4,8 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { createConnector, INSTRUCTIONS } from "../connector";
 import { connectorTokens, refuse } from "../connector-auth";
 import type { Db } from "../db";
-import { readPass } from "../image-pass";
+import { sendDesignDoc } from "../design-docs";
+import { readPass } from "../pass";
 import { ANSWERED, ownerMove, readRow, saveSteps } from "../store";
 import { FakeGitHub, failedRun, red } from "./fake-github";
 import { testDb } from "./pglite";
@@ -84,21 +85,22 @@ describe("the token check", () => {
 });
 
 describe("the connector", () => {
-  test("hands Claude the instructions and exactly seven calls", async () => {
+  test("hands Claude the instructions and exactly eight calls", async () => {
     expect(client.getServerVersion()?.name).toBe("backboard");
     expect(client.getInstructions()).toBe(INSTRUCTIONS);
     const { tools } = await client.listTools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "edit", "image", "read", "search", "tree", "write"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["chain", "doc", "edit", "image", "read", "search", "tree", "write"]);
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]));
     expect(byName.tree.annotations?.readOnlyHint).toBe(true);
     expect(byName.read.annotations?.readOnlyHint).toBe(true);
     expect(byName.write.annotations?.readOnlyHint).toBe(false);
     expect(byName.write.inputSchema.required).toEqual(["body"]);
-    expect(byName.read.inputSchema.required).toEqual(["row"]);
+    // Each of these two takes a row or a design doc.
+    for (const name of ["read", "edit"]) expect(Object.keys(byName[name].inputSchema.properties ?? {})).toEqual(expect.arrayContaining(["row", "doc"]));
     expect(byName.search.annotations?.readOnlyHint).toBe(true);
     expect(byName.search.inputSchema.required).toEqual(["query"]);
     // A session of Claude Code is handed only the first 4,096 characters of the text, so all that every row needs has to be in them.
-    for (const word of ["Do that before you ask the owner", "one markdown file", "title: ", "status: ", "waiting_on:", "thread: ", "parent: ", '"## Plan" is a checklist', '"Press: "', '"Decide: "', '"Try: "', "What the owner does on the screen", "do not ask again for what they ticked", "Work of yours that hangs on an answer", `it becomes ${ANSWERED}`, "Read your row when you come back to it"]) {
+    for (const word of ["Do that before you ask the owner", "one markdown file", "title: ", "status: ", "waiting_on:", "thread: ", "parent: ", '"## Plan" is a checklist', '"Press: "', '"Decide: "', '"Try: "', "What the owner does on the screen", "do not ask again for what they ticked", "Work of yours that hangs on an answer", `it becomes ${ANSWERED}`, "Read your row when you come back to it", "goes in a design doc beside the row's file", "call doc to make, change or fetch one"]) {
       expect(INSTRUCTIONS.slice(0, 4096)).toContain(word);
     }
     expect(byName.chain.annotations?.readOnlyHint).toBe(false);
@@ -214,7 +216,7 @@ describe("the connector", () => {
     expect(fetchIt).toEndWith("-o shot.png http://backboard.test/image/<id>");
     const token = /Bearer ([^"]+)/.exec(send)![1];
     const env = { BACKBOARD_CONNECTOR_TOKEN: TOKEN };
-    expect(readPass(new Request("http://backboard.test/image", { headers: { authorization: `Bearer ${token}` } }), env)?.by).toBe("A thread");
+    expect(readPass("image", new Request("http://backboard.test/image", { headers: { authorization: `Bearer ${token}` } }), env)?.by).toBe("A thread");
     // The pass opens the images and not the connector.
     expect(refuse(new Request(URL_, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env)?.status).toBe(401);
 
@@ -223,6 +225,46 @@ describe("the connector", () => {
     expect(wrote.text).toContain('status "Not started".\nThe image on line 9 does not show');
     expect((await call("search", { query: "mock picked" })).text).toContain("- with-image: With an image");
     await putAway("with-image");
+  });
+
+  test("a thread puts a design doc on a row, and the rows say what there is to read", async () => {
+    const help = await call("doc", { by: "A thread" });
+    expect(help.isError).toBe(false);
+    const [send, fetchIt] = help.text.split("\n").filter((line) => line.startsWith("curl "));
+    expect(send).toEndWith("--data-binary @design.md http://backboard.test/doc");
+    expect(fetchIt).toEndWith("-o design.md http://backboard.test/doc/<id>");
+    const pass = readPass("doc", new Request("http://backboard.test/doc", { headers: { authorization: `Bearer ${/Bearer ([^"]+)/.exec(send)![1]}` } }), { BACKBOARD_CONNECTOR_TOKEN: TOKEN });
+    expect(pass?.by).toBe("A thread");
+
+    await call("write", { row: "walrus", body: file("title: Walrus") });
+    await call("write", { row: "walrus-child", body: file("title: Under it\nparent: walrus") });
+    await sendDesignDoc(db, "---\ntitle: How a walrus swims\nabout: Agreed on Dec 30\nrow: walrus\n---\n\n## The stroke\n\nFlippers first.", pass!.by);
+
+    // Its row names it, and so do the rows under that one. The text is not in either answer.
+    const line = /- how-a-walrus-swims: How a walrus swims \[v1, \d{4}-\d\d-\d\d\] Agreed on Dec 30/;
+    const row = (await call("read", { row: "walrus" })).text;
+    expect(row).toContain("The design docs of this row");
+    expect(row).toMatch(line);
+    expect(row).not.toContain("Flippers");
+    const child = (await call("read", { row: "walrus-child" })).text;
+    expect(child).toContain('The design docs of the row above, "walrus"');
+    expect(child).toMatch(line);
+    expect((await call("read", { row: "walrus-child", above: false })).text).not.toMatch(line);
+
+    expect((await call("search", { query: "flippers" })).text).toContain("- how-a-walrus-swims: How a walrus swims [a doc: read it with doc; under walrus]");
+    const edited = await call("edit", { doc: "how-a-walrus-swims", old: "Flippers first.", new: "Tail first. ![A drawing](/tmp/tail.png)", by: "Another thread" });
+    expect(edited.text).toStartWith('The doc "how-a-walrus-swims" is now at version 2.\nThe image on line ');
+    const read = (await call("read", { doc: "how-a-walrus-swims" })).text;
+    expect(read).toContain('A design doc of the row "walrus"');
+    expect(read).toMatch(/<doc id="how-a-walrus-swims" version="2" saved="[^"]+" by="Another thread">\n---\ntitle: How a walrus swims\n/);
+    expect((await call("read", { doc: "how-a-walrus-swims", version: 1 })).text).toContain("Flippers first.");
+
+    for (const args of [{}, { row: "walrus", doc: "how-a-walrus-swims" }]) {
+      expect(await call("read", args)).toMatchObject({ isError: true, text: expect.stringContaining("one of the two") });
+      expect(await call("edit", { ...args, new: "x" })).toMatchObject({ isError: true, text: expect.stringContaining("one of the two") });
+    }
+    expect(await call("read", { doc: "no-such-doc" })).toMatchObject({ isError: true, text: expect.stringContaining('There is no doc "no-such-doc"') });
+    await putAway("walrus");
   });
 
   test("a field is changed with an edit, and one that a write leaves out stays", async () => {

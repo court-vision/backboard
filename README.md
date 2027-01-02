@@ -49,6 +49,8 @@ nothing about Court Vision.
   markdown a thread wrote.
 - A thread **reads** its row's file and the file of every row above it, so a rule written once on a
   top row reaches every thread under it. It **writes** to its own row and to its parent.
+- What is long and read only when it is needed is a **design doc** beside the row's file: a design, a
+  spec, a report, the notes of a review. See "Design docs" below.
 - The plan's form is kept by the instructions the connector hands Claude (`INSTRUCTIONS` in
   `src/lib/connector.ts`), not by code. Nothing a thread writes is validated, except a row's fields,
   and a merge chain, which has to be one that can run.
@@ -62,6 +64,39 @@ Three things are kept beside the file, because they are not what somebody wrote 
 - **What the list, the search and the counts read** (`rows` in the database): the fields of the newest
   version, its open steps that are the owner's, and how far its plan is. The write that saves a version
   sets them from it (`save` in `src/lib/store.ts`), and nothing else writes them.
+
+## Design docs
+
+A row's file is read whole by every thread under the row, so a 20 KB design does not belong in it. It
+gets a file of its own that belongs to the row (`src/lib/design-docs.ts`):
+
+```markdown
+---
+title: How an export goes out
+about: The design of the export, agreed on Dec 30. Built, and still how it works
+row: export-button
+---
+
+The text, as free as a row's doc.
+```
+
+- **`about` is one line on what it is and whether it still holds.** It stands beside the title wherever the
+  doc is listed, and a thread decides by it whether to read the rest. A read of a row names the docs of that
+  row and of the rows above it, and has the text of none.
+- **Its address is `/d/<id>`**, also in the text of a row or of another doc. The id stays when the title or
+  the row changes.
+- **The text goes past Claude.** A thread would have to write out every word of a file to send it through a
+  call. So the `doc` call gives its shell a pass (`src/lib/pass.ts`), which works for 30 minutes and for docs
+  only, and the shell sends the file, or fetches one, with `curl`. `read` and `edit` take a doc as well.
+- **Nobody buries what another saved.** A file that was fetched says which version it is a change of, and is
+  refused when a newer one is there. Every version is kept.
+- **Nothing in it is on the owner.** A checklist in it is text. What a thread asks of the owner is a step of
+  the row's plan, which can link to the doc.
+- A doc can be 400 KB at most, like a row's file, and may have diagrams and images. `archived: true` takes it
+  off the lists. A search still finds it, last.
+
+On the screen the docs are under the open row's plan, the last changed first, and **Docs** in the top bar lists
+them all by row. They are read there and written by threads.
 
 ## The merge chain
 
@@ -304,15 +339,16 @@ for it, in the write that finished it.
 
 ## What Claude gets
 
-The connector is an MCP server at `/api/mcp` with seven calls:
+The connector is an MCP server at `/api/mcp` with eight calls:
 
 | Call | What it does |
 | --- | --- |
 | `tree` | Lists the rows, each parent followed by the rows under it. |
-| `search` | Finds rows by the words in them, best first, each with the places that match. See "Search" below. |
-| `read` | One row: its file, what the owner last saved in it as a diff, its merge chain, and the file of every row above it. |
+| `search` | Finds rows and design docs by the words in them, best first, each with the places that match. See "Search" below. |
+| `read` | One row: its file, what the owner last saved in it as a diff, its merge chain, the file of every row above it, and the names of the design docs of all of these. Or one design doc. |
 | `write` | Makes a row from its file, or replaces the whole file of one. `if_version` refuses a write over a change the caller has not read. A field that is left out stays as it was. |
-| `edit` | Replaces one exact piece of a file, or adds to its end. This is how a status is changed and a step is ticked. |
+| `edit` | Replaces one exact piece of a file, or adds to its end. This is how a status is changed and a step is ticked. It changes a design doc the same way. |
+| `doc` | Gives a thread a pass and the two commands its shell needs: one sends a design doc, new or changed, one fetches one. See "Design docs" above. |
 | `image` | Gives a thread a pass and the two commands its shell needs: one sends an image for a doc, one fetches an image a doc has. See "Images" below. |
 | `chain` | Declares a row's merge chain, the reviews each pull request needs, its waits and what its checks need too, replacing the one it had. An empty list removes it. |
 
@@ -333,8 +369,9 @@ One search (`src/lib/search.ts`) serves the owner's search field and the connect
 so both find the same rows in the same order.
 
 - **Where it looks:** a row's title and id, what it waits on, its plan and the rest of its doc in the
-  newest version, and the pull requests and waits of its merge chain.
-  Archived rows are found too, last, and marked as archived.
+  newest version, and the pull requests and waits of its merge chain. A design doc is found by itself, by its
+  title, its `about` line and its text, and is shown under its row's name.
+  Archived ones are found too, last, and marked as archived.
 - **What it matches:** words, not meaning. A word is found from the start of a word, with its other
   endings (`merge` finds merged and merging), and part of a name counts (`alert user` finds
   `OPS_ALERT_USER_IDS`). Words in double quotes are found side by side. Common words (the, what,
@@ -359,8 +396,8 @@ Measured 2026-12-22 in Chromium, on a copy of the project's 46 rows with 620 KB 
 | From the key to the results on the screen, median and slowest | 8 and 25 ms | 11 and 40 ms |
 | The copy, as it is sent when a tab opens | 0.28 MB | about 2.8 MB |
 
-The size of the copy is what this way costs, and what to look at first when the rows grow many times
-over. Nothing about search is stored: the copy and the index live in memory and are made again.
+The size of the copy is what this way costs, and what to look at first when the text grows many times
+over. Measured 2027-01-02, 40 design docs of 780 KB add 0.42 MB to it. Nothing about search is stored: the copy and the index live in memory and are made again.
 
 ## The screen
 
@@ -369,10 +406,11 @@ status, plan progress, how long ago each changed and how many things are on you.
 chain is not finished has a small drawing of it and says where it stands. The rows under a row stand
 on a shade of their own with a lighter title, and a line ties them to it (`src/lib/nesting.ts`), so
 a line from edge to edge and a bold title start another piece of work. The open row is on the right: a header that
-stays put (its title, its status, Undo and Mark done), then what is on you, its merge chain, its plan, and
+stays put (its title, its status, Undo and Mark done), then what is on you, its merge chain, its plan, its design docs, and
 the rest of its doc with a line of links to the doc's sections. A click anywhere on a row opens it.
-The switch in the top bar changes the list to what is on you across all rows, and counts it, or to
-every merge chain as one graph.
+The switch in the top bar changes the list to what is on you across all rows, and counts it, to
+every merge chain as one graph, or to the design docs of every row. An open doc takes the place of its row,
+and has a button back to it.
 
 The triangle before a row's title collapses the rows under it (`src/components/nested-row.tsx`), and
 expands them again. A collapsed row says how many rows are under it and how many of those are live,
@@ -383,7 +421,7 @@ then shaded in that row's place.
 The field above the list searches as you type (see "Search" above). What it finds takes the list's
 place, with the lines that match, and a click opens the row at the best of them with the words
 marked. A moment after you stop typing, the search is part of the page's address (`?q=`), so it is
-still there after you open a row, press a button or reload. Empty the field, or press All rows, On you or Chains, to get the list back.
+still there after you open a row, press a button or reload. Empty the field, or press All rows, On you, Chains or Docs, to get the list back.
 
 Beside the field is the order of the rows (`src/lib/sort.ts`): the order threads put them in, last
 updated, longest untouched, newest, oldest, by title either way, or most on you. A row always stays
@@ -519,7 +557,7 @@ anything, as with raw HTML in a doc.
 A doc shows an image the way markdown does, `![what it shows](/image/<id>)`: a screenshot, a mock, a
 chart, a GIF. The images are kept in Backboard's own database, so there is nothing more to set up.
 
-- **How a thread adds one** (`src/lib/image-pass.ts`, `src/app/image`): an image cannot go through a
+- **How a thread adds one** (`src/lib/pass.ts`, `src/app/image`): an image cannot go through a
   call of the connector, because Claude would have to write out every byte of it. So the `image` call
   answers with a pass and a `curl` command. The thread's shell sends the file with it, and gets back
   the line for the doc. The same pass fetches an image, so a thread can look at one another thread
@@ -690,7 +728,7 @@ bun run build
 | --- | --- |
 | `src/lib/migrations.ts`, `db.ts` | The tables and the database connection. |
 | `src/lib/store.ts` | Every read and write of rows. The connector and the screen both go through it, and every write goes through its `save`. |
-| `src/lib/front-matter.ts` | The fields a row's file opens with: their schema, reading them and writing them. |
+| `src/lib/front-matter.ts` | The fields a file opens with, a row's or a design doc's: their schema, reading them and writing them. |
 | `src/lib/plan.ts` | The steps of a plan, which are the owner's, and ticking one or putting a note under it. |
 | `src/lib/doc.ts` | The parts of a doc: its Plan section, the headings of the rest, and the pieces search looks through. |
 | `src/lib/diff.ts` | The lines that differ between two versions. |
@@ -698,10 +736,12 @@ bun run build
 | `src/lib/search.ts` | Search: taking the words apart, the index, finding and ordering rows, and cutting the passages to show. It runs in the browser and on the server. |
 | `src/lib/search-text.ts`, `src/app/api/text` | The text a search looks in, read from the database, and sending a tab the part it does not have. |
 | `src/lib/text-copy.ts` | A tab's copy of that text, and its index. |
-| `src/lib/view.ts` | What the page's address says besides the open row: the view of the list, and the search. |
+| `src/lib/view.ts` | Where a row and a design doc are, and what the page's address says besides: the view of the list, and the search. |
 | `src/lib/images.ts`, `src/app/image` | The images docs show: storing one, sending it to a browser or a shell, and which images of a doc are there. |
-| `src/lib/image-pass.ts` | The pass a thread's shell sends and fetches images with. |
-| `src/lib/connector.ts`, `connector-auth.ts` | The seven calls, the instructions Claude gets, and the token check. |
+| `src/lib/design-docs.ts`, `src/app/doc`, `src/app/d` | The design docs of the rows: keeping one, sending it to a shell or taking it from one, and its page. |
+| `src/lib/pass.ts` | The pass a thread's shell sends and fetches images or design docs with. |
+| `src/lib/reports.ts` | What a thread is told after it saved a doc: how its diagrams and images came out. |
+| `src/lib/connector.ts`, `connector-auth.ts` | The eight calls, the instructions Claude gets, and the token check. |
 | `src/lib/checks.ts` | The checks a chain step can declare, and what each says from GitHub's facts. |
 | `src/lib/chain.ts` | The merge chain: declaring it, starting and stopping it, and moving it when GitHub reports. |
 | `src/lib/reviews.ts` | The reviews a step needs: declaring them, reading a signed one, and where each stands. |
@@ -733,6 +773,7 @@ bun run build
 | `src/lib/health.ts`, `src/app/api/health` | The health check the host calls before it sends a new deployment any traffic. |
 | `src/lib/session.ts`, `github-oauth.ts`, `auth.ts` | Sign-in. |
 | `src/components/board.tsx`, `chain.tsx` | The screen, drawn on the server. |
+| `src/components/design-docs.tsx`, `doc-text.tsx` | The docs of the open row, the list of all of them, and an open one. The text and the versions are drawn the same way for a row and for a doc. |
 | `src/components/on-you.tsx`, `his-step.tsx` | The list of what is on you, and one step of it, which the open row draws too. |
 | `src/components/saving.tsx` | A step's box and note, the bar with Save, and what is kept in the tab until then. |
 | `src/components/chain-graph.tsx`, `pull-facts.tsx` | The drawing of a chain, and what GitHub says of a pull request. |
